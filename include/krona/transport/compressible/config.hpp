@@ -13,6 +13,9 @@ namespace krona::transport::compressible {
 /// @brief Selects the Riemann flux used in the convective residual.
 enum class Flux { Hllc, Hll, Rusanov, Roe };
 
+/// @brief Selects the face integration rule for the inviscid residual.
+enum class FaceQuadrature { Centroid, Gauss };
+
 /// @brief Selects the formula used to reconstruct primitives between cells.
 enum class ReconstructionMethod { FirstOrder, Linear, MusclKappa, Tvd, Quadratic };
 
@@ -94,6 +97,7 @@ struct Configuration {
     ReconstructionOptions reconstruction;
     numerics::gradient::Options gradient;
     std::filesystem::path output_directory;
+    FaceQuadrature quadrature = FaceQuadrature::Centroid;
 };
 
 /// @brief Parses the [flow] table and validates the settings locally.

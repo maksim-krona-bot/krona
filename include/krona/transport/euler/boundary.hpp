@@ -87,6 +87,6 @@ inline constexpr bool uses_prepared_face<EvaluatedExterior<Law, Correction>> = f
 
 } // namespace detail
 
-template<class L>EvaluatedExterior(L)->EvaluatedExterior<L>;
-template<class L,class C>EvaluatedExterior(L,C)->EvaluatedExterior<L,C>;
+template<class L> EvaluatedExterior(L)->EvaluatedExterior<L>;
+template<class L,class C> EvaluatedExterior(L,C)->EvaluatedExterior<L,C>;
 } // namespace krona::transport::euler

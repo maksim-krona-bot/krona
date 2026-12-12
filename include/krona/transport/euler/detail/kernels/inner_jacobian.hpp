@@ -35,11 +35,13 @@ struct InnerJacobianRows {
             flag(flags, BadState);
             return;
         }
+
         math::Matrix5<A> diagonal;
         bool touched = false;
         for (auto k = data.offsets(cell); k < data.offsets(cell + 1); ++k) {
             const auto face = data.faces(k);
             if (face < range.begin || face >= range.end) continue;
+
             const std::size_t f = static_cast<std::size_t>(face);
             const bool owner = data.owner(f) == static_cast<LocalIndex>(cell);
             const std::size_t other = static_cast<std::size_t>(owner ? data.neighbour(f) : data.owner(f));
@@ -51,7 +53,7 @@ struct InnerJacobianRows {
             }
 
             const numerics::riemann::Vector<R> normal{static_cast<R>(data.nx(f)), static_cast<R>(data.ny(f)),
-                                                     static_cast<R>(data.nz(f))};
+                                                      static_cast<R>(data.nz(f))};
 
             const auto derivative = linearization(owner ? current : adjacent, owner ? adjacent : current, normal);
             const A area = static_cast<A>(data.area(f));

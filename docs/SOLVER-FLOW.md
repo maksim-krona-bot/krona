@@ -38,6 +38,7 @@ Pass a device-copyable molecular property model. In viscous mode its `evaluate<R
 | --- | --- |
 | `flux` | Selects HLLC, HLL, Rusanov or Roe for the Euler residual. Roe requires a calorically perfect EOS with a public `gamma` member and `p = (gamma - 1)*rho*e`. |
 | `reconstruction` | Selects first order, linear, MUSCL kappa, TVD or quadratic. Higher-order traces can use the Barth–Jespersen cell limiter. TVD also has its own slope-ratio limiter. |
+| `quadrature` | `transport::compressible::FaceQuadrature::Centroid` (default) or `Gauss` for integration of the inviscid residual. Gauss preparation uses the host face vertices and geometry. |
 | `gradient` | Sets the cell gradient method and its geometry requirements. |
 | `pseudo_time` | Sets the CFL, update relaxation, residual tolerances, and maximum number of updates. |
 | `linear` | Sets the [linear solver](LINALG.md), preconditioner, and stopping controls for the correction equation. |
@@ -89,6 +90,8 @@ const auto result = solver.solve_steady(boundary);
 4. **Solve for and apply the correction.** Add the pseudo-time diagonal, solve from a zero increment, and apply the relaxed conservative update. Recover the owned primitive variables from the updated conservative state.
 
 The physical-face slots supply samples for gradients and the limiter. The flux operators evaluate physical boundary conditions through the boundary manager. Boundary profiles use physical time zero throughout the steady solve.
+
+With Gauss quadrature, the solver prepares the inviscid face rule once. It evaluates residual traces and cell limiter checks at the quadrature points. The boundary Jacobian still uses the centroid interior trace with the same limiter factors as the residual. MPI exchanges the shared factor field together with the reconstruction derivatives.
 
 For cell volume $V_i$ and pseudo-step $\Delta\tau_i$, the linear system is
 

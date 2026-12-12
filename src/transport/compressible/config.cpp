@@ -50,13 +50,15 @@ void read_gradient(numerics::gradient::Options& options, const toml::table& tabl
         reader.error("flow.numerics.gradient.pivot_tolerance must be in (0, 1)");
 }
 
-/// @brief Reads the local flux and reconstruction options.
+/// @brief Reads the flux, face integration and reconstruction options.
 void read_numerics(Configuration& config, const toml::table& table, const TomlReader& reader) {
     reader.check_keys(table, {"flux", "reconstruction", "limiter", "kappa", "tvd_limiter", "skew_correction",
-                              "gradient"}, "flow.numerics");
+                              "gradient", "quadrature"}, "flow.numerics");
     read_gradient(config.gradient, reader.table(table, "gradient"), reader);
     config.flux = reader.choice<Flux>(table, "flux", "hllc",
         {{"hllc", Flux::Hllc}, {"hll", Flux::Hll}, {"rusanov", Flux::Rusanov}, {"roe", Flux::Roe}});
+    config.quadrature = reader.choice<FaceQuadrature>(table, "quadrature", "centroid",
+        {{"centroid", FaceQuadrature::Centroid}, {"gauss", FaceQuadrature::Gauss}});
 
     using Method = ReconstructionMethod;
     auto& options = config.reconstruction;

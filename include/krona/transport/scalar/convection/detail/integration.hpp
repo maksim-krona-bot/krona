@@ -1,32 +1,9 @@
 #pragma once
 
+#include <krona/transport/detail/point_context.hpp>
 #include <krona/transport/scalar/convection/detail/face_flux.hpp>
 
 namespace krona::transport::scalar::convection::detail {
-
-/// @brief Moves the provider's context to a sample and assigns its area weight.
-template<class Context, class Point>
-KOKKOS_INLINE_FUNCTION auto point_context(Context c, const Point& p) {
-    using R = decltype(c.area);
-    const auto r = math::cast<R>(p.offset);
-    const auto n = math::cast<R>(p.normal);
-    c.x += r.x;
-    c.y += r.y;
-    c.z += r.z;
-    c.nx = n.x;
-    c.ny = n.y;
-    c.nz = n.z;
-    c.area = static_cast<R>(p.weight);
-    if constexpr (requires { c.distance; c.tx; }) {
-        const R distance = math::dot(r, n);
-        const auto tangent = r - n * distance;
-        c.distance += distance;
-        c.tx += tangent.x;
-        c.ty += tangent.y;
-        c.tz += tangent.z;
-    }
-    return c;
-}
 
 /// @brief Visits each sample with its signed mass rate, positive out of the face owner.
 /// @tparam Rule CentroidIntegration or a rule providing point_count(face) and point(face, slot).
@@ -61,7 +38,7 @@ KOKKOS_INLINE_FUNCTION void for_each_flux_point(const Rule& rule, const Flux& fl
         const auto count = rule.point_count(face);
         for (std::size_t slot = 0; slot < count; ++slot) {
             const auto point = rule.point(face, slot);
-            const auto c = point_context(centroid, point);
+            const auto c = transport::detail::point_context(centroid, point);
             const R m = [&] {
                 if constexpr (point_flux)
                     return static_cast<R>(flux.at_point(c, slot));

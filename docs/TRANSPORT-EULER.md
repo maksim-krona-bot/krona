@@ -189,6 +189,31 @@ const auto tvd = eu::Reconstruction{rec::limited(raw_tvd, factors), values};
 
 Pass `tvd` in place of `high_order` to the residual call. The physical-face formula estimates the interior trace. The closure below derives the exterior state. For stencil and limiter inputs, see [Reconstruction](NUMERICS-RECONSTRUCTION.md#3-prepare-and-use-cell-factors).
 
+### Integrate fluxes at multiple face points
+
+The default residual evaluates one Riemann problem at the face centroid. To use Gauss quadrature, link
+`krona::face_quadrature`, include `<krona/numerics/face_quadrature.hpp>`, and prepare the rule once from the
+grouped host mesh used by the Euler plan.
+
+```cpp
+namespace fq = numerics::face_quadrature;
+const fq::FaceQuadratureStorage quadrature(fq::build_face_quadrature(host), exec);
+const auto rule = quadrature.view(m.geometry);
+
+status.begin_async();
+euler.add_residual_async(high_order, output, boundary, status, eu::EvaluatedExterior<>{}, time, {}, rule);
+const auto report = status.check();
+```
+
+Each point gets its own reconstructed states, thermodynamic evaluation and Riemann flux. The operator
+sums the five flux components using the point area weights. On a physical boundary, `EvaluatedExterior`
+samples the boundary condition at the same point as the interior reconstruction. Custom reconstructions
+used here supply `interior<Real>(FacePoint<>)` and `boundary<Real>(FacePoint<>)` for their high-order traces.
+For limited reconstruction, prepare the factors with `rec::QuadratureFaceChecks{unlimited, rule}`.
+
+The rule can also be passed as the final argument to `add_inner_residual_async` or
+`add_boundary_residual_async`. The Jacobian continues to use its centroid linearization.
+
 ## 4. Physical faces and exterior states
 
 Two states enter the boundary Riemann problem: the reconstructed **interior trace** and a temporary **exterior state**. The exterior state is local to the flux calculation. Physical-face primitive slots hold prepared boundary samples for closures and can also provide gradient or limiter samples.

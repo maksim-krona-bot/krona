@@ -36,7 +36,7 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 | --- | --- |
 | `[flow.initial]` | Supply positive `pressure` in Pa and `temperature` in K. `velocity` defaults to `[0, 0, 0]` in m/s. |
 | `[flow.physics]` | `gamma = 1.4`, `gas_constant = 287.05` J/(kg K). |
-| `[flow.numerics]` | `flux = "hllc"`. Also accepts `"hll"`, `"rusanov"` and `"roe"`. See [reconstruction](#reconstruction). |
+| `[flow.numerics]` | `flux = "hllc"`. Also accepts `"hll"`, `"rusanov"` and `"roe"`. Set `quadrature = "centroid"` (default) or `"gauss"` for the inviscid residual. See [reconstruction](#reconstruction). |
 | `[flow.numerics.gradient]` | See [cell gradients](#cell-gradients). |
 | `[flow.transport]` | `enabled = false`. See [molecular transport](#molecular-transport). |
 | `[flow.pseudo_time]` | `cfl = 1.0`, `relaxation = 1.0`, `maximum_iterations = 200`, `relative_tolerance = 1e-8`, `absolute_tolerance = 1e-8`. The CFL must be positive and relaxation must be in `(0, 1]`. |
@@ -64,11 +64,14 @@ To try the quadratic scheme in the [channel example](../examples/transport/flow/
 flux = "hllc"
 reconstruction = "quadratic"
 limiter = "barth_jespersen"
+quadrature = "gauss"
 ```
 
 With `-v`, the application reports how many cells use constant, linear and quadratic fits. Euler evaluates each face flux at its centroid.
 
 For the formulas and the order of field preparation in C++, see [reconstruction](NUMERICS-RECONSTRUCTION.md#1-formulas-and-their-inputs) and the [Euler example](TRANSPORT-EULER.md#3-configure-higher-order-reconstruction).
+
+With `quadrature = "gauss"`, the solver evaluates the inviscid numerical flux and checks the cell limiter at each quadrature point. The compact boundary Jacobian evaluates the interior trace at the centroid using the same cell limiter factors as the residual. Viscous fluxes retain their usual integration. The app samples CSV boundary parameters once per face at its centroid and uses those parameter values at all quadrature points on that face.
 
 ### Cell gradients
 

@@ -47,17 +47,21 @@ public:
     /// @brief Adds contributions from the selected inner faces without waiting.
     /// @tparam Reconstruction Bound face profiles for pressure, velocity and temperature.
     /// @tparam Output Writable pack ordered as mass, three momentum components and energy.
+    /// @tparam Rule CentroidIntegration or a prepared face rule with size, point_count and point access.
     /// @param reconstruction Cell values and formulas with all inputs ready for the selected faces.
     /// @param output Residual to increment. Entries outside the selected owned rows are untouched.
     /// @param status Active assembly batch on this operator's execution instance.
     /// @param faces Half-open range of inner faces, including MPI interface faces if selected.
     /// @param cells Half-open range of owned rows.
-    template<class Reconstruction, class Output>
+    /// @param rule Samples in the local face order of the plan using its face normals.
+    template<class Reconstruction, class Output, class Rule = CentroidIntegration>
     void add_inner_residual_async(Reconstruction reconstruction, Output output, AssemblyStatus<Exec>& status,
-                                  FaceRange faces = {}, numerics::reconstruction::CellRange cells = {}) const {
+                                  FaceRange faces = {}, numerics::reconstruction::CellRange cells = {},
+                                  const Rule& rule = {}) const {
+        validate_residual_rule(rule);
         validate_residual(reconstruction, output, false, false);
         submit_inner_residual(reconstruction, output, status.device_flags(execution_space_instance()),
-                              inner_range(faces), cell_range(cells));
+                              inner_range(faces), cell_range(cells), rule);
     }
 
     /// @brief Adds exterior boundary contributions without waiting, one launch per nonempty patch.
@@ -65,6 +69,7 @@ public:
     /// @tparam Output Writable residual pack in conservative component order.
     /// @tparam Boundary Physical boundary manager for the mesh held by the plan.
     /// @tparam Closure Policy that supplies the exterior trace to the Riemann solver.
+    /// @tparam Rule CentroidIntegration or a prepared face rule with size, point_count and point access.
     /// @param reconstruction Cell values and boundary reconstruction inputs.
     /// @param output Residual to increment.
     /// @param boundary Manager with the patch conditions and face geometry.
@@ -72,31 +77,40 @@ public:
     /// @param closure Exterior trace policy; the default reads prepared boundary values for inlets and outlets.
     /// @param time Time at which to sample boundary profiles.
     /// @param cells Only boundary faces owned by a cell in this range contribute.
-    template<class Reconstruction, class Output, class Boundary, class Closure = PreparedExterior>
+    /// @param rule Samples in the local face order of the plan using its face normals.
+    /// @details Use EvaluatedExterior or a point-aware custom closure with prepared quadrature.
+    template<class Reconstruction, class Output, class Boundary, class Closure = PreparedExterior,
+             class Rule = CentroidIntegration>
     void add_boundary_residual_async(Reconstruction reconstruction, Output output, const Boundary& boundary,
-                                     AssemblyStatus<Exec>& status, Closure closure = {}, Real time = 0, numerics::reconstruction::CellRange cells = {}) const {
+                                     AssemblyStatus<Exec>& status, Closure closure = {}, Real time = 0,
+                                     numerics::reconstruction::CellRange cells = {}, const Rule& rule = {}) const {
+        validate_residual_rule<Closure>(rule);
         validate_boundary_request<Closure>(boundary, time);
         validate_residual(reconstruction, output, true, detail::uses_prepared_face<Closure>);
         submit_boundary_residual(reconstruction, output, boundary, status.device_flags(execution_space_instance()),
-                                 closure, time, cell_range(cells));
+                                 closure, time, cell_range(cells), rule);
     }
 
     /// @brief Adds all inner-face and boundary contributions without waiting or clearing the residual.
     /// The caller makes halo data ready before this call.
     /// @copydetails add_boundary_residual_async
-    template<class Reconstruction, class Output, class Boundary, class Closure = PreparedExterior>
+    template<class Reconstruction, class Output, class Boundary, class Closure = PreparedExterior,
+             class Rule = CentroidIntegration>
     void add_residual_async(Reconstruction reconstruction, Output output, const Boundary& boundary,
-                            AssemblyStatus<Exec>& status, Closure closure = {}, Real time = 0, numerics::reconstruction::CellRange cells = {}) const {
+                            AssemblyStatus<Exec>& status, Closure closure = {}, Real time = 0,
+                            numerics::reconstruction::CellRange cells = {}, const Rule& rule = {}) const {
         // Check the full request before either kernel can change the residual.
+        validate_residual_rule<Closure>(rule);
         validate_boundary_request<Closure>(boundary, time);
         validate_residual(reconstruction, output, true, detail::uses_prepared_face<Closure>);
         cells = cell_range(cells);
         const auto flags = status.device_flags(execution_space_instance());
-        submit_inner_residual(reconstruction, output, flags, inner_range({}), cells);
-        submit_boundary_residual(reconstruction, output, boundary, flags, closure, time, cells);
+        submit_inner_residual(reconstruction, output, flags, inner_range({}), cells, rule);
+        submit_boundary_residual(reconstruction, output, boundary, flags, closure, time, cells, rule);
     }
 
     /// @brief Adds the compact inner-face Jacobian of outward flux to owned BSR rows.
+    /// Linearizes once per face using the owner and neighbour cell-centre states.
     /// @tparam Target Writable BSR blocks and the face-to-entry map.
     /// @tparam Primitives Pack of pressure, velocity and temperature at cell centres.
     /// @tparam Linearization Policy that returns the owner and neighbour derivative blocks.
@@ -115,6 +129,7 @@ public:
     }
 
     /// @brief Adds physical boundary blocks to owned diagonals using the selected closure.
+    /// Linearizes once per face using the interior trace and boundary closure at the face centroid.
     /// Use the same reconstruction, closure and time as for the boundary residual.
     /// @tparam Target Writable BSR blocks and their entry map.
     /// @tparam Reconstruction Bound face profiles of pressure, velocity and temperature.
@@ -219,23 +234,37 @@ private:
         reconstruction.template validate<Exec>(cells, cells + boundary_slots, with_boundary);
     }
 
+    template<class Closure = void, class Rule>
+    void validate_residual_rule(const Rule& rule) const {
+        if constexpr (!std::is_same_v<Rule, CentroidIntegration>) {
+            static_assert(!std::is_same_v<Closure, PreparedExterior>,
+                          "Euler quadrature requires EvaluatedExterior or a point-aware custom closure");
+            if constexpr (requires { typename Rule::memory_space; })
+                static_assert(Kokkos::SpaceAccessibility<Exec, typename Rule::memory_space>::accessible,
+                              "Euler quadrature must be accessible on the execution space");
+            mpi::require(rule.size() == static_cast<std::size_t>(plan_.mesh_view().sizes.n_faces),
+                         "Euler: quadrature face count does not match the mesh");
+        }
+    }
+
     // Submission helpers assume that all host checks have already passed.
-    template<class Reconstruction, class Output, class Flags>
+    template<class Reconstruction, class Output, class Flags, class Rule>
     void submit_inner_residual(Reconstruction reconstruction, Output output, Flags flags,
-        FaceRange faces, numerics::reconstruction::CellRange cells) const {
+        FaceRange faces, numerics::reconstruction::CellRange cells, const Rule& rule) const {
         if (faces.begin == faces.end || cells.begin == cells.end) return;
         const auto physics = detail::Physics<Real, Reconstruction, StateLaw, Solver, Flags>{
                                                             reconstruction, law_, solver_, flags};
-        using Rows = detail::InnerResidualRows<Space, Real, Accumulator, Output, decltype(physics)>;
+        using Rows = detail::InnerResidualRows<Space, Real, Accumulator, Output, decltype(physics), Rule>;
         mpi::guarded([&] {
             Kokkos::parallel_for("euler/inner_rows", Policy(execution_space_instance(), cells.begin, cells.end),
-                Rows{detail::stencil_data(plan_.mesh_view(), plan_.connectivity_view()), output, physics, faces});
+                Rows{detail::stencil_data(plan_.mesh_view(), plan_.connectivity_view()), output, physics, faces, rule});
         });
     }
 
-    template<class Reconstruction, class Output, class Boundary, class Flags, class Closure>
+    template<class Reconstruction, class Output, class Boundary, class Flags, class Closure, class Rule>
     void submit_boundary_residual(Reconstruction reconstruction, Output output, const Boundary& boundary,
-                                  Flags flags, Closure closure, Real time, numerics::reconstruction::CellRange cells) const {
+                                  Flags flags, Closure closure, Real time, numerics::reconstruction::CellRange cells,
+                                  const Rule& rule) const {
         if (cells.begin == cells.end) return;
         const auto physics = detail::Physics<Real, Reconstruction, StateLaw, Solver, Flags>{
             reconstruction, law_, solver_, flags};
@@ -244,9 +273,9 @@ private:
             if (range.begin == range.end) return;
             using Condition = std::remove_cvref_t<decltype(condition)>;
             using Faces = detail::BoundaryResidualFaces<Space, Real, Accumulator, Output, decltype(physics),
-                typename Boundary::model_type, Condition, Closure>;
+                typename Boundary::model_type, Condition, Closure, Rule>;
             Kokkos::parallel_for("euler/boundary_residual", FacePolicy(exec, range.begin, range.end),
-                Faces{boundary.geometry_view(), output, physics, boundary.model(), condition, closure, cells, time});
+                Faces{boundary.geometry_view(), output, physics, boundary.model(), condition, closure, cells, time, rule});
         });
     }
 

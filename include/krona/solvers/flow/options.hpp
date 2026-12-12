@@ -21,6 +21,8 @@ struct Options {
     int field_tag = 81;                  ///< MPI tag for exchanging primitive values. Peers must agree.
     int gradient_tag = 82;               ///< MPI tag for exchanging derivatives and limiter factors. Peers must agree.
     bool measure_iteration_time = false; ///< Measures elapsed phase times on each rank.
+    /// Face integration rule used for the inviscid residual.
+    transport::compressible::FaceQuadrature quadrature = transport::compressible::FaceQuadrature::Centroid;
 
     /// @brief Reports whether convection or viscosity needs the standalone gradient operator.
     [[nodiscard]] bool needs_gradients() const noexcept {

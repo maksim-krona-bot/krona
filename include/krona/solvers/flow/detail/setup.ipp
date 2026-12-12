@@ -24,6 +24,12 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
     field_halo_.add_pack(field_);
     field_halo_.prepare();
 
+    if (options_.quadrature == ct::FaceQuadrature::Gauss) {
+        mpi::require(host.n_faces == mesh.sizes.n_faces, "Steady flow: quadrature mesh face counts differ");
+        const fq::FaceQuadratureStorage storage(fq::build_face_quadrature(host), exec_);
+        quadrature_.emplace(storage.view(mesh.geometry));
+    }
+
     if (options_.viscous_enabled) {
         const auto cv = static_cast<Real>(eos_.cv());
         mpi::require(std::isfinite(cv) && cv > Real{0}, "Steady flow: heat capacity must be finite and positive");
@@ -81,6 +87,8 @@ Options Solver<Exec, Real, Properties, EOS, Storage>::checked(Options options) {
     const auto flux = options.flux;
     mpi::require(flux == ct::Flux::Hllc || flux == ct::Flux::Hll || flux == ct::Flux::Rusanov || flux == ct::Flux::Roe,
                  "Steady flow: unknown numerical flux");
+    mpi::require(options.quadrature == ct::FaceQuadrature::Centroid || options.quadrature == ct::FaceQuadrature::Gauss,
+                 "Steady flow: unknown inviscid face quadrature");
     const auto& reconstruction = options.reconstruction;
     using Method = ct::ReconstructionMethod;
     mpi::require(reconstruction.method == Method::FirstOrder || reconstruction.method == Method::Linear ||

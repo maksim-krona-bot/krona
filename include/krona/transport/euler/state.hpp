@@ -64,6 +64,6 @@ struct Thermodynamics {
     }
 };
 
-template<class EOS>Thermodynamics(EOS)->Thermodynamics<EOS>;
-template<class EOS,class D>Thermodynamics(EOS,D)->Thermodynamics<EOS,D>;
+template<class EOS> Thermodynamics(EOS)->Thermodynamics<EOS>;
+template<class EOS,class D> Thermodynamics(EOS,D)->Thermodynamics<EOS,D>;
 } // namespace krona::transport::euler

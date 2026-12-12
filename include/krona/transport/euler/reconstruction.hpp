@@ -26,7 +26,13 @@ struct Reconstruction {
     /// @param f Local face index in the inner range.
     template <class Real>
     KOKKOS_INLINE_FUNCTION auto interior(std::size_t f) const {
-        return traces.template inner_values<Real>(primitives, numerics::reconstruction::FacePoint<>{f});
+        return interior<Real>(numerics::reconstruction::FacePoint<>{f});
+    }
+
+    /// @brief Evaluates both traces at a supplied point on an inner face.
+    template <class Real>
+    KOKKOS_INLINE_FUNCTION auto interior(const numerics::reconstruction::FacePoint<>& point) const {
+        return traces.template inner_values<Real>(primitives, point);
     }
 
     /// @brief Evaluates the owner's trace at an exterior boundary face centroid.
@@ -34,7 +40,13 @@ struct Reconstruction {
     /// @param f Local face index in the boundary range.
     template <class Real>
     KOKKOS_INLINE_FUNCTION auto boundary(std::size_t f) const {
-        return traces.template boundary_values<Real>(primitives, numerics::reconstruction::FacePoint<>{f});
+        return boundary<Real>(numerics::reconstruction::FacePoint<>{f});
+    }
+
+    /// @brief Evaluates the owner's trace at a supplied point on a physical boundary face.
+    template <class Real>
+    KOKKOS_INLINE_FUNCTION auto boundary(const numerics::reconstruction::FacePoint<>& point) const {
+        return traces.template boundary_values<Real>(primitives, point);
     }
 
     /// @brief Checks the primitive field and the sampled inputs of the requested formulas.

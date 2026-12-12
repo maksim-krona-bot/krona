@@ -30,16 +30,18 @@ struct Physics {
     Solver solver;
     Flags flags;
 
+    /// @brief Returns riemann state from corresponding primitive state
     KOKKOS_INLINE_FUNCTION auto prepare(flow::Primitive<R, true> q) const {
         return prepare_state(state_law, q);
     }
 
+    /// @brief Returns base CellState computed by cell values (not reconstructed) 
     KOKKOS_INLINE_FUNCTION auto base(std::size_t cell) const {
         const auto q = transport::detail::read_primitive<R>(reconstruction.values(), cell);
         return CellState<R>{q, prepare(q)};
     }
 
-    // Fall back on the entire trace so the solver receives a consistent thermodynamic state.
+    /// @brief Fall back on the entire trace so the solver receives a consistent thermodynamic state.
     KOKKOS_INLINE_FUNCTION auto reconstructed(const Kokkos::Array<R, 5>& values, const CellState<R>& cell) const {
         const auto result = prepare(primitive(values));
         if (state_valid(result)) return result;
@@ -47,12 +49,55 @@ struct Physics {
         return cell.state;
     }
 
-    /// @brief Evaluates the oriented flux through one inner face.
+    /// @brief Prepares both cell-centred states in owner-to-neighbour order.
     /// @tparam Space Memory space of the borrowed mesh arrays.
     /// @param data Owner, neighbour and normal arrays.
     /// @param f Local face ID.
     /// @param cell Cell whose row is being assembled.
     /// @param current Prepared state of that row's cell, reused across all its faces.
+    template<class Space>
+    KOKKOS_INLINE_FUNCTION auto inner_bases(const StencilData<Space>& data, std::size_t f, std::size_t cell,
+                                            const CellState<R>& current) const {
+        const std::size_t owner = static_cast<std::size_t>(data.owner(f));
+        const std::size_t neighbour = static_cast<std::size_t>(data.neighbour(f));
+        return numerics::reconstruction::SidePair{owner == cell ? current : base(owner),
+                                                  neighbour == cell ? current : base(neighbour)};
+    }
+
+    /// @brief Checks the cell states shared by every sample on an inner face.
+    KOKKOS_INLINE_FUNCTION bool valid_inner_bases(const CellState<R>& left, const CellState<R>& right) const {
+        if (!state_valid(left.state) || !state_valid(right.state)) {
+            flag(flags, BadState);
+            return false;
+        }
+        return true;
+    }
+
+    /// @brief Evaluates the oriented flux density at an inner face centroid or quadrature point.
+    /// @tparam Space Memory space of the common face normals.
+    /// @tparam Point A face index or a FacePoint locating the reconstruction sample.
+    /// @param data Mesh views supplying the common normal of the face.
+    /// @param face Local index used to read the normal.
+    /// @param point Location used to evaluate both reconstructed states.
+    /// @param left Prepared owner cell state.
+    /// @param right Prepared neighbour cell state.
+    template<class Space, class Point>
+    KOKKOS_INLINE_FUNCTION auto inner_flux(const StencilData<Space>& data, std::size_t face, const Point& point,
+                                           const CellState<R>& left, const CellState<R>& right) const {
+        auto l = left.state, r = right.state;
+        if constexpr (!std::is_same_v<typename Reconstruction::inner_formula, numerics::reconstruction::FirstOrder>) {
+            const auto traces = reconstruction.template interior<R>(point);
+            l = reconstructed(traces.left, left);
+            r = reconstructed(traces.right, right);
+        }
+        const auto result = solver(l, r, numerics::riemann::Vector<R>{static_cast<R>(data.nx(face)), 
+                                                                      static_cast<R>(data.ny(face)), 
+                                                                      static_cast<R>(data.nz(face))});
+        check_flux(result);
+        return result;
+    }
+
+    /// @brief Evaluates the oriented flux at the centroid of an inner face.
     template<class Space>
     KOKKOS_INLINE_FUNCTION auto inner(const StencilData<Space>& data, std::size_t f, std::size_t cell,
                                       const CellState<R>& current) const {
@@ -61,21 +106,8 @@ struct Physics {
         const std::size_t neighbour = static_cast<std::size_t>(data.neighbour(f));
         const auto left = owner == cell ? current : base(owner);
         const auto right = neighbour == cell ? current : base(neighbour);
-        if (!state_valid(left.state) || !state_valid(right.state)) {
-            flag(flags, BadState);
-            return ri::Result<R>{{}, R{0}, ri::Status::InvalidState};
-        }
-
-        auto l = left.state, r = right.state;
-        if constexpr (!std::is_same_v<typename Reconstruction::inner_formula, numerics::reconstruction::FirstOrder>) {
-            const auto traces = reconstruction.template interior<R>(f);
-            l = reconstructed(traces.left, left);
-            r = reconstructed(traces.right, right);
-        }
-        const auto result = solver(l, r, ri::Vector<R>{static_cast<R>(data.nx(f)), static_cast<R>(data.ny(f)),
-                                                        static_cast<R>(data.nz(f))});
-        check_flux(result);
-        return result;
+        if (!valid_inner_bases(left, right)) return ri::Result<R>{{}, R{0}, ri::Status::InvalidState};
+        return inner_flux(data, f, f, left, right);
     }
 
     KOKKOS_INLINE_FUNCTION void check_flux(const numerics::riemann::Result<R>& result) const {
@@ -96,24 +128,25 @@ struct Physics {
     /// @return Exterior primitive state (p, u, v, w, T) for the right side of the Riemann problem.
     template<class Model, class Condition, class Closure>
     KOKKOS_INLINE_FUNCTION auto exterior(const boundary::FaceContext<R>& c, const Condition& condition,
-                                        const Model& model, const Closure& closure,
-                                        flow::Primitive<R, true> inside,
-                                        flow::Primitive<R, true> face) const {
+                                         const Model& model, const Closure& closure,
+                                         flow::Primitive<R, true> inside,
+                                         flow::Primitive<R, true> face) const {
         if constexpr (requires { model.at(c, condition); })
             return closure(c, condition, inside, face, model.at(c, condition));
         else
             return closure(c, condition, inside, face, model);
     }
 
-    /// @brief Selects the interior state for a boundary face.
-    /// The residual and boundary Jacobian use the same selection and fallback.
-    /// @param face Local mesh index of the boundary face.
+    /// @brief Selects the interior state for a boundary sample.
+    /// @tparam Point A face index or a FacePoint locating the reconstruction sample.
+    /// @param point Location at which to evaluate the interior trace.
     /// @param current Owner's cell-centre primitive values and prepared Riemann state.
     /// @return Primitive values and the corresponding Riemann state on the interior side.
-    KOKKOS_INLINE_FUNCTION CellState<R> boundary_trace(std::size_t face, const CellState<R>& current) const {
+    template<class Point>
+    KOKKOS_INLINE_FUNCTION CellState<R> boundary_trace(const Point& point, const CellState<R>& current) const {
         if constexpr (!std::is_same_v<typename Reconstruction::boundary_formula, numerics::reconstruction::FirstOrder>) {
             // Reconstruct the owner's primitive values at the face and prepare them for the solver.
-            const auto q = primitive(reconstruction.template boundary<R>(face));
+            const auto q = primitive(reconstruction.template boundary<R>(point));
             const auto candidate = prepare(q);
             if (state_valid(candidate)) return {q, candidate};
 
@@ -134,20 +167,23 @@ struct Physics {
         else return flow::Primitive<R, true>{};
     }
 
-    /// @brief Evaluates the outward flux through one exterior boundary face.
+    /// @brief Evaluates the outward flux density at the supplied boundary sample.
     /// @tparam Model Physical boundary model, optionally with face-specific data.
     /// @tparam Condition Condition assigned to the face's patch.
     /// @tparam Closure Policy that produces the exterior state.
+    /// @tparam Point A face index or a FacePoint locating the reconstruction sample.
     /// @param c Face context with geometry and time.
     /// @param condition Typed condition to evaluate.
     /// @param model Model used by the closure.
     /// @param closure Policy used to build the exterior trace.
     /// @param current Owner's prepared cell-centre state.
-    template<class Model, class Condition, class Closure>
+    /// @param point Location at which to evaluate the interior trace.
+    template<class Model, class Condition, class Closure, class Point>
     KOKKOS_INLINE_FUNCTION auto boundary_flux(const boundary::FaceContext<R>& c, const Condition& condition,
-                                              const Model& model, const Closure& closure, const CellState<R>& current) const {
+                                              const Model& model, const Closure& closure, const CellState<R>& current,
+                                              const Point& point) const {
         namespace ri = numerics::riemann;
-        const auto trace = boundary_trace(static_cast<std::size_t>(c.face), current);
+        const auto trace = boundary_trace(point, current);
         const auto face = prepared_face<uses_prepared_face<Closure>>(c.extended_index);
         const auto outside = exterior(c, condition, model, closure, trace.primitive, face);
         const auto right = prepare(outside);

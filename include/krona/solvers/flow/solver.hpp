@@ -7,6 +7,7 @@
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/linalg/solver.hpp>
+#include <krona/numerics/face_quadrature.hpp>
 #include <krona/numerics/gradient/gradient_operator.hpp>
 #include <krona/numerics/reconstruction/mesh.hpp>
 #include <krona/solvers/detail/quadratic.hpp>
@@ -29,6 +30,7 @@
 namespace krona::solvers::flow {
 
 namespace eu = transport::euler;
+namespace fq = numerics::face_quadrature;
 namespace vi = transport::viscous;
 namespace gr = numerics::gradient;
 namespace rec = numerics::reconstruction;
@@ -138,6 +140,7 @@ private:
     EOS eos_;
     Properties properties_;
     Euler euler_;
+    std::optional<fq::PreparedRule<Space>> quadrature_;
     std::optional<Viscous> viscous_; ///< Borrows the plan held by euler_.
     rec::StencilData<Space, Real> stencil_;
     rec::MeshCellStencil<Space> cell_stencil_;
@@ -167,8 +170,11 @@ private:
     template<class Boundary>
     void assemble_jacobian(const Boundary& boundary);
 
-    template<class Output>
-    void add_inner_residual(Output output);
+    template<class Output, class Rule>
+    void add_inner_residual(Output output, const Rule& rule);
+
+    template<class Boundary, class Output, class Rule>
+    void add_euler_residual(const Boundary& boundary, Output output, const Rule& rule);
 
     template<class Visit>
     void with_boundary_reconstruction(const Visit& visit) const;

@@ -1,14 +1,16 @@
 namespace krona::solvers::flow {
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
-template<class Output>
-void Solver<Exec, Real, Properties, EOS, Storage>::add_inner_residual(Output output) {
+template<class Output, class Rule>
+void Solver<Exec, Real, Properties, EOS, Storage>::add_inner_residual(Output output, const Rule& rule) {
     const auto& values = field_;
+    const auto submit = [&](const auto& traces) {
+        euler_.add_inner_residual_async(eu::Reconstruction{traces, values}, output, status_, {}, {}, rule);
+    };
     if (!options_.reconstruction.reconstructs()) {
         if (gradient_halo_) gradient_halo_->exchange();
         const auto trace = rec::Trace{rec::CellSides{}, rec::FirstOrder{}};
-        euler_.add_inner_residual_async(eu::Reconstruction{rec::FaceTraces{trace, trace, stencil_}, values},
-                                        output, status_);
+        submit(rec::FaceTraces{trace, trace, stencil_});
         return;
     }
 
@@ -16,12 +18,17 @@ void Solver<Exec, Real, Properties, EOS, Storage>::add_inner_residual(Output out
         const auto traces = rec::FaceTraces{inner, boundary_trace, stencil_};
         if (factors_) {
             const auto factors = fields::pack(factors_->view());
-            rec::compute_limiters_async<Real>(exec_, values, cell_stencil_, rec::FaceChecks{traces}, factors);
+            if constexpr (std::is_same_v<Rule, eu::CentroidIntegration>) {
+                rec::compute_limiters_async<Real>(exec_, values, cell_stencil_, rec::FaceChecks{traces}, factors);
+            } else {
+                rec::compute_limiters_async<Real>(exec_, values, cell_stencil_,
+                                                  rec::QuadratureFaceChecks{traces, rule}, factors);
+            }
             gradient_halo_->exchange();
-            euler_.add_inner_residual_async(eu::Reconstruction{rec::limited(traces, factors), values}, output, status_);
+            submit(rec::limited(traces, factors));
         } else {
             gradient_halo_->exchange();
-            euler_.add_inner_residual_async(eu::Reconstruction{traces, values}, output, status_);
+            submit(traces);
         }
     };
 
@@ -36,7 +43,7 @@ void Solver<Exec, Real, Properties, EOS, Storage>::add_inner_residual(Output out
     }
 }
 
-// The residual and boundary Jacobian use the same interior trace at physical faces.
+// The residual and boundary Jacobian share the same limited interior reconstruction.
 template<class Exec, class Real, class Properties, class EOS, class Storage>
 template<class Visit>
 void Solver<Exec, Real, Properties, EOS, Storage>::with_boundary_reconstruction(const Visit& visit) const {
@@ -55,6 +62,17 @@ void Solver<Exec, Real, Properties, EOS, Storage>::with_boundary_reconstruction(
     if (quadratic_)
         return with_trace(rec::Trace{rec::PointSides{}, quadratic_->formula()});
     with_trace(rec::Trace{rec::PointSides{}, rec::Linear{rec::gradient_pack(*gradients_)}});
+}
+
+template<class Exec, class Real, class Properties, class EOS, class Storage>
+template<class Boundary, class Output, class Rule>
+void Solver<Exec, Real, Properties, EOS, Storage>::add_euler_residual(const Boundary& boundary, Output output,
+                                                                      const Rule& rule) {
+    add_inner_residual(output, rule);
+    with_boundary_reconstruction([&](const auto& reconstruction) {
+        euler_.add_boundary_residual_async(reconstruction, output, boundary, status_,
+                                           eu::EvaluatedExterior<>{}, Real{0}, {}, rule);
+    });
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
@@ -81,10 +99,10 @@ void Solver<Exec, Real, Properties, EOS, Storage>::assemble_residual(const Bound
     residual_.fill_async(exec_, AccumulationReal{0});
     const auto output = fields::pack(residual_.view());
     status_.begin_async();
-    add_inner_residual(output);
-    with_boundary_reconstruction([&](const auto& reconstruction) {
-        euler_.add_boundary_residual_async(reconstruction, output, boundary, status_, eu::EvaluatedExterior<>{});
-    });
+    if (quadrature_)
+        add_euler_residual(boundary, output, *quadrature_);
+    else
+        add_euler_residual(boundary, output, eu::CentroidIntegration{});
 
     if (viscous_) {
         viscous_status_->begin_async();

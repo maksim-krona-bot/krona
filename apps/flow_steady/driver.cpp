@@ -107,6 +107,7 @@ int solve(const Options& options, mpi::CommView comm) {
     settings.viscous_enabled = config.viscous_enabled;
     settings.bulk_viscosity = config.molecular.bulk_viscosity;
     settings.flux = config.flux;
+    settings.quadrature = config.quadrature;
     settings.reconstruction = config.reconstruction;
     settings.gradient = config.gradient;
     settings.pseudo_time = config.pseudo_time;

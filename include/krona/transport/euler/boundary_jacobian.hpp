@@ -13,7 +13,7 @@ namespace krona::transport::euler {
 /// @tparam R Scalar type used for flux and state calculations.
 template<class R>
 struct BoundaryLinearizationState {
-    numerics::riemann::State<R> cell;                       ///< Owner cell state for dW/dU.
+    numerics::riemann::State<R> cell;         ///< Owner cell state for dW/dU.
     flow::Primitive<R, true> trace;           ///< Reconstructed interior trace, or cell value after fallback.
     flow::Primitive<R, true> prepared_face;   ///< Boundary value from the field's face slot, if needed.
 };
@@ -23,7 +23,7 @@ struct BoundaryLinearizationState {
 template<class R>
 struct BoundaryJacobian {
     math::Matrix5<R> block;
-    bool valid = false; ///< True when the block is valid and can be assembled.
+    bool valid = false;      ///< True when the block is valid and can be assembled.
 };
 
 /// @brief Differentiates the actual boundary flux in primitive variables, then applies analytic dW_cell/dU_cell.
@@ -50,13 +50,16 @@ struct FiniteDifferenceBoundary {
                                                           const StateLaw& state_law, const Solver& solver) const {
         namespace ri = numerics::riemann;
         const ri::Vector<R> normal{context.nx, context.ny, context.nz};
+
         const auto flux = [&](const Kokkos::Array<R, 5>& point) -> ri::Result<R> {
             const auto inside = detail::primitive(point);
             const auto left = detail::prepare_state(state_law, inside);
             if (!detail::state_valid(left)) return {{}, R{0}, ri::Status::InvalidState};
+
             const auto outside = closure(context, condition, inside, states.prepared_face, model);
             const auto right = detail::prepare_state(state_law, outside);
             if (!detail::state_valid(right)) return {{}, R{0}, ri::Status::InvalidState};
+
             const auto result = solver(left, right, normal);
             if (result.valid() && !ri::detail::finite(result.flux))
                 return {{}, R{0}, ri::Status::NonfiniteFlux};
@@ -67,6 +70,7 @@ struct FiniteDifferenceBoundary {
         const auto point = transport::detail::primitive_array(states.trace);
         const auto base = flux(point);
         if (!base.valid()) return {};
+        
         const auto reference = transport::detail::flux_array(base.flux);
         const R relative_step = Kokkos::cbrt(Kokkos::epsilon_v<R>);
         math::Matrix5<R> trace_jacobian;

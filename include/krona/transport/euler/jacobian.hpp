@@ -26,7 +26,8 @@ struct FrozenRusanov {
     /// @param unit_normal Unit normal from owner to neighbour.
     template<class R>
     KOKKOS_INLINE_FUNCTION FaceJacobians<R> operator()(numerics::riemann::State<R> left,
-        numerics::riemann::State<R> right, numerics::riemann::Vector<R> unit_normal) const {
+                                                       numerics::riemann::State<R> right, 
+                                                       numerics::riemann::Vector<R> unit_normal) const {
         using namespace numerics::riemann;
         const R speed = Kokkos::max(Kokkos::abs(left.velocity.dot(unit_normal)) + left.sound_speed,
                                     Kokkos::abs(right.velocity.dot(unit_normal)) + right.sound_speed);

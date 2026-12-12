@@ -32,6 +32,16 @@ foreach(i RANGE 0 2)
         ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
 endforeach()
 
+add_executable(krona_test_euler_quadrature test_quadrature.cpp)
+target_link_libraries(krona_test_euler_quadrature PRIVATE
+    krona_test_support krona::transport_euler krona::face_quadrature)
+foreach(ranks IN ITEMS 1 2 3)
+    add_test(NAME "transport.euler.quadrature_mpi${ranks}" COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${ranks}"
+        ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:krona_test_euler_quadrature>" ${MPIEXEC_POSTFLAGS} quadrature)
+    set_tests_properties("transport.euler.quadrature_mpi${ranks}" PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+        PROCESSORS "${ranks}" LABELS "transport;euler"
+        ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+endforeach()
 
 if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
     add_executable(krona_test_euler_jacobian test_jacobian.cpp)

@@ -38,18 +38,22 @@ struct SkewCorrection {
     }
 };
 
-/// @brief Dispatches an interior formula that uses the standalone gradient field.
+/// @brief Dispatches the inner and boundary traces for schemes using standalone gradients.
 template<class R, class Gradients, class Visitor>
-void with_gradient_trace(const ct::ReconstructionOptions& options, Gradients gradients, const Visitor& visit) {
+void with_gradient_traces(const ct::ReconstructionOptions& options, Gradients gradients, const Visitor& visit) {
     const SkewCorrection skew{options.skew_correction};
+    const auto linear = rec::Trace{rec::PointSides{}, rec::Linear{gradients}};
     switch (options.method) {
         case ct::ReconstructionMethod::Linear:
-            return visit(rec::Trace{rec::PointSides{}, rec::Linear{gradients}});
+            return visit(linear, linear);
         case ct::ReconstructionMethod::MusclKappa:
-            return visit(rec::Trace{rec::LineSides{}, rec::MusclKappa{gradients, static_cast<R>(options.kappa), skew}});
+            return visit(rec::Trace{rec::LineSides{}, rec::MusclKappa{gradients, static_cast<R>(options.kappa), skew}},
+                         linear);
         case ct::ReconstructionMethod::Tvd:
+            // Use the owner cell at physical faces, where the TVD slope limiter is unavailable.
             return visit(rec::Trace{rec::LineSides{},
-                rec::Tvd{gradients, TvdLimiter{options.tvd_limiter}, rec::DarwishMoukalled{}, skew}});
+                rec::Tvd{gradients, TvdLimiter{options.tvd_limiter}, rec::DarwishMoukalled{}, skew}},
+                rec::Trace{rec::CellSides{}, rec::FirstOrder{}});
         case ct::ReconstructionMethod::FirstOrder:
         case ct::ReconstructionMethod::Quadratic:
             mpi::fatal("Steady flow: expected a reconstruction using the standalone gradients");

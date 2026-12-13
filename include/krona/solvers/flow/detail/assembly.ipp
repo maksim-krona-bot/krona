@@ -36,32 +36,29 @@ void Solver<Exec, Real, Properties, EOS, Storage>::add_inner_residual(Output out
         const auto trace = rec::Trace{rec::PointSides{}, quadratic_->formula()};
         assemble(trace, trace);
     } else {
-        const auto gradients = rec::gradient_pack(*gradients_);
-        const auto boundary_trace = rec::Trace{rec::PointSides{}, rec::Linear{gradients}};
-        detail::with_gradient_trace<Real>(options_.reconstruction, gradients,
-            [&](const auto& inner) { assemble(inner, boundary_trace); });
+        detail::with_gradient_traces<Real>(options_.reconstruction, rec::gradient_pack(*gradients_), assemble);
     }
 }
 
-// The residual and boundary Jacobian share the same limited interior reconstruction.
+// The residual and boundary Jacobian use the same owner trace on physical faces.
 template<class Exec, class Real, class Properties, class EOS, class Storage>
 template<class Visit>
 void Solver<Exec, Real, Properties, EOS, Storage>::with_boundary_reconstruction(const Visit& visit) const {
     const auto& values = field_;
-    if (!options_.reconstruction.reconstructs()) {
-        const auto trace = rec::Trace{rec::CellSides{}, rec::FirstOrder{}};
-        return visit(eu::Reconstruction{rec::FaceTraces{trace, trace, stencil_}, values});
-    }
-
     const auto with_trace = [&](const auto& trace) {
         const auto traces = rec::FaceTraces{trace, trace, stencil_};
-        if (factors_)
-            return visit(eu::Reconstruction{rec::limited(traces, fields::pack(factors_->view())), values});
+        if constexpr (!std::is_same_v<decltype(trace.formula), rec::FirstOrder>) {
+            if (factors_)
+                return visit(eu::Reconstruction{rec::limited(traces, fields::pack(factors_->view())), values});
+        }
         return visit(eu::Reconstruction{traces, values});
     };
+    if (!options_.reconstruction.reconstructs())
+        return with_trace(rec::Trace{rec::CellSides{}, rec::FirstOrder{}});
     if (quadratic_)
         return with_trace(rec::Trace{rec::PointSides{}, quadratic_->formula()});
-    with_trace(rec::Trace{rec::PointSides{}, rec::Linear{rec::gradient_pack(*gradients_)}});
+    detail::with_gradient_traces<Real>(options_.reconstruction, rec::gradient_pack(*gradients_),
+        [&](const auto&, const auto& boundary_trace) { with_trace(boundary_trace); });
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>

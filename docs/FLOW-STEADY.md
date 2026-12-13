@@ -56,7 +56,7 @@ Set `method` in `[flow.numerics.reconstruction]`.
 | `"tvd"` | Line-based TVD. `tvd_limiter` defaults to `"van_leer"` and also accepts `"minmod"`, `"superbee"`, `"monotonized_central"`, `"van_albada"` and `"koren"`. |
 | `"quadratic"` | Fits a quadratic polynomial to each primitive variable using one shared least-squares stencil per cell. |
 
-For MUSCL and TVD, `skew_correction` defaults to `true`, which moves the line-based reconstruction to the integration point. Linear, MUSCL and TVD use a linear interior trace at physical faces. Quadratic uses the fitted polynomial at both inner and physical faces. Set `cell_limiter = "barth_jespersen"` to limit reconstruction increments component by component. The default `cell_limiter = "none"` leaves cell limiting off. TVD still uses its slope-ratio limiter.
+For MUSCL and TVD, `skew_correction` defaults to `true`, which moves the line-based reconstruction to the integration point. On physical faces, linear and MUSCL extrapolate from the owner cell, TVD uses the owner-cell value, and quadratic evaluates its fitted polynomial. Set `cell_limiter = "barth_jespersen"` to limit reconstruction increments component by component. The default `cell_limiter = "none"` leaves cell limiting off. TVD still uses its slope-ratio limiter.
 
 To try the quadratic scheme in the [channel example](../examples/transport/flow/channel), use:
 

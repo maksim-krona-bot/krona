@@ -22,6 +22,7 @@
 #include <krona/transport/block_assembly.hpp>
 #include <krona/transport/detail/component_pack.hpp>
 #include <krona/transport/euler/operator.hpp>
+#include <krona/transport/euler/wall_jacobian.hpp>
 #include <krona/transport/viscous/operator.hpp>
 
 #include <optional>

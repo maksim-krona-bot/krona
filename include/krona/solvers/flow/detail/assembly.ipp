@@ -127,7 +127,8 @@ void Solver<Exec, Real, Properties, EOS, Storage>::assemble_jacobian(const Bound
     const auto& values = field_;
     euler_.add_inner_jacobian_async(target, values, status_, eu::FrozenRusanov{eos_});
     with_boundary_reconstruction([&](const auto& reconstruction) {
-        euler_.add_boundary_jacobian_async(target, reconstruction, boundary, status_, eu::EvaluatedExterior<>{});
+        euler_.add_boundary_jacobian_async(target, reconstruction, boundary, status_, eu::EvaluatedExterior<>{},
+                                           Real{0}, {}, eu::WallLinearization{eu::RusanovWallPressure{}});
     });
 
     const auto primitive = detail::primitive_views(field_);

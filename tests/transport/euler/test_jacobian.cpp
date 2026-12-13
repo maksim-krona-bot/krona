@@ -3,7 +3,9 @@
 #include <krona/flow/conservative.hpp>
 #include <krona/flow/flux.hpp>
 #include <krona/flow/state_jacobian.hpp>
+#include <krona/numerics/riemann/roe.hpp>
 #include <krona/transport/block_assembly.hpp>
+#include <krona/transport/euler/wall_jacobian.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/linalg/runtime.hpp>
@@ -57,6 +59,64 @@ void state_derivatives()
         double product = 0;
         for (std::size_t col = 0; col < 5; ++col) product += a(row, col) * d[col];
         near(product, fd[row], 1e-8 * std::max(1.0, std::abs(fd[row])), "analytic Euler flux derivative");
+    }
+}
+
+struct WallDerivativeBlocks {
+    eu::BoundaryJacobian<double> computed, reference;
+};
+
+/// @brief Checks the reflected pressure derivative and the finite-difference fallback on the device.
+void wall_pressure_derivatives(const Exec& exec)
+{
+    const Kokkos::View<WallDerivativeBlocks*, Space> blocks("wall pressure derivatives", 6);
+    const krona::thermodynamics::IdealGas<double> eos{1.4, 1.0};
+    const eu::Thermodynamics law{eos};
+    const ph::Compressible model{eos, ph::NoCharacteristics{}};
+    const ri::Roe<double> residual_flux{eos.gamma};
+    Kokkos::parallel_for("test wall pressure derivatives", Kokkos::RangePolicy<Exec>(exec, 0, 6),
+        KOKKOS_LAMBDA(int i) {
+            const ri::Vector<double> normal{0.6, 0.0, 0.8}, tangent{0.8, 0.0, -0.6};
+            krona::boundary::FaceContext<double> context{};
+            context.nx = normal.x;
+            context.ny = normal.y;
+            context.nz = normal.z;
+
+            const double un = i == 0 ? 0.0 : (i == 1 ? -0.4 : 0.7);
+            const krona::flow::Primitive<double, true> trace{1.2, tangent * 0.3 + normal * un, 0.95};
+            // The reconstruction increment is fixed, so the trace and owner states differ.
+            const auto owner = law(krona::flow::Primitive<double, true>{1.1, {0.35, -0.2, 0.1}, 1.05});
+            const eu::BoundaryLinearizationState<double> states{owner, trace, {}};
+            const eu::EvaluatedExterior closure;
+            const auto compare = [&](const auto& condition, const auto& reference_flux) {
+                return WallDerivativeBlocks{
+                    eu::WallLinearization{}(context, condition, model, closure, states, law, residual_flux),
+                    eu::FiniteDifferenceBoundary{}(context, condition, model, closure, states, law, reference_flux)};
+            };
+
+            if (i < 3)
+                blocks(i) = compare(ph::Symmetry{}, ri::Rusanov{});
+            else if (i == 3)
+                blocks(i) = compare(ph::SlipWall<double>{tangent}, ri::Rusanov{});
+            else if (i == 4)
+                blocks(i) = compare(ph::SlipWall<double>{normal * 0.2}, residual_flux);
+            else
+                blocks(i) = compare(ph::SupersonicInlet<double>{1.3, 1.1, {-2.0, 0.2, -0.8}}, residual_flux);
+        });
+
+    exec.fence("wall pressure derivatives complete");
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, blocks);
+    for (std::size_t i = 0; i < host.extent(0); ++i) {
+        const auto& [computed, reference] = host(i);
+        check(computed.valid && reference.valid, "wall and reference blocks are valid");
+        // At zero normal speed, the second derivative of the Rusanov pressure has a jump.
+        const double tolerance = i == 0 ? 1e-5 : 2e-8;
+        for (std::size_t row = 0; row < 5; ++row)
+            for (std::size_t column = 0; column < 5; ++column) {
+                const double expected = reference.block(row, column);
+                near(computed.block(row, column), expected, tolerance * std::max(1.0, std::abs(expected)),
+                     "wall linearization matches the selected reference flux");
+            }
     }
 }
 
@@ -162,7 +222,8 @@ struct ZeroInner {
     { return {}; }
 };
 
-void boundary_blocks(const Exec& exec, Grid& grid)
+template<class Flux, class Linearization>
+void boundary_blocks(const Exec& exec, Grid& grid, Flux flux, Linearization linearization)
 {
     const auto comm = grid.plan.communicator();
     Fields<> fields(grid, exec);
@@ -177,7 +238,7 @@ void boundary_blocks(const Exec& exec, Grid& grid)
     boundary.set(2, ph::SlipWall<R>{});
     boundary.finalize();
     const eu::Thermodynamics law{read_gas};
-    const eu::EulerOperator op{grid.plan, law, ri::Hllc<>{}};
+    const eu::EulerOperator op{grid.plan, law, flux};
     eu::AssemblyStatus<Exec> status(exec);
     const auto closure = eu::EvaluatedExterior<>{};
     const R time = 2;
@@ -226,7 +287,7 @@ void boundary_blocks(const Exec& exec, Grid& grid)
     const auto target = krona::transport::make_block_assembly_view(matrix, assembly, exec);
     Kokkos::deep_copy(exec, target.blocks, krona::SolverReal{0});
     status.begin_async();
-    op.add_jacobian_async(target, reconstruction, boundary, status, ZeroInner{}, closure, time);
+    op.add_jacobian_async(target, reconstruction, boundary, status, ZeroInner{}, closure, time, {}, linearization);
     (void)status.check();
     const auto product = matrix_product(matrix, grid, exec);
 
@@ -255,10 +316,12 @@ void jacobian(const Exec& exec)
     const la::Runtime runtime(comm);
     check(comm.size() <= 2, "Jacobian fixture supports up to two ranks");
     state_derivatives();
+    wall_pressure_derivatives(exec);
     Grid grid(comm, exec, 2 * comm.rank(), 2, 2 * comm.size(), false, 1.25, 1.5, true);
     set_halo(grid, comm);
     inner_blocks(exec, grid);
-    boundary_blocks(exec, grid);
+    boundary_blocks(exec, grid, ri::Hllc<>{}, eu::FiniteDifferenceBoundary{});
+    boundary_blocks(exec, grid, ri::Rusanov{}, eu::WallLinearization{});
 }
 } // namespace
 

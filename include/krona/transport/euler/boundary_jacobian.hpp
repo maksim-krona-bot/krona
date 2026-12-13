@@ -93,10 +93,16 @@ struct FiniteDifferenceBoundary {
 };
 
 namespace detail {
-// Preserve the prepared state for user-defined Jacobians, which can read it directly.
+// User-defined Jacobians may read the prepared state directly.
+template<class Linearization>
+inline constexpr bool linearization_uses_prepared_face = true;
+
+template<>
+inline constexpr bool linearization_uses_prepared_face<FiniteDifferenceBoundary> = false;
+
 template<class Closure, class Linearization>
 inline constexpr bool jacobian_uses_prepared_face =
-    uses_prepared_face<Closure> || !std::is_same_v<Linearization, FiniteDifferenceBoundary>;
+    uses_prepared_face<Closure> || linearization_uses_prepared_face<Linearization>;
 } // namespace detail
 
 } // namespace krona::transport::euler

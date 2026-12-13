@@ -50,22 +50,24 @@ void read_gradient(numerics::gradient::Options& options, const toml::table& tabl
         reader.error("flow.numerics.gradient.pivot_tolerance must be in (0, 1)");
 }
 
-/// @brief Reads the flux, face integration and reconstruction options.
-void read_numerics(Configuration& config, const toml::table& table, const TomlReader& reader) {
-    reader.check_keys(table, {"flux", "reconstruction", "limiter", "kappa", "tvd_limiter", "skew_correction",
-                              "gradient", "quadrature"}, "flow.numerics");
-    read_gradient(config.gradient, reader.table(table, "gradient"), reader);
+/// @brief Reads the Riemann flux and its integration rule for the inviscid residual.
+void read_convection(Configuration& config, const toml::table& table, const TomlReader& reader) {
+    reader.check_keys(table, {"flux", "quadrature"}, "flow.numerics.convection");
     config.flux = reader.choice<Flux>(table, "flux", "hllc",
         {{"hllc", Flux::Hllc}, {"hll", Flux::Hll}, {"rusanov", Flux::Rusanov}, {"roe", Flux::Roe}});
     config.quadrature = reader.choice<FaceQuadrature>(table, "quadrature", "centroid",
         {{"centroid", FaceQuadrature::Centroid}, {"gauss", FaceQuadrature::Gauss}});
+}
 
+/// @brief Reads the face reconstruction and checks options specific to each method.
+void read_reconstruction(ReconstructionOptions& options, const toml::table& table, const TomlReader& reader) {
+    reader.check_keys(table, {"method", "cell_limiter", "kappa", "tvd_limiter", "skew_correction"},
+                      "flow.numerics.reconstruction");
     using Method = ReconstructionMethod;
-    auto& options = config.reconstruction;
-    options.method = reader.choice<Method>(table, "reconstruction", "first_order",
+    options.method = reader.choice<Method>(table, "method", "first_order",
         {{"first_order", Method::FirstOrder}, {"linear", Method::Linear},
          {"muscl_kappa", Method::MusclKappa}, {"tvd", Method::Tvd}, {"quadratic", Method::Quadratic}});
-    options.cell_limiter = reader.choice<CellLimiter>(table, "limiter", "none",
+    options.cell_limiter = reader.choice<CellLimiter>(table, "cell_limiter", "none",
         {{"none", CellLimiter::None}, {"barth_jespersen", CellLimiter::BarthJespersen}});
     options.tvd_limiter = reader.choice<RatioLimiter>(table, "tvd_limiter", "van_leer",
         {{"minmod", RatioLimiter::Minmod}, {"superbee", RatioLimiter::Superbee},
@@ -75,15 +77,15 @@ void read_numerics(Configuration& config, const toml::table& table, const TomlRe
     options.skew_correction = reader.boolean(table, "skew_correction", options.skew_correction);
 
     if (options.kappa < -1 || options.kappa > 1)
-        reader.error("flow.numerics.kappa must be in [-1, 1]");
+        reader.error("flow.numerics.reconstruction.kappa must be in [-1, 1]");
     if (table.contains("kappa") && options.method != Method::MusclKappa)
-        reader.error("flow.numerics.kappa requires muscl_kappa");
+        reader.error("flow.numerics.reconstruction.kappa requires muscl_kappa");
     if (table.contains("tvd_limiter") && options.method != Method::Tvd)
-        reader.error("flow.numerics.tvd_limiter requires tvd");
+        reader.error("flow.numerics.reconstruction.tvd_limiter requires tvd");
     if (table.contains("skew_correction") && options.method != Method::MusclKappa && options.method != Method::Tvd)
-        reader.error("flow.numerics.skew_correction requires muscl_kappa or tvd");
+        reader.error("flow.numerics.reconstruction.skew_correction requires muscl_kappa or tvd");
     if (options.cell_limiter != CellLimiter::None && !options.reconstructs())
-        reader.error("flow.numerics.limiter requires a high-order reconstruction");
+        reader.error("flow.numerics.reconstruction.cell_limiter requires a high-order reconstruction");
 }
 
 /// @brief Decodes the common flow configuration independently of the executable.
@@ -113,7 +115,11 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     if (!(config.initial.pressure > 0) || !(config.initial.temperature > 0))
         reader.error(section + ".initial pressure and temperature must be positive");
 
-    read_numerics(config, reader.table(flow, "numerics"), reader);
+    const auto& numerics = reader.table(flow, "numerics");
+    reader.check_keys(numerics, {"convection", "reconstruction", "gradient"}, "flow.numerics");
+    read_convection(config, reader.table(numerics, "convection"), reader);
+    read_reconstruction(config.reconstruction, reader.table(numerics, "reconstruction"), reader);
+    read_gradient(config.gradient, reader.table(numerics, "gradient"), reader);
 
     const auto& pseudo = reader.table(flow, "pseudo_time");
     reader.check_keys(pseudo, {"cfl", "relaxation", "absolute_tolerance", "relative_tolerance",

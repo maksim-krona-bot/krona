@@ -1,6 +1,7 @@
-# A uniform hexahedral mesh for a unit-length supersonic channel.
+# Uniform hexahedral mesh for the supersonic channel.
 [mesh]
 name = "Supersonic Euler channel"
+scale = 1.0                                             # Multiplies all vertex coordinates.
 vertices = [
   [0, 0, 0],
   [1, 0, 0],
@@ -13,10 +14,14 @@ vertices = [
 ]
 
 [[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order.
 name = "channel"
 vertices = [0, 1, 2, 3, 4, 5, 6, 7]
-cells = [32, 3, 3]
+cells = [32, 3, 3]                                      # Cell counts in the three local block directions.
+grading_type = ["uniform", "uniform", "uniform"]        # Use "uniform", "geometric", "tanh_start", "tanh_end", or "tanh_both".
+grading = [1.0, 1.0, 1.0]                               # Ratio or strength per direction for nonuniform spacing.
 
+# Patch IDs follow the order of these entries. Each face lists four corner IDs in perimeter order.
 [[boundaries]]
 name = "inlet"
 faces = [[3, 0, 4, 7]]

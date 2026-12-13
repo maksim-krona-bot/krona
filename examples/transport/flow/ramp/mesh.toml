@@ -1,3 +1,5 @@
+# Extruded multiblock mesh for the supersonic compression ramp.
+
 # =============================================================================
 # Compression Ramp Geometry (2D Cross-section at z = 0.0, reverse-engineered from ramp.cas)
 # =============================================================================
@@ -26,7 +28,7 @@
 
 [mesh]
 name = "CompressionRamp"
-scale = 1.0
+scale = 1.0                                             # Multiplies all vertex coordinates.
 
 # -----------------------------------------------------------------------------
 # 1. Macro Vertices (0-based indexing)
@@ -61,11 +63,12 @@ vertices = [
 # 2. Macro Blocks (HEXA_8 topology)
 # -----------------------------------------------------------------------------
 [[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order.
 name = "sym_block"
 vertices = [0, 1, 8, 9, 10, 11, 18, 19]
-cells = [15, 120, 1]
-grading_type = ["geometric", "geometric", "uniform"]
-grading = [0.42052321023407755, 3138.1194066941277, 1.0]
+cells = [15, 120, 1]                                    # Cell counts in the three local block directions.
+grading_type = ["geometric", "geometric", "uniform"]    # Use "uniform", "geometric", "tanh_start", "tanh_end", or "tanh_both".
+grading = [0.42052321023407755, 3138.1194066941277, 1.0] # Ratio or strength per direction for nonuniform spacing.
 
 [[blocks]]
 name = "plate_flat_block_1"
@@ -91,6 +94,7 @@ grading = [7.243581951801598, 3138.1194066941277, 1.0]
 # -----------------------------------------------------------------------------
 # 3. Boundary Patches (QUAD_4 external faces)
 # -----------------------------------------------------------------------------
+# Patch IDs follow the order of these entries. Each face lists four corner IDs in perimeter order.
 [[boundaries]]
 name = "in"
 faces = [

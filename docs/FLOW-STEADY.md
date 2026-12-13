@@ -36,7 +36,8 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 | --- | --- |
 | `[flow.initial]` | Supply positive `pressure` in Pa and `temperature` in K. `velocity` defaults to `[0, 0, 0]` in m/s. |
 | `[flow.physics]` | `gamma = 1.4`, `gas_constant = 287.05` J/(kg K). |
-| `[flow.numerics]` | `flux = "hllc"`. Also accepts `"hll"`, `"rusanov"` and `"roe"`. Set `quadrature = "centroid"` (default) or `"gauss"` for the inviscid residual. See [reconstruction](#reconstruction). |
+| `[flow.numerics.convection]` | `flux = "hllc"`. Also accepts `"hll"`, `"rusanov"` and `"roe"`. Set `quadrature = "centroid"` (default) or `"gauss"` for the inviscid residual. |
+| `[flow.numerics.reconstruction]` | See [reconstruction](#reconstruction). |
 | `[flow.numerics.gradient]` | See [cell gradients](#cell-gradients). |
 | `[flow.transport]` | `enabled = false`. See [molecular transport](#molecular-transport). |
 | `[flow.pseudo_time]` | `cfl = 1.0`, `relaxation = 1.0`, `maximum_iterations = 200`, `relative_tolerance = 1e-8`, `absolute_tolerance = 1e-8`. The CFL must be positive and relaxation must be in `(0, 1]`. |
@@ -45,29 +46,31 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 
 ### Reconstruction
 
-Set `reconstruction` in `[flow.numerics]`.
+Set `method` in `[flow.numerics.reconstruction]`.
 
 | Value | Interior face profile |
 | --- | --- |
 | `"first_order"` | Piecewise constant. This is the default. |
-| `"linear"` | Linear extrapolation from each cell centre to the face centroid. |
+| `"linear"` | Linear extrapolation from each cell centre to the integration point. |
 | `"muscl_kappa"` | Line-based MUSCL. `kappa` defaults to one third and accepts values in `[-1, 1]`. |
 | `"tvd"` | Line-based TVD. `tvd_limiter` defaults to `"van_leer"` and also accepts `"minmod"`, `"superbee"`, `"monotonized_central"`, `"van_albada"` and `"koren"`. |
 | `"quadratic"` | Fits a quadratic polynomial to each primitive variable using one shared least-squares stencil per cell. |
 
-For MUSCL and TVD, `skew_correction` defaults to `true`, which corrects the line-based reconstruction to the face centroid. Linear, MUSCL and TVD use a linear interior trace at physical faces. Quadratic uses the fitted polynomial at both inner and physical faces. Set `limiter = "barth_jespersen"` to limit reconstruction increments component by component. The default `limiter = "none"` leaves cell limiting off. TVD still uses its slope-ratio limiter.
+For MUSCL and TVD, `skew_correction` defaults to `true`, which moves the line-based reconstruction to the integration point. Linear, MUSCL and TVD use a linear interior trace at physical faces. Quadratic uses the fitted polynomial at both inner and physical faces. Set `cell_limiter = "barth_jespersen"` to limit reconstruction increments component by component. The default `cell_limiter = "none"` leaves cell limiting off. TVD still uses its slope-ratio limiter.
 
 To try the quadratic scheme in the [channel example](../examples/transport/flow/channel), use:
 
 ```toml
-[flow.numerics]
+[flow.numerics.convection]
 flux = "hllc"
-reconstruction = "quadratic"
-limiter = "barth_jespersen"
 quadrature = "gauss"
+
+[flow.numerics.reconstruction]
+method = "quadratic"
+cell_limiter = "barth_jespersen"
 ```
 
-With `-v`, the application reports how many cells use constant, linear and quadratic fits. Euler evaluates each face flux at its centroid.
+With `-v`, the application reports how many cells use constant, linear and quadratic fits.
 
 For the formulas and the order of field preparation in C++, see [reconstruction](NUMERICS-RECONSTRUCTION.md#1-formulas-and-their-inputs) and the [Euler example](TRANSPORT-EULER.md#3-configure-higher-order-reconstruction).
 

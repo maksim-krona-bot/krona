@@ -1,14 +1,20 @@
+# Match each boundary patch ID and name to the mesh.
+# Numeric boundary data can be constants or CSV profiles, with one file per scalar or vector component.
+# A CSV path is relative to the working directory on rank zero.
+# See docs/BOUNDARY-PHYSICAL.md for supported types and parameters.
+# family, source_type, and global_face_count are optional mesh import metadata.
+
 [[boundary_condition]]
 patch_id = 0
 name = "inlet"
 family = ""
 source_type = "UserDefined"
 global_face_count = 90
-type = "SUPERSONIC_INLET"
-pressure = 100000.0
-temperature = 300.0
-mach = 3.0
-direction = [1.0, 0.0, 0.0]
+type = "SUPERSONIC_INLET"                               # Prescribes the full inflow state.
+pressure = 100000.0                                     # Absolute pressure in Pa.
+temperature = 300.0                                     # Temperature in K.
+mach = 3.0                                              # Use Mach number and direction, or supply a velocity vector.
+direction = [1.0, 0.0, 0.0]                             # Cartesian inflow or free-stream direction.
 
 [[boundary_condition]]
 patch_id = 1
@@ -16,7 +22,8 @@ name = "outlet"
 family = ""
 source_type = "UserDefined"
 global_face_count = 90
-type = "SUPERSONIC_OUTLET"
+type = "SUPERSONIC_OUTLET"                              # Extrapolates the interior state at the outlet.
+allow_subsonic = false                                  # Set true to allow subsonic extrapolation. Default is false.
 
 [[boundary_condition]]
 patch_id = 2
@@ -24,7 +31,8 @@ name = "walls"
 family = ""
 source_type = "UserDefined"
 global_face_count = 600
-type = "SLIP_WALL"
+type = "SLIP_WALL"                                      # Prevents flow through the wall and allows tangential slip.
+velocity = [0.0, 0.0, 0.0]                              # Cartesian components in m/s.
 
 [[boundary_condition]]
 patch_id = 3
@@ -32,4 +40,8 @@ name = "symmetry"
 family = ""
 source_type = "UserDefined"
 global_face_count = 54000
-type = "SYMMETRY"
+type = "SYMMETRY"                                       # Projects the face velocity onto the symmetry plane.
+
+# Add this section if the mesh contains unlabelled boundary faces.
+# [unlabelled]
+# type = "SYMMETRY"

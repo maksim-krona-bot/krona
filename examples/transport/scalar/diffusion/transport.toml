@@ -21,7 +21,7 @@ interpolation = "arithmetic"                            # Green-Gauss also accep
 pivot_tolerance = 1e-12                                 # Least-squares relative pivot threshold in (0, 1).
 
 [scalars.phi.numerics.reconstruction]
-method = "upwind"                                       # Also accepts "linear", "muscl_kappa", "tvd", and "quadratic".
+method = "first_order"                                  # Also accepts "linear", "muscl_kappa", "tvd", and "quadratic".
                                                         # High-order reconstruction requires enabled convection.
 cell_limiter = "none"                                   # High-order schemes also accept "barth_jespersen" and "venkatakrishnan".
                                                         # kappa = 0.3333333333333333 # For "muscl_kappa" only, in [-1, 1].

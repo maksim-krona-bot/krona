@@ -1,3 +1,5 @@
+# Extruded multiblock mesh for the supersonic wedge.
+
 # =============================================================================
 # Wedge Geometry (2D Cross-section at z = 0.0)
 # =============================================================================
@@ -24,7 +26,7 @@
 
 [mesh]
 name = "Wedge"
-scale = 1.0   # Scale factor to convert coordinates to SI meters
+scale = 1.0                                             # Multiplies all vertex coordinates.
 
 # -----------------------------------------------------------------------------
 # 1. Macro Vertices (0-based indexing)
@@ -55,11 +57,12 @@ vertices = [
 # 2. Macro Blocks (HEXA_8 topology)
 # -----------------------------------------------------------------------------
 [[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order.
 name = "inlet_block"
 vertices = [0, 1, 6, 7, 8, 9, 14, 15]
-cells = [50, 90, 1]                                # Nx, Ny, Nz
-grading_type = ["uniform", "uniform", "uniform"]   # Grading functions along (xi, eta, zeta)
-grading = [1.0, 1.0, 1.0]                          # Stretching factor / intensity delta
+cells = [50, 90, 1]                                     # Cell counts in the three local block directions.
+grading_type = ["uniform", "uniform", "uniform"]        # Use "uniform", "geometric", "tanh_start", "tanh_end", or "tanh_both".
+grading = [1.0, 1.0, 1.0]                               # Ratio or strength per direction for nonuniform spacing.
 
 [[blocks]]
 name = "wedge_block"
@@ -78,6 +81,7 @@ grading = [1.0, 1.0, 1.0]
 # -----------------------------------------------------------------------------
 # 3. Boundary Patches (QUAD_4 external faces)
 # -----------------------------------------------------------------------------
+# Patch IDs follow the order of these entries. Each face lists four corner IDs in perimeter order.
 [[boundaries]]
 name = "inlet"
 faces = [

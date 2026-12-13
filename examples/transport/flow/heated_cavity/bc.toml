@@ -1,17 +1,28 @@
+# Match each boundary patch ID and name to the mesh.
+# Numeric boundary data can be constants or CSV profiles, with one file per scalar or vector component.
+# A CSV path is relative to the working directory on rank zero.
+# See docs/BOUNDARY-PHYSICAL.md for supported types and parameters.
+
 [[boundary_condition]]
 patch_id = 0
 name = "cold_wall"
-type = "ISOTHERMAL_WALL"
-temperature = 300.0
+type = "ISOTHERMAL_WALL"                                # No-slip wall at the prescribed temperature.
+temperature = 300.0                                     # Temperature in K.
+velocity = [0.0, 0.0, 0.0]                              # Cartesian components in m/s.
 
 [[boundary_condition]]
 patch_id = 1
 name = "hot_lid"
-type = "ISOTHERMAL_WALL"
-temperature = 320.0
-velocity = [90.0, 0.0, 0.0]
+type = "ISOTHERMAL_WALL"                                # No-slip wall at the prescribed temperature.
+temperature = 320.0                                     # Temperature in K.
+velocity = [90.0, 0.0, 0.0]                             # Cartesian components in m/s.
 
 [[boundary_condition]]
 patch_id = 2
 name = "side_walls"
-type = "ADIABATIC_WALL"
+type = "ADIABATIC_WALL"                                 # No-slip wall with zero normal heat flux.
+velocity = [0.0, 0.0, 0.0]                              # Cartesian components in m/s.
+
+# Add this section if the mesh contains unlabelled boundary faces.
+# [unlabelled]
+# type = "SYMMETRY"

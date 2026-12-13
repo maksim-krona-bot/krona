@@ -99,7 +99,7 @@ every = 10
 | `numerics.gradient` | `interpolation` | `arithmetic` (default) or `auxiliary_weights` for Green–Gauss interior-face values. |
 | `numerics.gradient` | `pivot_tolerance` | `1e-12`. Least-squares stencil tolerance in `(0, 1)`. |
 | `numerics.convection` | `quadrature` | `centroid` (default) or `gauss`. Applies to convective fluxes on inner and physical faces. |
-| `numerics.reconstruction` | `method` | `upwind` (default), `linear` (second-order upwind), `muscl_kappa`, `tvd`, or `quadratic`. |
+| `numerics.reconstruction` | `method` | `first_order` (default, donor-cell upwind), `linear` (second-order upwind), `muscl_kappa`, `tvd`, or `quadratic`. |
 | `numerics.reconstruction` | `kappa` | `1/3` by default. A number in `[-1, 1]` for `muscl_kappa`. |
 | `numerics.reconstruction` | `tvd_limiter` | `van_leer` (default), `minmod`, `superbee`, `monotonized_central`, `van_albada`, or `koren`. Applies to `tvd`. |
 | `numerics.reconstruction` | `skew_correction` | `true`. Moves the MUSCL/TVD line estimate to the face centroid using the base cell gradient. TVD scales this term by the slope limiter, capped at one, when the jump is nonzero. |

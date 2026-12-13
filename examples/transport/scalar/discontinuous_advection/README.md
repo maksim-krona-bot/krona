@@ -21,7 +21,7 @@ mpirun -np 2 krona_scalar_transport discontinuous_advection/mesh.h5 \
 The supplied [transport configuration](transport.toml) uses Barth–Jespersen limiting.
 To run without the limiter, set `cell_limiter = "none"` and use
 `--vtu=out/discontinuous_advection/quadratic_unlimited`. For an upwind reference, also set
-`method = "upwind"` and use a separate output directory. Keep the partition, timestep and
+`method = "first_order"` and use a separate output directory. Keep the partition, timestep and
 number of steps the same for the comparison. Backward Euler gives an advective Courant
 number of 0.03 on the supplied mesh.
 

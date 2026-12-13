@@ -1,15 +1,20 @@
+# Match each boundary patch ID and name to the mesh.
+# Numeric boundary data can be constants or CSV profiles, with one file per scalar or vector component.
+# A CSV path is relative to the working directory on rank zero.
+# See docs/BOUNDARY-PHYSICAL.md for supported types and parameters.
+# family, source_type, and global_face_count are optional mesh import metadata.
+
 [[boundary_condition]]
 patch_id = 0
 name = "in"
 family = ""
 source_type = "UserDefined"
 global_face_count = 60
-type = "SUPERSONIC_INLET"
-pressure = 5585.0
-temperature = 107.14285714
-mach = 3.0
-direction = [1.0, 0.0, 0.0]
-
+type = "SUPERSONIC_INLET"                               # Prescribes the full inflow state.
+pressure = 5585.0                                       # Absolute pressure in Pa.
+temperature = 107.14285714                              # Temperature in K.
+mach = 3.0                                              # Use Mach number and direction, or supply a velocity vector.
+direction = [1.0, 0.0, 0.0]                             # Cartesian inflow or free-stream direction.
 
 [[boundary_condition]]
 patch_id = 1
@@ -17,9 +22,9 @@ name = "out"
 family = ""
 source_type = "UserDefined"
 global_face_count = 60
-type = "PRESSURE_OUTLET"
-pressure = 5585.0
-
+type = "PRESSURE_OUTLET"                                # Applies back pressure for subsonic outflow.
+pressure = 5585.0                                       # Absolute pressure in Pa.
+backflow = { type = "REJECT" }                          # Default when the outlet reverses.
 
 [[boundary_condition]]
 patch_id = 2
@@ -27,8 +32,7 @@ name = "sym"
 family = ""
 source_type = "UserDefined"
 global_face_count = 10
-type = "SYMMETRY"
-
+type = "SYMMETRY"                                       # Projects the face velocity onto the symmetry plane.
 
 [[boundary_condition]]
 patch_id = 3
@@ -36,8 +40,8 @@ name = "plate"
 family = ""
 source_type = "UserDefined"
 global_face_count = 90
-type = "ADIABATIC_WALL"
-
+type = "ADIABATIC_WALL"                                 # No-slip wall with zero normal heat flux.
+velocity = [0.0, 0.0, 0.0]                              # Cartesian components in m/s.
 
 [[boundary_condition]]
 patch_id = 4
@@ -45,12 +49,11 @@ name = "up"
 family = ""
 source_type = "UserDefined"
 global_face_count = 100
-type = "FAR_FIELD"
-pressure = 5585.0
-temperature = 107.14285714
-mach = 3.0
-direction = [1.0, 0.0, 0.0]
-
+type = "FAR_FIELD"                                      # Supplies a free-stream state for the open boundary.
+pressure = 5585.0                                       # Absolute pressure in Pa.
+temperature = 107.14285714                              # Temperature in K.
+mach = 3.0                                              # Use Mach number and direction, or supply a velocity vector.
+direction = [1.0, 0.0, 0.0]                             # Cartesian inflow or free-stream direction.
 
 [[boundary_condition]]
 patch_id = 5
@@ -58,5 +61,8 @@ name = "symmetry"
 family = ""
 source_type = "UserDefined"
 global_face_count = 12000
-type = "SYMMETRY"
+type = "SYMMETRY"                                       # Projects the face velocity onto the symmetry plane.
 
+# Add this section if the mesh contains unlabelled boundary faces.
+# [unlabelled]
+# type = "SYMMETRY"

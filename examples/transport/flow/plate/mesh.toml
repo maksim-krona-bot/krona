@@ -1,3 +1,5 @@
+# Extruded multiblock mesh for the supersonic flat plate.
+
 # =============================================================================
 # Flat Plate Geometry (2D Cross-section at z = 0.0, reverse-engineered from plate_D.cas)
 # =============================================================================
@@ -24,7 +26,7 @@
 
 [mesh]
 name = "FlatPlate"
-scale = 1.0
+scale = 1.0                                             # Multiplies all vertex coordinates.
 
 # -----------------------------------------------------------------------------
 # 1. Macro Vertices (0-based indexing)
@@ -55,11 +57,12 @@ vertices = [
 # 2. Macro Blocks (HEXA_8 topology)
 # -----------------------------------------------------------------------------
 [[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order.
 name = "sym_block"
 vertices = [0, 1, 6, 7, 8, 9, 14, 15]
-cells = [10, 60, 1]
-grading_type = ["geometric", "geometric", "uniform"]
-grading = [0.7025867378460506, 276.8013895781611, 1.0]
+cells = [10, 60, 1]                                     # Cell counts in the three local block directions.
+grading_type = ["geometric", "geometric", "uniform"]    # Use "uniform", "geometric", "tanh_start", "tanh_end", or "tanh_both".
+grading = [0.7025867378460506, 276.8013895781611, 1.0]  # Ratio or strength per direction for nonuniform spacing.
 
 [[blocks]]
 name = "plate_block_1"
@@ -78,6 +81,7 @@ grading = [1.5561499357002227, 276.8013895781611, 1.0]
 # -----------------------------------------------------------------------------
 # 3. Boundary Patches (QUAD_4 external faces)
 # -----------------------------------------------------------------------------
+# Patch IDs follow the order of these entries. Each face lists four corner IDs in perimeter order.
 [[boundaries]]
 name = "in"
 faces = [

@@ -7,7 +7,6 @@
 #include <numeric>
 
 namespace krona::io::solver_mesh {
-        
 namespace {
 
 /// @brief Reorders whole halo slices in peer order, preserving the order within each slice.
@@ -59,18 +58,41 @@ void remap_mesh_ranks(mesh::host::MeshPart& mesh, std::span<const int> saved_ran
     mesh.nb_ranks.swap(sorted_peers);
 }
 
-} // namespace
+/// @brief Computes field offsets in block order using the mesh directory.
+BlockLayout field_layout(const DecompositionId& id, std::span<const detail::U64> directory,
+                         int part, const detail::Layout& layout, mpi::CommView comm) {
+    using namespace detail;
+    BlockLayout result{id, part, comm.size(), comm.rank(), {},
+                       {layout.start[cells], layout.count[cells], layout.total[cells]}, {}};
+    for (int p = 0; p < comm.size(); ++p) {
+        const auto row = directory.subspan(static_cast<std::size_t>(p) * row_size, row_size);
+        mpi::require(row[owned] <= row[cells] && row[inner_faces] <= row[faces],
+                     "Invalid field row counts in solver mesh directory");
+        const auto boundary_count = row[faces] - row[inner_faces];
+        // These totals are bounded by the already checked totals for cells and faces.
+        if (p == part) {
+            result.owned_cells.start = result.owned_cells.total;
+            result.owned_cells.count = row[owned];
+            result.boundary_faces.start = result.boundary_faces.total;
+            result.boundary_faces.count = boundary_count;
+        }
+        result.owned_cells.total += row[owned];
+        result.boundary_faces.total += boundary_count;
+    }
+    return result;
+}
 
 /// @brief Loads the block assigned by the current shared-memory placement.
-mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::CommView comm) {
+mesh::host::MeshPart load_mesh(const std::filesystem::path& path, mpi::CommView comm, BlockLayout* block) {
     using namespace detail;
+    using namespace hdf5::detail;
     auto access = file_access(comm);
     Handle file{H5Fopen(path.string().c_str(), H5F_ACC_RDONLY, access.get()), H5Fclose};
     auto properties = collective_transfer();
 
     // Check the schema and build widths before allocating or converting mesh payloads.
     mpi::require(H5Lexists(file.get(), "meta/header", H5P_DEFAULT) > 0,
-            "Unsupported KRONA mesh format; regenerate the mesh with the current writer");
+                 "Unsupported KRONA mesh format; regenerate the mesh with the current writer");
     std::array<U64, header_size> header{};
     read(file.get(), properties.get(), "meta/header", header.size(), 0, std::span{header});
     mpi::require(header[0] == magic && header[1] == version,
@@ -95,6 +117,14 @@ mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::Co
     read(file.get(), properties.get(), "partition/directory", directory.size(), 0,
          std::span{directory});
     const Layout layout{directory, part, comm.size()};
+    if (block) {
+        const auto exists = H5Lexists(file.get(), "meta/decomposition_id", H5P_DEFAULT);
+        mpi::require(exists > 0, "Field I/O requires a solver mesh with a decomposition ID; export the mesh again");
+        DecompositionId id{};
+        read(file.get(), properties.get(), "meta/decomposition_id", id.size(), 0, std::span{id});
+        mpi::require(id != DecompositionId{}, "Invalid solver mesh decomposition ID");
+        *block = field_layout(id, directory, part, layout, comm);
+    }
     const auto row = std::span<const U64>{directory}.subspan(static_cast<std::size_t>(part) * row_size, row_size);
     mpi::require(row[owned] <= row[cells] && row[owned_nodes] <= row[nodes] &&
             row[internal_faces] <= row[inner_faces] && row[inner_faces] <= row[faces] && row[grouped] == 1 &&
@@ -156,6 +186,17 @@ mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::Co
     // Validate once after loading, before any solver kernel can index the connectivity.
     mesh::host::validate_meshpart(m);
     return m;
+}
+
+} // namespace
+
+mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::CommView comm) {
+    return load_mesh(path, comm, nullptr);
+}
+
+mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::CommView comm,
+                                      BlockLayout& block) {
+    return load_mesh(path, comm, &block);
 }
 
 } // namespace krona::io::solver_mesh

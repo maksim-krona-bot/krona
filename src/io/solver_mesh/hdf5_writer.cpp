@@ -1,21 +1,38 @@
 #include <cstddef>
+#include <krona/io/solver_mesh/block_layout.hpp>
 #include <krona/io/solver_mesh/hdf5_writer.hpp>
 
 #include "hdf5_detail.hpp"
 
 #include <numeric>
 #include <algorithm>
+#include <random>
 
 namespace krona::io::solver_mesh {
+namespace {
+
+/// @brief Generates one random version 4 UUID for the exported mesh snapshot.
+DecompositionId new_decomposition_id() {
+    std::random_device random;
+    std::uniform_int_distribution<unsigned> byte(0, 255);
+    DecompositionId id{};
+    for (auto& value : id) value = static_cast<std::uint8_t>(byte(random));
+    id[6] = static_cast<std::uint8_t>((id[6] & 0x0fU) | 0x40U);
+    id[8] = static_cast<std::uint8_t>((id[8] & 0x3fU) | 0x80U);
+    return id;
+}
+
+} // namespace
 
 /// @brief Writes the complete solver snapshot using one directory exchange and direct SoA I/O.
 void export_mesh_hdf5(const mesh::host::MeshPart& m, const std::filesystem::path& path,
                       mpi::CommView comm, std::span<const int> part2rank) {
     using namespace detail;
+    using namespace hdf5::detail;
     auto access = file_access(comm);
     mpi::require(!path.empty(), "Solver mesh output path is empty");
     mpi::require(m.rank == comm.rank() && m.nprocs == comm.size() && m.faces_grouped,
-            "HDF5 export requires a grouped mesh on the supplied communicator");
+                 "HDF5 export requires a grouped mesh on the supplied communicator");
 
     // A partition SDK is not required by the file format: only its rank permutation is used.
     std::vector<int> identity;
@@ -51,8 +68,8 @@ void export_mesh_hdf5(const mesh::host::MeshPart& m, const std::filesystem::path
 
     std::vector<U64> rank_rows(static_cast<std::size_t>(comm.size()) * row_size);
     mpi::check(MPI_Allgather(row.data(), static_cast<int>(row_size), MPI_UINT64_T,
-                            rank_rows.data(), static_cast<int>(row_size), MPI_UINT64_T,
-                            comm.native()), "MPI_Allgather(mesh file directory)");
+                                        rank_rows.data(), static_cast<int>(row_size), MPI_UINT64_T,
+                                        comm.native()), "MPI_Allgather(mesh file directory)");
 
     std::vector<U64> directory(rank_rows.size());
     for (int p = 0; p < comm.size(); ++p)
@@ -87,7 +104,10 @@ void export_mesh_hdf5(const mesh::host::MeshPart& m, const std::filesystem::path
     }
 
     // Shared metadata is written once, while every rank participates in the collective calls.
+    const auto decomposition_id = comm.rank() == 0 ? new_decomposition_id() : DecompositionId{};
     write_shared(file.get(), properties.get(), "meta/header", std::span<const U64>{header}, comm.rank());
+    write_shared(file.get(), properties.get(), "meta/decomposition_id", std::span<const std::uint8_t>{decomposition_id},
+                 comm.rank());
     write_shared(file.get(), properties.get(), "meta/bbox_lo", std::span<const GeometryReal>{m.bbox_lo}, comm.rank());
     write_shared(file.get(), properties.get(), "meta/bbox_hi", std::span<const GeometryReal>{m.bbox_hi}, comm.rank());
     write_shared(file.get(), properties.get(), "partition/part2rank", part2rank, comm.rank());

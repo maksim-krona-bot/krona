@@ -372,7 +372,7 @@ int main(void) {
     return H5Pset_fapl_mpio(H5P_DEFAULT, MPI_COMM_WORLD, MPI_INFO_NULL) < 0;
 }
 ]] HDF5::HDF5 MPI::MPI_C)
-krona_interface(hdf5 HDF5::HDF5 MPI::MPI_C)
+krona_interface(hdf5 HDF5::HDF5 MPI::MPI_C krona::mpi)
 
 #==================================================================
 #==== CFD MESH I/O: PARALLEL CGNS SEARCH & VALIDATION =============
@@ -610,6 +610,18 @@ add_library(krona::mesh_io ALIAS krona_mesh_io)
 krona_public_headers(krona_mesh_io PUBLIC)
 target_link_libraries(krona_mesh_io
     PUBLIC krona::build_config krona::mpi krona::mesh_host
+    PRIVATE krona::warnings krona::hdf5)
+
+
+    #=================
+    #=== FIELDS IO ===
+    #=================
+add_library(krona_solver_fields STATIC src/io/solver_fields/hdf5.cpp)
+add_library(krona::solver_fields ALIAS krona_solver_fields)
+krona_public_headers(krona_solver_fields PUBLIC)
+target_compile_features(krona_solver_fields PUBLIC cxx_std_20)
+target_link_libraries(krona_solver_fields
+    PUBLIC krona::mpi
     PRIVATE krona::warnings krona::hdf5)
 
 

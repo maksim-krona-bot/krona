@@ -4,10 +4,64 @@
 #include "hdf5_detail.hpp"
 
 #include <algorithm>
+#include <numeric>
 
 namespace krona::io::solver_mesh {
+        
+namespace {
 
-/// @brief Restores the exact local snapshot from its saved partition row and validates it once.
+/// @brief Reorders whole halo slices in peer order, preserving the order within each slice.
+void reorder_halo_slices(std::span<const std::size_t> order,
+                         std::vector<std::size_t>& offsets, std::vector<LocalIndex>& indices) {
+    mpi::require(offsets.size() == order.size() + 1 && offsets.front() == 0 &&
+                 offsets.back() == indices.size() && std::is_sorted(offsets.begin(), offsets.end()),
+                 "Invalid halo offsets in solver mesh file");
+
+    std::vector<std::size_t> sorted_offsets{0};
+    std::vector<LocalIndex> sorted_indices;
+    sorted_offsets.reserve(offsets.size());
+    sorted_indices.reserve(indices.size());
+    for (const auto peer : order) {
+        const auto begin = offsets[peer];
+        const auto slice = std::span<const LocalIndex>{indices}.subspan(begin, offsets[peer + 1] - begin);
+        sorted_indices.insert(sorted_indices.end(), slice.begin(), slice.end());
+        sorted_offsets.push_back(sorted_indices.size());
+    }
+    offsets.swap(sorted_offsets);
+    indices.swap(sorted_indices);
+}
+
+/// @brief Translates ranks stored by the writer through block IDs to solver ranks.
+void remap_mesh_ranks(mesh::host::MeshPart& mesh, std::span<const int> saved_rank2part,
+                      std::span<const int> current_part2rank) {
+    const auto translate = [&](int saved_rank) {
+        mpi::require(saved_rank >= 0 && saved_rank < mesh.nprocs, "Invalid saved rank in solver mesh file");
+        const auto part = saved_rank2part[static_cast<std::size_t>(saved_rank)];
+        return current_part2rank[static_cast<std::size_t>(part)];
+    };
+
+    for (int& donor : mesh.cell_donor)
+        if (donor != -1) donor = translate(donor);
+    for (int& peer : mesh.nb_ranks) peer = translate(peer);
+    if (std::is_sorted(mesh.nb_ranks.begin(), mesh.nb_ranks.end())) return;
+
+    std::vector<std::size_t> order(mesh.nb_ranks.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return mesh.nb_ranks[a] < mesh.nb_ranks[b];
+    });
+    reorder_halo_slices(order, mesh.send_offsets, mesh.send_owned_local);
+    reorder_halo_slices(order, mesh.recv_offsets, mesh.recv_ghost_local);
+
+    std::vector<int> sorted_peers;
+    sorted_peers.reserve(order.size());
+    for (const auto peer : order) sorted_peers.push_back(mesh.nb_ranks[peer]);
+    mesh.nb_ranks.swap(sorted_peers);
+}
+
+} // namespace
+
+/// @brief Loads the block assigned by the current shared-memory placement.
 mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::CommView comm) {
     using namespace detail;
     auto access = file_access(comm);
@@ -30,11 +84,13 @@ mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::Co
     mpi::require(header[6] < static_cast<U64>(std::numeric_limits<mesh::PatchId>::max()),
             "Too many boundary patches in the mesh file");
 
-    std::vector<int> part2rank(static_cast<std::size_t>(comm.size()));
-    read(file.get(), properties.get(), "partition/part2rank", part2rank.size(), 0,
-         std::span{part2rank});
-    const auto rank2part = inverse_mapping(part2rank, comm.size());
-    const int part = rank2part[static_cast<std::size_t>(comm.rank())];
+    std::vector<int> saved_part2rank(static_cast<std::size_t>(comm.size()));
+    read(file.get(), properties.get(), "partition/part2rank", saved_part2rank.size(), 0,
+         std::span{saved_part2rank});
+    const auto saved_rank2part = inverse_mapping(saved_part2rank, comm.size());
+    const auto current_part2rank = mpi::rank_order_by_shared_memory(comm).ranks;
+    const auto current_rank = std::find(current_part2rank.begin(), current_part2rank.end(), comm.rank());
+    const int part = static_cast<int>(current_rank - current_part2rank.begin());
     std::vector<U64> directory(static_cast<std::size_t>(comm.size()) * row_size);
     read(file.get(), properties.get(), "partition/directory", directory.size(), 0,
          std::span{directory});
@@ -94,6 +150,7 @@ mesh::host::MeshPart import_mesh_hdf5(const std::filesystem::path& path, mpi::Co
         read(file.get(), properties.get(), name, layout.total[category], layout.start[category],
              std::span{values}, category >= cell_offsets);
     });
+    remap_mesh_ranks(m, saved_rank2part, current_part2rank);
     file.close();
 
     // Validate once after loading, before any solver kernel can index the connectivity.

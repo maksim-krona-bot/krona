@@ -23,12 +23,12 @@ struct DKaMinParOptions {
 
 /// @brief Owns migration destinations, block placement and replicated global statistics.
 struct PartitionResult {
-    std::vector<int> vertex_target_rank; // One destination for each input CSR row.
+    std::vector<int> vertex_target_rank;          // One destination for each input CSR row.
     std::vector<int> part2rank;
     std::vector<PartitionBlockId> rank2part;
     std::vector<std::uint64_t> vertices_per_rank; // Planned ownership after migration.
-    std::uint64_t global_edge_cut = 0; // Undirected cut edges, not directed CSR arcs.
-    int shared_memory_groups = 0; // Zero when discovery was disabled.
+    std::uint64_t global_edge_cut = 0;            // Undirected cut edges, not directed CSR arcs.
+    int shared_memory_groups = 0;                 // Zero when discovery was disabled.
 };
 
 /// @brief Collectively partitions CSR rows with explicit contiguous ownership ranges.

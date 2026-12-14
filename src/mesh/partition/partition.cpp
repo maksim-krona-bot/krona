@@ -6,7 +6,6 @@
 
 #include <dkaminpar.h>
 
-#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <concepts>
@@ -23,40 +22,17 @@ namespace {
 /// @brief Builds a bijective placement, optionally grouping shared-memory ranks.
 void make_rank_mapping(mpi::CommView comm, bool group, PartitionResult& result) {
     const auto peers = static_cast<std::size_t>(comm.size());
-    result.part2rank.resize(peers);
-    result.rank2part.resize(peers);
-    std::iota(result.part2rank.begin(), result.part2rank.end(), 0);
-
-    if (group && comm.size() > 1) {
-        // The smallest parent rank identifies each shared-memory group.
-        std::vector<int> leaders(peers);
-        MPI_Comm handle = MPI_COMM_NULL;
-        mpi::check(MPI_Comm_split_type(comm.native(), MPI_COMM_TYPE_SHARED,
-                   comm.rank(), MPI_INFO_NULL, &handle),
-                   "MPI_Comm_split_type(shared memory)");
-        auto shared = mpi::Comm::adopt(handle);
-        int leader = comm.rank();
-        mpi::broadcast(shared.view(), leader, 0);
-        shared.close();
-        mpi::allgather(comm, std::span<const int>{&leader, 1}, std::span<int>{leaders});
-
-        // Local MPI order is not a physical core ID; no CPU affinity is changed.
-        std::sort(result.part2rank.begin(), result.part2rank.end(), [&](int a, int b) {
-            const auto left = leaders[static_cast<std::size_t>(a)];
-            const auto right = leaders[static_cast<std::size_t>(b)];
-            return left != right ? left < right : a < b;
-        });
-        int previous = -1;
-        for (const int rank : result.part2rank) {
-            const auto current = leaders[static_cast<std::size_t>(rank)];
-            if (current != previous) ++result.shared_memory_groups;
-            previous = current;
-        }
-    } else if (group) {
-        result.shared_memory_groups = 1;
+    if (group) {
+        auto order = mpi::rank_order_by_shared_memory(comm);
+        result.part2rank = std::move(order.ranks);
+        result.shared_memory_groups = order.groups;
+    } else {
+        result.part2rank.resize(peers);
+        std::iota(result.part2rank.begin(), result.part2rank.end(), 0);
     }
 
     // A single block belongs to each destination rank.
+    result.rank2part.resize(peers);
     for (std::size_t block = 0; block < peers; ++block)
         result.rank2part[static_cast<std::size_t>(result.part2rank[block])] =
             static_cast<PartitionBlockId>(block);
@@ -90,9 +66,9 @@ void import_graph(kaminpar::dKaMinPar& partitioner, graph::CsrGraphView graph,
 }
 
 /// @brief Checks ownership and CSR dimensions once; deep graph validity is a contract.
-[[nodiscard]] std::size_t check_input(
-    graph::CsrGraphView graph, std::span<const GlobalIndex> distribution,
-    mpi::CommView comm, const DKaMinParOptions& options) {
+[[nodiscard]] std::size_t check_input(graph::CsrGraphView graph, 
+                                      std::span<const GlobalIndex> distribution,
+                                      mpi::CommView comm, const DKaMinParOptions& options) {
     const auto peers = static_cast<std::size_t>(comm.size());
     if (distribution.size() != peers + 1 || distribution.front() != 0)
         mpi::fatal("Partitioning requires P+1 contiguous ownership endpoints starting at zero");
@@ -132,13 +108,12 @@ void import_graph(kaminpar::dKaMinPar& partitioner, graph::CsrGraphView graph,
 }
 
 /// @brief Computes destinations and planned loads without gathering the global graph.
-[[nodiscard]] PartitionResult partition(
-    graph::CsrGraphView graph, std::span<const GlobalIndex> distribution,
-    mpi::CommView comm, const DKaMinParOptions& options) {
-    const auto cells = check_input(graph, distribution, comm, options);
+[[nodiscard]] PartitionResult partition(graph::CsrGraphView graph, 
+                                        std::span<const GlobalIndex> distribution,
+                                        mpi::CommView comm, const DKaMinParOptions& options) {
+const auto cells = check_input(graph, distribution, comm, options);
     PartitionResult result;
 
-    // create rank2part / part2rank mappings for topology aware decomposition (not verified)
     make_rank_mapping(comm, options.group_by_shared_memory, result);
     result.vertex_target_rank.resize(cells, 0);
     result.vertices_per_rank.resize(static_cast<std::size_t>(comm.size()), 0);
@@ -181,9 +156,9 @@ void import_graph(kaminpar::dKaMinPar& partitioner, graph::CsrGraphView graph,
 } // namespace
 
 /// @brief Partitions arbitrary contiguous rank ranges collectively on the MPI main thread.
-PartitionResult partition_graph(
-    graph::CsrGraphView graph, std::span<const GlobalIndex> vertex_distribution,
-    mpi::CommView comm, const DKaMinParOptions& options) noexcept {
+PartitionResult partition_graph(graph::CsrGraphView graph, 
+                                std::span<const GlobalIndex> vertex_distribution,
+                                mpi::CommView comm, const DKaMinParOptions& options) noexcept {
     if (comm.is_null() || !mpi::is_active()) mpi::fatal("Partitioning requires active MPI");
     mpi::require_main_thread();
     return mpi::guarded([&] {
@@ -192,10 +167,9 @@ PartitionResult partition_graph(
 }
 
 /// @brief Converts balanced ownership to small replicated endpoints and partitions the graph.
-PartitionResult partition_graph(
-    graph::CsrGraphView graph,
-    const distribution::BlockDistribution<GlobalIndex>& ownership,
-    mpi::CommView comm, const DKaMinParOptions& options) noexcept {
+PartitionResult partition_graph(graph::CsrGraphView graph,
+                                const distribution::BlockDistribution<GlobalIndex>& ownership,
+                                mpi::CommView comm, const DKaMinParOptions& options) noexcept {
     if (ownership.parts() != comm.size()) mpi::fatal("Vertex ownership does not match the communicator");
     return mpi::guarded([&] {
         std::vector<GlobalIndex> endpoints(static_cast<std::size_t>(comm.size()) + 1);

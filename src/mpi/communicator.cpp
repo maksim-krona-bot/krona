@@ -1,8 +1,12 @@
 #include <krona/mpi/communicator.hpp>
+#include <krona/mpi/collectives.hpp>
 #include <krona/mpi/context.hpp>
 #include <krona/mpi/error.hpp>
 
+#include <algorithm>
 #include <exception>
+#include <numeric>
+#include <span>
 #include <utility>
 
 namespace krona::mpi {
@@ -133,6 +137,36 @@ MPI_Comm Comm::release() noexcept {
 void Comm::swap(Comm& other) noexcept {
     // Metadata and the handle move together.
     std::swap(view_, other.view_);
+}
+
+SharedMemoryRankOrder rank_order_by_shared_memory(CommView comm) {
+    require(!comm.is_null() && is_active(), "Shared-memory rank ordering requires active MPI");
+    require_main_thread();
+    if (comm.size() == 1) return {{0}, 1};
+
+    const auto size = static_cast<std::size_t>(comm.size());
+    SharedMemoryRankOrder order{std::vector<int>(size), 0};
+    std::vector<int> leaders(size);
+
+    // The smallest parent rank identifies each shared-memory group.
+    MPI_Comm handle = MPI_COMM_NULL;
+    check(MPI_Comm_split_type(comm.native(), MPI_COMM_TYPE_SHARED,
+              comm.rank(), MPI_INFO_NULL, &handle), "MPI_Comm_split_type(shared memory)");
+    auto shared = Comm::adopt(handle);
+    int leader = comm.rank();
+    broadcast(shared.view(), leader, 0);
+    shared.close();
+    allgather(comm, std::span<const int>{&leader, 1}, std::span{leaders});
+
+    std::iota(order.ranks.begin(), order.ranks.end(), 0);
+    std::sort(order.ranks.begin(), order.ranks.end(), [&](int a, int b) {
+        const int left = leaders[static_cast<std::size_t>(a)];
+        const int right = leaders[static_cast<std::size_t>(b)];
+        return left != right ? left < right : a < b;
+    });
+    for (int rank = 0; rank < comm.size(); ++rank)
+        if (leaders[static_cast<std::size_t>(rank)] == rank) ++order.groups;
+    return order;
 }
 
 } // namespace krona::mpi

@@ -15,8 +15,7 @@ public:
     constexpr BlockDistribution() noexcept = default;
 
     /// @brief Divides a nonnegative global size into a positive number of parts.
-    constexpr BlockDistribution(Index global_size, int parts) : size_(global_size), parts_(parts)
-    {
+    constexpr BlockDistribution(Index global_size, int parts) : size_(global_size), parts_(parts) {
         // Validate construction once; rank access below is a caller contract.
         if (global_size < 0 || parts <= 0 || !std::in_range<Index>(parts))
             throw std::invalid_argument("Invalid block distribution");
@@ -29,8 +28,7 @@ public:
     [[nodiscard]] constexpr int parts() const noexcept { return parts_; }
 
     /// @brief Returns the first global ID owned by a valid rank.
-    [[nodiscard]] constexpr Index begin(int rank) const noexcept
-    {
+    [[nodiscard]] constexpr Index begin(int rank) const noexcept {
         assert(rank >= 0 && rank < parts_);
         const auto p = static_cast<Index>(parts_), r = static_cast<Index>(rank);
         const auto remainder = size_ % p;
@@ -39,22 +37,19 @@ public:
     }
 
     /// @brief Returns the exclusive end of a valid rank's block.
-    [[nodiscard]] constexpr Index end(int rank) const noexcept
-    {
+    [[nodiscard]] constexpr Index end(int rank) const noexcept {
         return begin(rank) + local_size(rank);
     }
 
     /// @brief Returns the number of entities owned by a valid rank.
-    [[nodiscard]] constexpr Index local_size(int rank) const noexcept
-    {
+    [[nodiscard]] constexpr Index local_size(int rank) const noexcept {
         assert(rank >= 0 && rank < parts_);
         const auto p = static_cast<Index>(parts_);
         return size_ / p + (static_cast<Index>(rank) < size_ % p ? 1 : 0);
     }
 
     /// @brief Returns an ID's owner in constant time, or -1 for an invalid ID.
-    [[nodiscard]] constexpr int owner(Index id) const noexcept
-    {
+    [[nodiscard]] constexpr int owner(Index id) const noexcept {
         if (id < 0 || id >= size_) return -1;
         const auto p = static_cast<Index>(parts_);
         const Index q = size_ / p, remainder = size_ % p;

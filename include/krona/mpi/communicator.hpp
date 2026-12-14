@@ -3,6 +3,7 @@
 #include <mpi.h>
 
 #include <source_location>
+#include <vector>
 
 namespace krona::mpi {
 
@@ -122,5 +123,14 @@ inline void swap(Comm& first, Comm& second) noexcept {
     // Delegate to the member swap for ADL-based generic code.
     first.swap(second);
 }
+
+/// @brief A permutation of parent ranks grouped by shared-memory domain.
+struct SharedMemoryRankOrder {
+    std::vector<int> ranks; ///< Parent ranks, with each shared-memory group contiguous.
+    int groups = 0;         ///< Number of shared-memory groups in the parent communicator.
+};
+
+/// @brief Collectively orders ranks by shared-memory group leader, then by parent rank.
+[[nodiscard]] SharedMemoryRankOrder rank_order_by_shared_memory(CommView comm);
 
 } // namespace krona::mpi

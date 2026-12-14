@@ -15,6 +15,8 @@
 #include <krona/mpi/collectives.hpp>
 #include <krona/mpi/error.hpp>
 
+#include "../krona.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -267,10 +269,12 @@ int run_partitioner(const Options& options, mpi::CommView comm) {
     const auto global_started = Clock::now();
     const bool report = comm.rank() == 0 && options.verbosity != Verbosity::quiet;
     const bool detailed = options.verbosity == Verbosity::detailed;
-    if (report)
-        std::fprintf(stderr, "KRONA mesh_partitioner: input=%s output=%s ranks=%d reorder=%s\n",
+    if (report) {
+        std::fwrite(krona::banner::banner.data(), 1, krona::banner::banner.size(), stderr);
+        std::fprintf(stderr, "mesh_partitioner: input=%s output=%s ranks=%d reorder=%s\n",
                      options.input.c_str(), options.output.c_str(), comm.size(),
                      mesh::host::reorder_method_to_string(options.reorder));
+    }
 
     // Import also converts planar 2D input into one 3D extrusion layer.
     auto started = Clock::now();

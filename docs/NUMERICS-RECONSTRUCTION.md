@@ -123,7 +123,7 @@ $$
 = g_i\cdot d_{ij} + \tfrac12 H_i:(d_{ij}d_{ij}^T+M_j-M_i).
 $$
 
-Only the geometry enters the least-squares matrix. The host builder uses QR to compute weights that map value differences to derivatives. It stores nine double-precision weights per stencil sample, shared by all fields. At each field update the kernel multiplies those weights by the current differences to compute the gradient and Hessian of each variable. Suppose we know the exact cell averages of a quadratic field. If the stencil gives us enough information to determine all nine derivatives, the reconstructed value at any point matches the original field value up to rounding.
+Only the geometry enters the least-squares matrix. The host builder uses double-precision QR to compute nine weights per stencil sample. The weights map value differences to derivatives and are shared by all fields. At each field update the kernel multiplies those weights by the current differences to compute the gradient and Hessian of each variable. Suppose we know the exact cell averages of a quadratic field. If the stencil gives us enough information to determine all nine derivatives, the reconstructed value at any point matches the original field value up to rounding.
 
 ### Build the stencil
 
@@ -133,7 +133,7 @@ With the standard `CellCellsByFace`, the search continues through owned neighbou
 
 The builder tries up to `max_rings` (three by default). If the available samples do not determine all nine derivatives, it tries a linear fit, then falls back to the cell average. Check `stencil.degree[i]` for the result. Near a rank boundary, the available samples and the degree can depend on the partition. If the base and all sample centroids lie in one plane, the 3D gradient fit also loses rank.
 
-Use `QuadraticPlan` and `AuxGeometryStorage` to make the weights and moments available to the kernels. Rebuild the weights after changing the mesh geometry or local numbering. See [mesh auxiliary geometry](MESH-HOST.md#5-auxiliary-geometry).
+Use `QuadraticPlan` and `AuxGeometryStorage` to make the weights and moments available to the kernels. The plan converts the host weights to its storage type when it uploads them. The default is `GeometryReal`. Use `QuadraticPlan<Exec, float>` to store weights in single precision independently of the mesh geometry. The fit kernel uses `AccumulationReal` by default for its dot products. Rebuild the weights after changing the mesh geometry or local numbering. See [mesh auxiliary geometry](MESH-HOST.md#5-auxiliary-geometry).
 
 ```cpp
 #include <krona/numerics/reconstruction/quadratic.hpp>

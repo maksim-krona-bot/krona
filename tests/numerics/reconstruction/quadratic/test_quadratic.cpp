@@ -92,13 +92,14 @@ double tetrahedron_average(const mesh::host::MeshPart& part, std::size_t cell, d
 }
 
 /// @brief Verifies the complete fit and trace path on real one-sided and interior stencils.
-template <std::size_t N>
+template <std::size_t N, class WeightReal = GeometryReal>
 void reproduce(const Exec& exec, bool tetrahedra) {
     const auto mesh = test::quadratic::box_mesh(4, tetrahedra);
     const auto adjacency = mesh::host::build_aux_connectivity(mesh, mesh::AuxConnType::CellCellsByFace);
     const auto auxiliary = mesh::host::build_aux_geometry(mesh, moments_flag);
     const auto stencil = rec::build_mesh_quadratic_stencil(mesh, adjacency, auxiliary);
-    const rec::QuadraticPlan plan(stencil, exec);
+    const rec::QuadraticPlan<Exec, WeightReal> plan(stencil, exec);
+    static_assert(std::is_same_v<decltype(plan.view().weights(0)[0]), const WeightReal&>);
     const mesh::device::AuxGeometryStorage geometry_storage(auxiliary, exec);
     const mesh::device::MeshStorage mesh_storage(mesh, {.data = mesh::device::MeshData::CellGeometry}, exec);
     const auto validation = mesh::device::validation::validate<
@@ -152,7 +153,8 @@ void reproduce(const Exec& exec, bool tetrahedra) {
     });
 
     const auto host = test::host_snapshot(exec, result);
-    constexpr double tolerance = single_geometry ? 2e-6 : 5e-12;
+    constexpr bool single_weights = std::is_same_v<WeightReal, float>;
+    constexpr double tolerance = single_geometry || single_weights ? 2e-6 : 5e-12;
     for (std::size_t i = 0; i < 2 * faces; ++i) {
         const auto p = points_host(i);
         const auto x = cell_geometry(mesh, auxiliary, p.cell).centroid + p.offset;
@@ -165,6 +167,8 @@ void reproduce(const Exec& exec, bool tetrahedra) {
 void exactness(const Exec& exec) {
     reproduce<1>(exec, true);
     reproduce<5>(exec, false);
+    if constexpr (!single_geometry)
+        reproduce<5, float>(exec, false);
 }
 
 /// @brief Checks smooth face-state rates using exact analytic averages on sheared bricks.

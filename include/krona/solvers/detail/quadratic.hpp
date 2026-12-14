@@ -11,14 +11,15 @@ namespace krona::solvers::detail {
 namespace rec = numerics::reconstruction;
 
 /// @brief Owns the shared geometry and fitted derivatives for a set of reconstructed variables.
-template<class Exec, std::size_t Components, class Storage>
+/// @tparam WeightReal Storage precision of the uploaded fit weights.
+template<class Exec, std::size_t Components, class Storage, class WeightReal = GeometryReal>
 class QuadraticWorkspace {
     using Counts = std::array<std::size_t, 3>;
 
     mesh::host::MeshAuxGeometry host_moments_; // HostSpace storage borrows these arrays.
     mesh::device::AuxGeometryStorage<Exec> moments_;
     Counts counts_{};
-    rec::QuadraticPlan<Exec> plan_;
+    rec::QuadraticPlan<Exec, WeightReal> plan_;
     rec::QuadraticCoefficients<Exec, Components, Storage> coefficients_;
 
     static auto make_plan(const mesh::host::MeshPart& host, const mesh::host::MeshAuxGeometry& moments,
@@ -27,7 +28,7 @@ class QuadraticWorkspace {
         const auto stencil = rec::build_mesh_quadratic_stencil(host, neighbours, moments);
         for (auto degree : stencil.degree)
             ++counts[static_cast<std::size_t>(degree)];
-        return rec::QuadraticPlan<Exec>(stencil, exec);
+        return rec::QuadraticPlan<Exec, WeightReal>(stencil, exec);
     }
 
 public:

@@ -125,6 +125,7 @@ struct FitCellPolynomial {
 
 /// @brief Queues the fit of a mean-preserving polynomial from current cell averages.
 /// @tparam Arithmetic Accumulation type for the dot products against the prepared weights.
+/// @tparam WeightReal Storage type deduced from the plan.
 /// @param exec Execution instance ordering the work with field updates and consumers.
 /// @param plan Fixed geometry and indices for the reconstruction.
 /// @param values Owned and imported cell averages in the plan's local ordering.
@@ -133,8 +134,9 @@ struct FitCellPolynomial {
 /// @details There is no fence. Complete any input halo updates before the kernel reads those
 /// entries and keep the backing arrays alive through completion. Linear and constant fallbacks
 /// store zero Hessians; the constant fallback also stores a zero gradient.
-template <class Arithmetic = AccumulationReal, class Exec, class Values, std::size_t Components, class Real>
-void compute_quadratic_coefficients_async(const Exec& exec, const QuadraticPlan<Exec>& plan, Values values,
+template <class Arithmetic = AccumulationReal, class Exec, class Values, std::size_t Components, class Real,
+          class WeightReal>
+void compute_quadratic_coefficients_async(const Exec& exec, const QuadraticPlan<Exec, WeightReal>& plan, Values values,
                                           QuadraticCoefficients<Exec, Components, Real>& output,
                                           CellRange range = {}) {
     static_assert(std::is_floating_point_v<Arithmetic> && Values::components == Components);

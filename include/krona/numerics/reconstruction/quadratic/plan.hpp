@@ -4,39 +4,62 @@
 #include <krona/numerics/reconstruction/quadratic/stencil.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <functional>
 #include <limits>
 #include <string>
+#include <type_traits>
 
 namespace krona::numerics::reconstruction {
 
 /// @brief Borrowable kernel inputs of a fixed polynomial fit, in local cell order.
-template <class Space>
+/// @tparam Space Memory space of the stored arrays.
+/// @tparam WeightReal Storage precision of the precomputed fit weights.
+template <class Space, class WeightReal = GeometryReal>
 struct QuadraticStencilView {
     using memory_space = Space;
     Kokkos::View<const std::size_t*, Space> offsets;
     Kokkos::View<const LocalIndex*, Space> samples;
-    Kokkos::View<const Kokkos::Array<double, 9>*, Space> weights;
+    Kokkos::View<const Kokkos::Array<WeightReal, 9>*, Space> weights;
 };
 
 /// @brief Stores prepared sample indices and weights for use by the reconstruction kernels.
 /// @tparam Exec Kokkos execution space used for uploads and coefficient fitting.
+/// @tparam WeightReal Storage precision of the weights after upload. The host fit uses double.
 /// @details Construct once per geometry and local cell ordering. Each upload completes before
 /// construction returns, so the host stencil can be released afterwards.
-template <class Exec>
+template <class Exec, class WeightReal = GeometryReal>
 class QuadraticPlan {
+    static_assert(std::is_floating_point_v<WeightReal>);
+
     using Space = typename Exec::memory_space;
+    using WeightRow = Kokkos::Array<WeightReal, 9>;
     Kokkos::View<std::size_t*, Space> offsets_;
     Kokkos::View<LocalIndex*, Space> samples_;
-    Kokkos::View<Kokkos::Array<double, 9>*, Space> weights_;
+    Kokkos::View<WeightRow*, Space> weights_;
     std::size_t value_entries_ = 0;
 
-    template <class View, class Input>
-    static auto setup(View& view, const Input& input, const Exec& exec, const char* label) {
+    template <class View, class Input, class Convert = std::identity>
+    static auto setup(View& view, const Input& input, const Exec& exec, const char* label, Convert convert = {}) {
         view = View(Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, std::string(label)), input.size());
         auto mirror = Kokkos::create_mirror(Kokkos::WithoutInitializing, view);
         for (std::size_t i = 0; i < input.size(); ++i)
-            mirror(i) = input[i];
+            mirror(i) = convert(input[i]);
         return mirror;
+    }
+
+    static WeightRow convert_weights(const Kokkos::Array<double, 9>& weights) {
+        if constexpr (std::is_same_v<WeightReal, double>) {
+            return weights;
+        } else {
+            WeightRow row{};
+            for (std::size_t j = 0; j < row.size(); ++j) {
+                mpi::require(std::abs(weights[j]) <= std::numeric_limits<WeightReal>::max(),
+                             "Polynomial plan: weight is not representable in storage precision");
+                row[j] = static_cast<WeightReal>(weights[j]);
+            }
+            return row;
+        }
     }
 
 public:
@@ -56,7 +79,7 @@ public:
 
         const auto offsets = setup(offsets_, stencil.offsets, exec, "polynomial/offsets");
         const auto samples = setup(samples_, stencil.samples, exec, "polynomial/samples");
-        const auto weights = setup(weights_, stencil.weights, exec, "polynomial/weights");
+        const auto weights = setup(weights_, stencil.weights, exec, "polynomial/weights", convert_weights);
         execution::complete(exec, [&] {
             Kokkos::deep_copy(exec, offsets_, offsets);
             Kokkos::deep_copy(exec, samples_, samples);
@@ -67,7 +90,7 @@ public:
     std::size_t owned_cells() const { return offsets_.extent(0) - 1; }
     std::size_t required_value_entries() const { return value_entries_; }
 
-    QuadraticStencilView<Space> view() const { return QuadraticStencilView<Space>{offsets_, samples_, weights_}; }
+    QuadraticStencilView<Space, WeightReal> view() const { return {offsets_, samples_, weights_}; }
 };
 
 } // namespace krona::numerics::reconstruction

@@ -34,6 +34,8 @@ from contextlib import closing, nullcontext
 import numpy as np
 import h5py
 
+from detail.krona_snapshot import decomposition_id, fail, field_group, read_owned_field, snapshot_metadata
+
 # CGNS ElementType_t
 ET = dict(TRI_3=5, QUAD_4=7, TETRA_4=10, PYRA_5=12, PENTA_6=14, HEXA_8=17, MIXED=20)
 
@@ -53,8 +55,6 @@ BC_TYPES = {
 
 MAGIC = 0x4b524f4e414d4553  # "KRONAMES"
 VERSION = 2
-FIELDS_MAGIC = 0x4b524f4e41464c44  # "KRONAFLD"
-FIELDS_VERSION = 1
 
 # Columns of /partition/directory: 13 slice lengths followed by 6 per-block metadata fields
 (CELLS_N, CELL_INDICES, NODES_N, FACES_N, FACE_INDICES, PEERS, SEND_INDICES, RECV_INDICES,
@@ -75,10 +75,6 @@ BANNER = r'''
 
 def log(*a):
     print(*a, file=sys.stderr, flush=True)
-
-
-def fail(msg):
-    raise SystemExit(f'ERROR: {msg}')
 
 
 # =====================================================================
@@ -320,56 +316,6 @@ def boundary_sections(M, ptr, used):
 # =====================================================================
 #  KRONA field snapshots
 # =====================================================================
-def metadata_array(f, name, length, kind, width):
-    dataset = f.get(f'meta/{name}')
-    if (not isinstance(dataset, h5py.Dataset) or dataset.shape != (length,) or
-            dataset.dtype.kind != kind or dataset.dtype.itemsize != width):
-        fail(f'{f.filename}: missing or invalid meta/{name}')
-    return dataset[:]
-
-
-def decomposition_id(f):
-    if 'meta/decomposition_id' not in f:
-        fail(f'{f.filename}: missing decomposition ID required by --fields')
-    value = metadata_array(f, 'decomposition_id', 16, 'u', 1)
-    if not value.any():
-        fail(f'{f.filename}: invalid decomposition ID')
-    return value
-
-
-def snapshot_metadata(f, M):
-    magic, version, step = metadata_array(f, 'header', 3, 'u', 8)
-    if magic != FIELDS_MAGIC or version != FIELDS_VERSION:
-        fail(f'{f.filename}: expected a KRONA field snapshot (schema version {FIELDS_VERSION})')
-    if metadata_array(f, 'complete', 1, 'u', 1)[0] != 1:
-        fail(f'{f.filename}: field snapshot is incomplete')
-    if not np.array_equal(decomposition_id(f), M.decomposition_id):
-        fail(f'{f.filename}: field snapshot belongs to a different mesh decomposition')
-    current_time, dt = metadata_array(f, 'time', 2, 'f', 8)
-    if not np.isfinite(current_time) or not np.isfinite(dt) or dt < 0:
-        fail(f'{f.filename}: invalid step time or dt')
-    return int(step), float(current_time), float(dt)
-
-
-def field_group(f, name):
-    group = f.get(f'fields/{name}')
-    if not isinstance(group, h5py.Group):
-        fail(f'{f.filename}: missing or invalid fields/{name}')
-    return group
-
-
-def read_owned_field(dataset, cell_counts, owned_count):
-    """Read just the owned prefix of each saved block, skipping ghost copies."""
-    values = np.empty((owned_count, dataset.shape[1]), dtype=dataset.dtype)
-    source, target = 0, 0
-    for cells, owned in cell_counts:
-        if owned:
-            dataset.read_direct(values, np.s_[source:source + owned, :], np.s_[target:target + owned, :])
-        source += cells
-        target += owned
-    return values
-
-
 FIELD_TYPES = {
     ('f', 4): ('R4', '<f4'), ('f', 8): ('R8', '<f8'),
     ('i', 4): ('I4', '<i4'), ('i', 8): ('I8', '<i8'),
@@ -410,7 +356,7 @@ def write_partition_ids(w, solution, M, cell_ids):
 
 
 def write_snapshot(w, zone, M, cell_ids, face_rows, snapshot, include_partition):
-    step, current_time, dt = snapshot_metadata(snapshot, M)
+    step, current_time, dt = snapshot_metadata(snapshot, M.decomposition_id)
     w.string(zone, 'KronaSnapshot', 'Descriptor_t', f'step={step}\ntime={current_time!r}\ndt={dt!r}')
 
     owned = field_group(snapshot, 'owned_cells')

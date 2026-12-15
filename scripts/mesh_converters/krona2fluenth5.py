@@ -2,13 +2,14 @@
 # -*- coding: utf-8 -*-
 """
 krona2fluenth5.py - converter for KRONA distributed solver meshes (HDF5, schema version 2) to the Ansys Fluent
-HDF5 case format (CFF, .cas.h5), mesh only.
+HDF5 case format (CFF, .cas.h5), optionally with a matching solution file (.dat.h5).
 
 Dependencies: numpy, h5py   (pip install numpy h5py)
 
 Usage:
     python krona2fluenth5.py mesh.h5                  # -> mesh.cas.h5
     python krona2fluenth5.py mesh.h5 -o out.cas.h5
+    python krona2fluenth5.py mesh.h5 --fields step_42.h5 -o out.cas.h5  # also writes out.dat.h5
     python krona2fluenth5.py mesh.h5 --scale 0.001
     python krona2fluenth5.py mesh.h5 --bc in=velocity-inlet --bc out=pressure-outlet
 
@@ -16,18 +17,20 @@ Same mesh model as krona2fluent.py: all partitions merged, ghost cells and dupli
 one cell zone "fluid", one face zone per boundary patch plus "interior-fluid", cell i has global ID i-1.
 Faces and cells are numbered as in the ASCII .msh file; the file is binary, so it is much smaller and faster.
 
-The layout of /meshes follows the open VTK reader (vtkFLUENTCFFReader); /settings is created empty, so
-physical models, materials and boundary-condition values are set up in Fluent after reading the mesh.
-The file was checked with the VTK reader only, not with Ansys Fluent itself.
+The case contains the mesh and zone types. Solution data use the case's cell and face numbering.
+See scripts/KRONA2FLUENTH5.md for field mapping and reader support.
 """
 import argparse
 import os
 import re
 import sys
+import tempfile
 import time
 
 import numpy as np
 import h5py
+
+from detail.krona_snapshot import decomposition_id, fail, field_group, read_owned_field, snapshot_metadata
 
 BANNER = r'''
  _  __ ____   ___  _   _    _
@@ -36,7 +39,7 @@ BANNER = r'''
 | . \ |  _ <| |_| | |\  |/ ___ \
 |_|\_\|_| \_\\___/|_| \_/_/   \_\
 
- KRONA  |  KRONA solver mesh -> Fluent .cas.h5 converter
+ KRONA  |  KRONA solver mesh and fields -> Fluent CFF converter
 '''
 
 # KRONA CellType -> (number of nodes, Fluent element type); TET, PYRA, PRISM, HEXA
@@ -60,14 +63,10 @@ def log(*a):
     print(*a, file=sys.stderr, flush=True)
 
 
-def fail(msg):
-    raise SystemExit(f'ERROR: {msg}')
-
-
 # =====================================================================
 #  KRONA distributed mesh reader
 # =====================================================================
-def read_krona(path):
+def read_krona(path, with_fields=False):
     if not h5py.is_hdf5(path):
         fail(f'{path}: not an HDF5 file')
     with h5py.File(path, 'r') as f:
@@ -80,11 +79,20 @@ def read_krona(path):
             fail(f'unsupported mesh schema version {header[1]} (expected {VERSION})')
         nparts, npatches = header[2], header[6]
         ncells, nnodes_g, nfaces_g = header[7], header[8], header[9]
+        if ncells == 0:
+            fail('Fluent export requires at least one owned cell')
 
         d = f['partition/directory'][:].astype(np.int64)
         if d.size != nparts * 19:
             fail('invalid partition directory size')
         d = d.reshape(nparts, 19)
+        if with_fields:
+            mesh_id = decomposition_id(f)
+            if (d[:, OWNED] < 0).any() or (d[:, OWNED] > d[:, CELLS_N]).any():
+                fail('invalid owned cell counts in the partition directory')
+            boundary_counts = d[:, FACES_N] - d[:, INNER_FACES]
+            if (boundary_counts < 0).any() or boundary_counts.sum() != header[10]:
+                fail('invalid boundary face counts in the partition directory')
 
         def blocks(name, column):
             """Dataset split into per-partition slices (stored in partition order)."""
@@ -119,6 +127,10 @@ def read_krona(path):
         types.append(ctype[p][:own])
 
         owner, neigh = fowner[p].astype(np.int64), fneigh[p].astype(np.int64)
+        if with_fields:
+            inner = d[p, INNER_FACES]
+            if inner < 0 or (neigh[:inner] < 0).any() or (neigh[inner:] >= 0).any():
+                fail(f'block {p}: expected all boundary faces at the end of the block')
         a = cell_gid[owner]
         b = np.where(neigh >= 0, cell_gid[np.maximum(neigh, 0)], -1)
         # a partition interface face is stored on both sides: keep the one owned by the smaller ID
@@ -157,11 +169,16 @@ def read_krona(path):
     if len(uid) != nnodes_g:
         log(f'WARNING: {nnodes_g - len(uid)} nodes are not used by any cell and are dropped')
 
+    kept_face_counts = [len(block) for block in c0]
     c0, c1, patch, faces = map(np.concatenate, (c0, c1, patch, faces))
     if len(c0) != nfaces_g:
         fail(f'found {len(c0)} faces, header says {nfaces_g}')
     faces = np.where(faces >= 0, np.searchsorted(uid, faces) + 1, -1)     # 1-based node numbers
-    return dict(xyz=coords, ctype=ctype, patches=patches, c0=c0, c1=c1, patch=patch, fnodes=faces)
+    mesh = dict(xyz=coords, ctype=ctype, patches=patches, c0=c0, c1=c1, patch=patch, fnodes=faces)
+    if with_fields:
+        mesh.update(decomposition_id=mesh_id, cell_input_rows=order, cell_counts=d[:, [CELLS_N, OWNED]],
+                    kept_face_counts=np.asarray(kept_face_counts), boundary_counts=boundary_counts)
+    return mesh
 
 
 # =====================================================================
@@ -221,6 +238,8 @@ def patch_type(patch, overrides):
 
 
 def assemble(K, args):
+    if any('=' not in entry for entry in args.bc):
+        fail('--bc expects NAME=TYPE')
     overrides = dict(x.split('=', 1) for x in args.bc)
     known = [p['name'] for p in K['patches']]
     for name, t in overrides.items():
@@ -246,10 +265,20 @@ def assemble(K, args):
         log(f'WARNING: {nrest} boundary faces have no patch -> wall "default-wall"')
 
     order = np.lexsort((c1, c0, zone_of))
-    return dict(dim=3, xyz=K['xyz'] * args.scale, fnodes=fnodes[order], c0=c0[order] + 1,
-                c1=c1[order] + 1, zone_of=zone_of[order], fz=fz, cnames=['fluid'],
+    bounds = np.concatenate([[0], np.cumsum(np.bincount(zone_of, minlength=len(fz)))])
+    mesh = dict(dim=3, xyz=K['xyz'] * args.scale, fnodes=fnodes[order], c0=c0[order] + 1,
+                c1=c1[order] + 1, face_zone_bounds=bounds, fz=fz, cnames=['fluid'],
                 czone=np.zeros(len(K['ctype']), np.int64), ctype=K['ctype'])
-
+    if 'cell_input_rows' in K:
+        # The retained faces of each block still end with all its boundary faces.
+        # Subtract the retained interior prefix through that block to index the field rows.
+        boundary_faces = order[bounds[1]:]
+        kept_ends = np.cumsum(K['kept_face_counts'])
+        blocks = np.searchsorted(kept_ends, boundary_faces, side='right')
+        interior_ends = np.cumsum(K['kept_face_counts'] - K['boundary_counts'])
+        mesh.update(decomposition_id=K['decomposition_id'], cell_input_rows=K['cell_input_rows'],
+                    cell_counts=K['cell_counts'], boundary_input_rows=boundary_faces - interior_ends[blocks])
+    return mesh
 
 
 # =====================================================================
@@ -319,7 +348,7 @@ def write_cas(path, m):
             g.create_dataset('cell-types', data=types.astype('<i2'))
 
         # ---- face zones (faces are already sorted by zone) ----
-        bounds = np.concatenate([[0], np.cumsum(np.bincount(m['zone_of'], minlength=len(m['fz'])))])
+        bounds = m['face_zone_bounds']
         ids, lo, hi, btype, ftype, names = [], [], [], [], [], []
         first = 1
         for i, (name, kind) in enumerate(m['fz']):
@@ -365,25 +394,147 @@ def write_cas(path, m):
 
 
 # =====================================================================
+#  Fluent CFF solution data
+# =====================================================================
+NATIVE_FIELDS = {
+    ('density', 1): ('SV_DENSITY',),
+    ('pressure', 1): ('SV_P',),
+    ('temperature', 1): ('SV_T',),
+    ('velocity', 3): ('SV_U', 'SV_V', 'SV_W'),
+}
+FIELD_TYPES = {('f', 4), ('f', 8), ('i', 4), ('i', 8), ('u', 4), ('u', 8)}
+
+
+def cff_string(group, name, value):
+    encoded = value.encode('utf-8')
+    return group.create_dataset(name, data=[encoded], dtype=f'S{len(encoded) + 1}')
+
+
+def write_result_variable(group, name, values, input_rows, ranges):
+    variable = group.create_group(name)
+    attrs(variable, nSections=np.array([len(ranges)], dtype='<u8'))
+    offset = ranges[0][0]
+    for section, (start, stop) in enumerate(ranges, 1):
+        count = stop - start
+        dataset = variable.create_dataset(str(section), shape=(count,), dtype=values.dtype.newbyteorder('<'))
+        attrs(dataset, minId=np.array([start + 1], dtype='<u8'),
+              maxId=np.array([stop], dtype='<u8'), chunkDim=np.array([count], dtype='<u8'))
+        for row in range(start, stop, BLOCK):
+            end = min(row + BLOCK, stop)
+            dataset[row - start:end - start] = values[input_rows[row - offset:end - offset]]
+
+
+def write_result_fields(group, sources, input_rows, ranges):
+    """Write one scalar CFF variable per component, with sections in mesh ID order."""
+    attrs(group, version=np.array([1], dtype='<i4'))
+    labels = []
+    used = set()
+    for fields, rows, cell_counts in sources:
+        for name in sorted(fields):
+            field = fields[name]
+            if (not isinstance(field, h5py.Dataset) or field.ndim != 2 or
+                    field.shape[0] != rows or field.shape[1] == 0):
+                fail(f'{fields.name}/{name}: expected shape ({rows}, components) with at least one component')
+            if (field.dtype.kind, field.dtype.itemsize) not in FIELD_TYPES:
+                fail(f'{field.name}: unsupported field type {field.dtype}')
+            if not ranges:
+                continue
+
+            components = field.shape[1]
+            native = NATIVE_FIELDS.get((name, components), ()) if field.dtype.kind == 'f' else ()
+            if native and used.isdisjoint(native):
+                names = native
+                used.update(names)
+            else:
+                base = 'KRONA_' + re.sub(r'[^A-Za-z0-9_]', '_', name)
+                names = [uniq(used, f'{base}_{c + 1}' if components > 1 else base)
+                         for c in range(components)]
+            labels.extend(names)
+
+            values = (read_owned_field(field, cell_counts, len(input_rows))
+                      if cell_counts is not None and rows != len(input_rows) else field[:])
+            for component, label in enumerate(names):
+                write_result_variable(group, label, values[:, component], input_rows, ranges)
+            del values
+    cff_string(group, 'fields', ';'.join(labels) + ';' if labels else '')
+    return len(labels)
+
+
+def write_dat(path, case_name, m, snapshot):
+    step, current_time, dt = snapshot_metadata(snapshot, m['decomposition_id'])
+    owned = field_group(snapshot, 'owned_cells')
+    cells = field_group(snapshot, 'cells')
+    boundary = field_group(snapshot, 'boundary_faces')
+    ncells = len(m['cell_input_rows'])
+    nboundary = len(m['boundary_input_rows'])
+
+    with h5py.File(path, 'w') as f:
+        settings = f.create_group('settings')
+        version = np.array([2], dtype='<i4')
+        attrs(cff_string(settings, 'Case File', case_name), version=version)
+        attrs(cff_string(settings, 'Data Variables',
+                         f'(37 (\n(flow-time {current_time!r})\n(time-step {step})\n'
+                         f'(physical-time-step {dt!r})\n(operating-pressure 0.)\n))'), version=version)
+        results = f.create_group('results')
+        attrs(results, version=np.array([1], dtype='<i4'))
+        domain = results.create_group('1')
+        attrs(domain, version=version)
+        phase = domain.create_group('phase-1')
+        attrs(phase, phaseId=np.array([1], dtype='<i2'))
+
+        cell_sources = [(owned, ncells, None), (cells, int(m['cell_counts'][:, 0].sum()), m['cell_counts'])]
+        cell_arrays = write_result_fields(phase.create_group('cells'), cell_sources,
+                                          m['cell_input_rows'], [(0, ncells)])
+        # Zone zero contains the interior faces. Keep the global face numbering on each patch.
+        bounds = m['face_zone_bounds']
+        face_ranges = [(int(a), int(b)) for a, b in zip(bounds[1:-1], bounds[2:]) if a != b]
+        face_arrays = write_result_fields(phase.create_group('faces'), [(boundary, nboundary, None)],
+                                          m['boundary_input_rows'], face_ranges)
+    log(f'  step {step}, time {current_time:g}, dt {dt:g}: {cell_arrays} cell and {face_arrays} face arrays')
+
+
+# =====================================================================
 def main():
-    ap = argparse.ArgumentParser(description='KRONA distributed solver mesh -> Fluent CFF (.cas.h5)')
+    ap = argparse.ArgumentParser(description='KRONA distributed solver mesh and fields -> Fluent CFF')
     ap.add_argument('input')
-    ap.add_argument('-o', '--output', help='.cas.h5')
+    ap.add_argument('-o', '--output', help='output case (.cas.h5)')
+    ap.add_argument('--fields', metavar='SNAPSHOT.h5', help='export matching KRONA fields to a companion .dat.h5')
     ap.add_argument('--scale', type=float, default=1.0, help='coordinate multiplier (e.g. 0.001 for mm->m)')
     ap.add_argument('--bc', action='append', default=[], metavar='NAME=TYPE',
                     help='force the Fluent type of a patch (repeatable)')
     args = ap.parse_args()
     log(BANNER)
     out = args.output or os.path.splitext(args.input)[0] + '.cas.h5'
-    if os.path.exists(out) and os.path.samefile(args.input, out):
-        fail('output file would overwrite the input, use -o')
+    with_fields = args.fields is not None
+    if with_fields and not out.endswith('.cas.h5'):
+        fail('--fields requires an output path ending in .cas.h5')
+    data_out = out[:-len('.cas.h5')] + '.dat.h5' if with_fields else None
+    inputs = [args.input, args.fields] if with_fields else [args.input]
+    outputs = [out, data_out] if with_fields else [out]
+    for path in outputs:
+        if os.path.isdir(path):
+            fail(f'{path}: output path is a directory')
+        for source in inputs:
+            if (os.path.realpath(path) == os.path.realpath(source) or
+                    (os.path.exists(path) and os.path.exists(source) and os.path.samefile(path, source))):
+                fail(f'{path}: output would overwrite an input, use -o')
     t0 = time.time()
-    K = read_krona(args.input)
-    m = assemble(K, args)
-    log(f"nodes {len(m['xyz'])}, faces {len(m['c0'])}, cells {len(m['ctype'])}, "
-        f"patches {len(K['patches'])}  ({time.time() - t0:.1f} s)")
-    write_cas(out, m)
-    log(f'Done: {out}  ({time.time() - t0:.1f} s)')
+    try:
+        m = assemble(read_krona(args.input, with_fields), args)
+        log(f"nodes {len(m['xyz'])}, faces {len(m['c0'])}, cells {len(m['ctype'])}  ({time.time() - t0:.1f} s)")
+        with tempfile.TemporaryDirectory(prefix='.krona2fluenth5-', dir=os.path.dirname(os.path.abspath(out))) as tmp:
+            case_stage = os.path.join(tmp, 'case.h5')
+            if with_fields:
+                data_stage = os.path.join(tmp, 'data.h5')
+                with h5py.File(args.fields, 'r') as snapshot:
+                    write_dat(data_stage, os.path.basename(out), m, snapshot)
+            write_cas(case_stage, m)
+            os.replace(case_stage, out)
+            if with_fields:
+                os.replace(data_stage, data_out)
+    except (OSError, KeyError) as exc:
+        fail(str(exc))
+    log(f'Done: {", ".join(outputs)}  ({time.time() - t0:.1f} s)')
 
 
 if __name__ == '__main__':

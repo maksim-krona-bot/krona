@@ -56,5 +56,5 @@ restart_length = 30                                     # Used by restarted Kryl
 verify_residual = false                                 # Set true to recompute the final linear residual.
 
 [flow.output]
-directory = "vtk"                                       # Final VTU output directory, relative to the working directory.
-                                                        # Omit directory to disable output. --vtu can set or override the directory.
+directory = "vtk"                                       # Final field snapshot directory, relative to the working directory.
+                                                        # Omit directory to disable output. --outdir can set or override the directory.

@@ -28,7 +28,7 @@ struct Viscosity {
     template<class Real, class State>
     KOKKOS_INLINE_FUNCTION Real evaluate(const State& state) const {
         return kind == ct::ViscosityModel::Constant ? constant.template evaluate<Real>(state)
-                                               : sutherland.template evaluate<Real>(state);
+                                                    : sutherland.template evaluate<Real>(state);
     }
 };
 
@@ -47,7 +47,7 @@ struct Conductivity {
     template<class Real, class State>
     KOKKOS_INLINE_FUNCTION Real evaluate(const State& state, Real mu) const {
         return kind == ct::ConductivityModel::Constant ? constant.template evaluate<Real>(state, mu)
-                                                  : prandtl.template evaluate<Real>(state, mu);
+                                                       : prandtl.template evaluate<Real>(state, mu);
     }
 };
 

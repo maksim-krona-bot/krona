@@ -12,7 +12,7 @@ void usage(std::FILE* stream) noexcept {
         program, program);
     std::fputs("Options:\n"
                "  --case=<name>              C++ setup: custom, channel (default: custom).\n"
-               "  --vtu=<dir>                Override the output directory from TOML.\n"
+               "  --outdir=<dir>             Override the HDF5 output directory from TOML.\n"
                "  -v, --verbose              Summary diagnostics.\n"
                "  -vv                        Pseudo-time iteration diagnostics.\n"
                "  -h, --help                 Show this help.\n"
@@ -72,13 +72,13 @@ void usage(std::FILE* stream) noexcept {
             const auto equal = token.find('=');
             const auto name = token.substr(0, equal);
 
-            if (name != "--vtu" && name != "--case") {
+            if (name != "--outdir" && name != "--case") {
                 fail("Unknown option", token);
                 return result;
             }
 
             if ((name == "--case" && case_seen) ||
-                (name == "--vtu" && !result.options.vtu_directory.empty())) {
+                (name == "--outdir" && !result.options.output_directory.empty())) {
                 fail("Duplicate option", name);
                 return result;
             }
@@ -99,8 +99,8 @@ void usage(std::FILE* stream) noexcept {
                 return result;
             }
 
-            if (name == "--vtu") {
-                result.options.vtu_directory = value;
+            if (name == "--outdir") {
+                result.options.output_directory = value;
             } else {
                 case_seen = true;
                 if (value == "custom") result.options.problem = Case::custom;

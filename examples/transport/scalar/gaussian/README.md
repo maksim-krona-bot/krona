@@ -82,7 +82,7 @@ mpirun -np 2 krona_scalar_transport gaussian/mesh.h5 gaussian/transport.toml gau
 
 [mesh.toml](mesh.toml) defines a uniform $200\times4\times4$ hexahedral mesh.
 Use the same MPI size for partitioning and solving. The solver writes a snapshot
-every 10 accepted steps. Open `out/gaussian/vtk/step_50/scalar.pvtu` for
+every 10 accepted steps. The final snapshot, `out/gaussian/vtk/step_50.h5`, contains
 `phi`, the analytical reference at each cell centroid `phi_exact`, and
 the signed difference `phi_error = phi - phi_exact`. The solver also
 prints the volume-weighted RMS and maximum absolute errors. The

@@ -6,8 +6,8 @@
 
 #include <krona/boundary/scalar/tabulated_config.hpp>
 #include <krona/fields/field_storage.hpp>
+#include <krona/io/solver_fields/hdf5.hpp>
 #include <krona/io/solver_mesh/hdf5_reader.hpp>
-#include <krona/io/vtu/vtu.hpp>
 #include <krona/linalg/runtime.hpp>
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
@@ -15,18 +15,17 @@
 #include <krona/toml_config/file.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
 
+#include "../field_snapshot.hpp"
 #include "../krona.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <iomanip>
 #include <limits>
-#include <locale>
 #include <span>
 #include <string>
 #include <utility>
@@ -40,6 +39,7 @@ namespace scalar_solver = solvers::scalar;
 namespace ts = transport::scalar;
 namespace tt = ts::transient;
 namespace grad = numerics::gradient;
+namespace field_io = io::solver_fields;
 
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
@@ -52,31 +52,10 @@ void broadcast_options(Options& options, mpi::CommView comm) {
     toml_config::broadcast(options.mesh, comm);
     toml_config::broadcast(options.config, comm);
     toml_config::broadcast(options.boundary, comm);
-    toml_config::broadcast(options.vtu_directory, comm);
+    toml_config::broadcast(options.output_directory, comm);
     toml_config::broadcast(options.field, comm);
     options.problem = static_cast<Case>(settings[0]);
     options.verbosity = static_cast<Verbosity>(settings[1]);
-}
-
-void write_pvd(const std::filesystem::path& directory,
-               const std::vector<std::pair<Real, std::string>>& snapshots) {
-    std::ofstream out;
-    out.exceptions(std::ios::failbit | std::ios::badbit);
-    out.imbue(std::locale::classic());
-    out.open(directory / "scalar.pvd");
-    out << std::setprecision(std::numeric_limits<Real>::max_digits10);
-    out << "<?xml version=\"1.0\"?>\n"
-           "<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
-           "  <Collection>\n";
-
-    for (const auto& [time, file] : snapshots) {
-        out << "    <DataSet timestep=\"" << time
-            << "\" group=\"\" part=\"0\" file=\"" << file << "\"/>\n";
-    }
-
-    out << "  </Collection>\n"
-           "</VTKFile>\n";
-    out.close();
 }
 
 linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
@@ -95,18 +74,15 @@ linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
 template<class Field>
 void report_solution(const Options& options, const ts::Configuration& config, const mesh::host::MeshPart& host,
                      Field owned_field, std::span<const AdvectionCellIntervals> intervals,
-                     Real time, const std::filesystem::path& directory,
+                     field_io::Step step, const std::filesystem::path& output_path,
+                     const io::solver_mesh::BlockLayout& block,
                      bool final_step, mpi::CommView comm) {
     const bool exact_available = has_analytic_solution(options.problem);
-    if (directory.empty() && !(exact_available && final_step)) return;
+    if (output_path.empty() && !(exact_available && final_step)) return;
 
     const auto values = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, owned_field);
     const auto count = values.extent(0);
     std::vector<double> exact, error;
-    const std::string exact_name = config.field + "_exact";
-    const std::string error_name = config.field + "_error";
-    std::vector<io::vtk::Field> output;
-    output.push_back(io::vtk::field(config.field, std::span{values.data(), count}));
 
     if (exact_available) {
         const double diffusivity = config.diffusion_enabled ? config.diffusion/config.density : 0;
@@ -119,10 +95,10 @@ void report_solution(const Options& options, const ts::Configuration& config, co
         double transition_volume = 0;
         for (std::size_t i = 0; i < count; ++i) {
             exact[i] = is_axial_advection(options.problem)
-                ? advection_cell_average(options.problem, intervals[i], static_cast<double>(time))
+                ? advection_cell_average(options.problem, intervals[i], step.time)
                 : analytic_solution(options.problem, static_cast<double>(host.cell_centroid_x[i]),
                     static_cast<double>(host.cell_centroid_y[i]), static_cast<double>(host.cell_centroid_z[i]),
-                    static_cast<double>(time), diffusivity);
+                    step.time, diffusivity);
             const double value = static_cast<double>(values(i));
             error[i] = value - exact[i];
             const double cell_volume = static_cast<double>(host.cell_volume[i]);
@@ -143,7 +119,7 @@ void report_solution(const Options& options, const ts::Configuration& config, co
             const double global_maximum = mpi::allreduce<mpi::Reduction::max>(comm, maximum);
             if (comm.rank() == 0)
                 std::fprintf(stderr, "KRONA scalar_transport: analytic error at t=%.8g: RMS=%.8g, Linf=%.8g\n",
-                    static_cast<double>(time), std::sqrt(global_squared/global_volume), global_maximum);
+                    step.time, std::sqrt(global_squared/global_volume), global_maximum);
 
             if (check_bounds) {
                 const double minimum = mpi::allreduce<mpi::Reduction::min>(comm, minimum_value);
@@ -156,11 +132,20 @@ void report_solution(const Options& options, const ts::Configuration& config, co
                         100.0 * transition / global_volume);
             }
         }
-        output.push_back(io::vtk::field(exact_name, std::span{exact}));
-        output.push_back(io::vtk::field(error_name, std::span{error}));
     }
-    if (!directory.empty())
-        io::vtk::write_vtu(host, directory, "scalar", comm, {{}, output, {}});
+    if (output_path.empty()) return;
+
+    const std::string exact_name = config.field + "_exact";
+    const std::string error_name = config.field + "_error";
+    const std::size_t field_count = exact_available ? 3 : 1;
+    const std::span<const typename Field::non_const_value_type> solution{values.data(), count};
+    constexpr auto cells = field_io::Location::OwnedCells;
+    const std::array output{
+        field_io::WriteField{config.field, cells, 1, solution},
+        field_io::WriteField{exact_name, cells, 1, std::span<const double>{exact}},
+        field_io::WriteField{error_name, cells, 1, std::span<const double>{error}},
+    };
+    field_io::export_fields_hdf5(output_path, block, comm, step, std::span{output}.first(field_count));
 }
 
 int solve(const Options& options, mpi::CommView comm) {
@@ -174,8 +159,9 @@ int solve(const Options& options, mpi::CommView comm) {
     const bool steady = config.time_scheme == ts::TimeScheme::Steady;
     const bool gradients_needed = config.needs_gradients();
 
-    const auto output_directory = options.vtu_directory.empty()
-        ? config.output.directory : std::filesystem::path{options.vtu_directory};
+    const auto output_directory = options.output_directory.empty()
+        ? config.output.directory : std::filesystem::path{options.output_directory};
+    const bool write_output = !output_directory.empty();
 
     const Real density = static_cast<Real>(config.density);
     const Real diffusion_coefficient = static_cast<Real>(config.diffusion);
@@ -195,8 +181,11 @@ int solve(const Options& options, mpi::CommView comm) {
     }
 
     const Exec exec;
-    const auto host = io::solver_mesh::import_mesh_hdf5(options.mesh, comm);
+    io::solver_mesh::BlockLayout block;
+    const auto host = io::solver_mesh::import_mesh_hdf5(options.mesh, comm, block);
     mpi::require(host.n_cells_g > 0, "Scalar transport: solver mesh must contain cells");
+    if (write_output) create_snapshot_directory(output_directory, comm);
+
     if (verbose) {
         std::fwrite(krona::banner::banner.data(), 1, krona::banner::banner.size(), stderr);
         std::fprintf(stderr,
@@ -206,7 +195,6 @@ int solve(const Options& options, mpi::CommView comm) {
                     comm.size(),
                     Exec::name());
     }
-
 
     // Attach only the additional face metrics used by the selected operators.
     using mesh::AuxConnType;
@@ -284,8 +272,9 @@ int solve(const Options& options, mpi::CommView comm) {
     const tt::DensityVolumeMass mass{m.geometry.cell_volume, density};
     if (!steady) solver.initialize_history(mass);
 
-    std::vector<std::pair<Real, std::string>> snapshots;
     const int steps = steady ? 1 : config.steps;
+    const bool periodic = !steady && config.output.every > 0;
+    const double dt = steady ? 0 : static_cast<double>(static_cast<Real>(config.time_step));
     Real time = 0;
     for (int step = 0; step < steps; ++step) {
         const auto source = make_source(problem, m, solver.next_time(), static_cast<Real>(config.source));
@@ -302,23 +291,18 @@ int solve(const Options& options, mpi::CommView comm) {
 
         const int accepted = step + 1;
         const bool final_step = accepted == steps;
-        const bool periodic = !steady && config.output.every > 0;
-        const bool write = !output_directory.empty() &&
+        const bool write = write_output &&
             (final_step || (periodic && accepted % config.output.every == 0));
         if (write || (final_step && has_analytic_solution(problem))) {
-            std::filesystem::path directory;
-            if (write) directory = periodic ? output_directory / ("step_" + std::to_string(accepted)) : output_directory;
-            report_solution(options, config, host, q_owned, intervals, time, directory, final_step, comm);
-            
-            if (write && periodic && comm.rank() == 0) {
-                const auto file = directory.filename() / "scalar.pvtu";
-                snapshots.emplace_back(time, file.generic_string());
+            std::filesystem::path output_path;
+            if (write) {
+                const auto name = periodic ? "step_" + std::to_string(accepted) + ".h5" : "scalar.h5";
+                output_path = output_directory / name;
             }
+            const field_io::Step saved{steady ? 0 : static_cast<std::uint64_t>(accepted), static_cast<double>(time), dt};
+            report_solution(options, config, host, q_owned, intervals, saved, output_path, block, final_step, comm);
         }
     }
-
-    if (comm.rank() == 0 && !snapshots.empty())
-        write_pvd(output_directory, snapshots);
 
     if (verbose)
         std::fprintf(stderr, "KRONA scalar_transport: completed %d step(s) at t=%.8g in %.3f s.\n",

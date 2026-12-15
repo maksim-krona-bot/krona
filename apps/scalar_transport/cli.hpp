@@ -13,7 +13,7 @@ struct Options {
     std::string mesh;
     std::string config;
     std::string boundary;
-    std::string vtu_directory;
+    std::string output_directory;
     std::string field = "phi";
     Case problem = Case::custom;
     Verbosity verbosity = Verbosity::quiet;

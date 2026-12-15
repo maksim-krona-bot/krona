@@ -1,44 +1,58 @@
 #pragma once
 
-#include <krona/execution/types.hpp>
-#include <krona/io/vtu/vtu.hpp>
+#include <krona/fields/transfer.hpp>
+#include <krona/io/solver_fields/hdf5.hpp>
 
 #include <array>
+#include <cstdint>
 #include <filesystem>
 #include <span>
 #include <utility>
-#include <vector>
 
 namespace krona::apps::flow_steady {
 
-/// @brief Copies owned values into contiguous storage for the VTU writer.
-template<class Component>
-auto copy_owned(Component component, std::size_t count) {
+/// @brief Borrows the owned prefix on the host or queues one copy from device storage.
+template<class Exec, class Component>
+auto stage_owned(const Exec& exec, Component component, std::size_t count) {
     const auto owned = Kokkos::subview(component, std::pair{std::size_t{0}, count});
-    const auto values = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, owned);
-    std::vector<typename Component::non_const_value_type> output(count);
-    for (std::size_t i = 0; i < count; ++i) output[i] = values(i);
-    return output;
+    return Kokkos::create_mirror_view_and_copy(Kokkos::view_alloc(exec, Kokkos::HostSpace{}), owned);
 }
 
-/// @brief Exports the owned primitive fields and density.
-template<class Primitives, class Conserved>
-void write_solution(const mesh::host::MeshPart& host, const std::filesystem::path& directory, const char* name,
-                    const Primitives& q, const Conserved& conserved, mpi::CommView comm) {
-    if (directory.empty()) return;
+/// @brief Borrows a contiguous rank-one host view after its queued copies have completed.
+template<class View>
+auto host_values(const View& view) {
+    mpi::require(view.extent(0) == 0 || view.span_is_contiguous(), "Steady flow: output buffer is not contiguous");
+    return std::span<const typename View::non_const_value_type>{view.data(), view.extent(0)};
+}
 
+/// @brief Writes an HDF5 field snapshot of the owned primitive fields and density.
+template<class Exec, class Primitives, class Conserved>
+void write_solution(const Exec& exec, const std::filesystem::path& path,
+                    const Primitives& q, const Conserved& conserved,
+                    const io::solver_mesh::BlockLayout& block, std::uint64_t updates, mpi::CommView comm) {
     const auto count = conserved.size();
-    const auto density = copy_owned(conserved.template component<0>(), count);
-    const auto pressure = copy_owned(q.template component<0>(), count);
-    const auto u = copy_owned(q.template component<1>(), count);
-    const auto v = copy_owned(q.template component<2>(), count);
-    const auto w = copy_owned(q.template component<3>(), count);
-    const auto temperature = copy_owned(q.template component<4>(), count);
+    const auto density = stage_owned(exec, conserved.template component<0>(), count);
+    const auto pressure = stage_owned(exec, q.template component<0>(), count);
+    const auto temperature = stage_owned(exec, q.template component<4>(), count);
+    const auto velocity = fields::pack(q.template component<1>(), q.template component<2>(), q.template component<3>());
 
-    const std::array fields{io::vtk::field("density", std::span{density}),
-        io::vtk::field("pressure", std::span{pressure}), io::vtk::field("temperature", std::span{temperature}),
-        io::vtk::vector_field("velocity", std::span{u}, std::span{v}, std::span{w})};
-    io::vtk::write_vtu(host, directory, name, comm, {{}, fields, {}});
+    // Pack on the execution space that owns the field, then stage the packed values once.
+    using VelocityValue = typename decltype(velocity.template component<0>())::non_const_value_type;
+    const Kokkos::View<VelocityValue*, typename Exec::memory_space> packed(
+        Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, "flow_steady/output_velocity"), 3 * count);
+    fields::copy_to_dofs_async(exec, velocity, packed);
+    const auto velocity_host = Kokkos::create_mirror_view_and_copy(Kokkos::view_alloc(exec, Kokkos::HostSpace{}), packed);
+    exec.fence("flow_steady: output values ready");
+
+    using io::solver_fields::Location;
+    using io::solver_fields::WriteField;
+    const std::array output{
+        WriteField{"density", Location::OwnedCells, 1, host_values(density)},
+        WriteField{"pressure", Location::OwnedCells, 1, host_values(pressure)},
+        WriteField{"temperature", Location::OwnedCells, 1, host_values(temperature)},
+        WriteField{"velocity", Location::OwnedCells, 3, host_values(velocity_host)},
+    };
+    io::solver_fields::export_fields_hdf5(path, block, comm, {updates, 0, 0}, output);
 }
 
 } // namespace krona::apps::flow_steady

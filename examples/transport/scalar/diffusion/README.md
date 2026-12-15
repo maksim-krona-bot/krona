@@ -59,7 +59,7 @@ mpirun -np 2 krona_scalar_transport "$example_dir/mesh.h5" "$example_dir/transpo
 
 [mesh.toml](mesh.toml) defines a uniform $40\times4\times4$ hexahedral mesh.
 Use the same MPI size for partitioning and solving. The solver writes a snapshot
-every 10 accepted steps. Open `out/diffusion/vtk/step_100/scalar.pvtu` for
+every 10 accepted steps. The final snapshot, `out/diffusion/vtk/step_100.h5`, contains
 `phi`, the analytical value at each cell centroid `phi_exact`, and the
 signed difference `phi_error = phi - phi_exact`. The solver also prints
 the volume-weighted RMS and maximum absolute errors. The

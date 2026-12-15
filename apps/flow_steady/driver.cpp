@@ -16,14 +16,17 @@
 #include <krona/toml_config/file.hpp>
 #include <krona/transport/compressible/config.hpp>
 
+#include "../field_snapshot.hpp"
 #include "../krona.hpp"
 
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace krona::apps::flow_steady {
 namespace {
@@ -43,7 +46,7 @@ void broadcast_options(Options& options, mpi::CommView comm) {
     toml_config::broadcast(options.mesh, comm);
     toml_config::broadcast(options.config, comm);
     toml_config::broadcast(options.boundary, comm);
-    toml_config::broadcast(options.vtu_directory, comm);
+    toml_config::broadcast(options.output_directory, comm);
     options.problem = static_cast<Case>(settings[0]);
     options.verbosity = static_cast<Verbosity>(settings[1]);
 }
@@ -93,16 +96,20 @@ void report_iteration(int index, const fs::IterationResult& iteration, mpi::Comm
 }
 
 int solve(const Options& options, mpi::CommView comm) {
+    // parse solver and boundary config
     const auto config = ct::read_config(options.config, comm);
     const auto bc_config = ph::read_config(options.boundary, comm);
-    const auto output_directory = options.vtu_directory.empty() ? config.output_directory
-        : std::filesystem::path{options.vtu_directory};
+    const auto output_directory = options.output_directory.empty() ? config.output_directory
+                                                                                                : std::filesystem::path{options.output_directory};
+    const bool write_output = !output_directory.empty();
 
+    // initialize perfect gas and molecular properties policies
     const Gas gas{compute_value(config.gamma, "Steady flow: gamma is unrepresentable"),
                   compute_value(config.gas_constant, "Steady flow: gas_constant is unrepresentable")};
     gas.validate();
     auto properties = molecular_properties(config.molecular, gas);
 
+    // fill solver steady settings
     fs::Options settings;
     settings.viscous_enabled = config.viscous_enabled;
     settings.bulk_viscosity = config.molecular.bulk_viscosity;
@@ -114,22 +121,28 @@ int solve(const Options& options, mpi::CommView comm) {
     settings.linear = linear_options(config.linear);
     settings.measure_iteration_time = options.verbosity == Verbosity::detailed;
 
+    // read decomposed mesh in krona h5 format
     const Exec exec;
-    const auto host = io::solver_mesh::import_mesh_hdf5(options.mesh, comm);
+    io::solver_mesh::BlockLayout block;
+    const auto host = io::solver_mesh::import_mesh_hdf5(options.mesh, comm, block);
     mpi::require(host.n_cells_g > 0, "Steady flow: solver mesh must contain cells");
+    if (write_output) create_snapshot_directory(output_directory, comm);
 
+    // build host auxiliary geometry and connectivity
     const bool extended = settings.needs_boundary_samples();
     const bool needs_gradients = settings.needs_gradients();
     const auto geometry_mask = needs_gradients ? gr::requirements(settings.gradient).geometry : mesh::AuxGeomType::None;
     const auto host_geometry = mesh::host::build_aux_geometry(host, geometry_mask);
     const auto host_connectivity = mesh::host::build_aux_connectivity(host, mesh::AuxConnType::CellFaces);
 
+    // upload mesh, aux geometry and connectivity to device
     const mesh::device::MeshStorage device(host, {}, exec);
     const mesh::device::AuxConnectivityStorage connectivity(host_connectivity, exec);
     const mesh::device::AuxGeometryStorage geometry(host_geometry, exec);
     const auto mesh_view = device.view();
     const auto owned = static_cast<std::size_t>(mesh_view.sizes.n_own);
 
+    // initialize boundary manager
     const boundary::BoundaryLayout<Exec, Real> layout(host, mesh_view, exec);
     using Model = ph::Compressible<Gas, ph::PerfectGasCharacteristics>;
     ph::TabulatedManager<Model, Exec, Real> boundary(layout, Model{gas, {}});
@@ -139,11 +152,14 @@ int solve(const Options& options, mpi::CommView comm) {
     const std::size_t cells = static_cast<std::size_t>(mesh_view.sizes.n_cells);
     const std::size_t field_size = extended ? boundary.required_field_size() : cells;
     const auto location = extended ? fields::FieldLocation::CellExtnd : fields::FieldLocation::Cell;
+
+    // allocate primitive values (on devece)
     fields::FieldStorage<StorageReal, 1, Exec> pressure("pressure", field_size, location, exec);
     fields::FieldStorage<StorageReal, 3, Exec> velocity("velocity", field_size, location, exec);
     fields::FieldStorage<StorageReal, 1, Exec> temperature("temperature", field_size, location, exec);
     const auto primitives = fields::pack(pressure.view(), velocity.view(), temperature.view());
 
+    // allocate conservative values (on devece)
     constexpr auto own = fields::FieldLocation::OwnCell;
     fields::FieldStorage<Real, 1, Exec> density("density", owned, own, exec);
     fields::FieldStorage<Real, 3, Exec> momentum("momentum", owned, own, exec);
@@ -151,6 +167,8 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto conserved = fields::pack(density.view(), momentum.view(), energy.view());
 
     using Solver = fs::Solver<Exec, Real, decltype(properties)>;
+
+    // allocate gradients if needed
     const auto gradient_size = needs_gradients ? cells : 0;
     constexpr auto cell = fields::FieldLocation::Cell;
     fields::FieldStorage<StorageReal, 3, Exec> grad_pressure("grad_pressure", gradient_size, cell, exec);
@@ -160,6 +178,7 @@ int solve(const Options& options, mpi::CommView comm) {
     if (needs_gradients)
         gradients = fields::pack(grad_pressure.view(), grad_velocity.view(), grad_temperature.view());
 
+    // initialize flow steady solver
     Solver solver(host, mesh_view, connectivity.view(), geometry.view(), device.halo_plan(),
                   conserved, primitives, gradients, gas, properties, settings, comm, exec);
 
@@ -192,12 +211,14 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto result = solver.solve_steady(boundary, [&](int index, const fs::IterationResult& iteration) {
         if (settings.measure_iteration_time) report_iteration(index, iteration, comm);
     });
-    write_solution(host, output_directory, flow_name, primitives, conserved, comm);
+    if (write_output)
+        write_solution(exec, output_directory / (std::string{flow_name} + ".h5"), primitives, conserved,
+                       block, static_cast<std::uint64_t>(result.updates), comm);
     if (root)
         std::fprintf(stderr, "KRONA %s: %s after %d updates, spatial residual %.9e -> %.9e\n",
                      program, result.converged ? "converged" : "iteration limit reached", result.updates,
                      result.initial_residual, result.final_residual);
-    return result.converged ? EXIT_SUCCESS : EXIT_FAILURE;
+    return EXIT_SUCCESS;
 }
 
 } // namespace

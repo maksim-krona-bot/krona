@@ -14,11 +14,11 @@ the smooth advection example. Use the same MPI size as when partitioning the mes
 ```sh
 mpirun -np 2 krona_scalar_transport smooth_advection/mesh.h5 \
     transverse_advection/transport.toml smooth_advection/bc.toml \
-    --case transverse_advection --vtu=out/transverse_advection/gauss -v
+    --case transverse_advection --outdir=out/transverse_advection/gauss -v
 ```
 
 Repeat with `quadrature = "centroid"` in `[scalars.phi.numerics.convection]` and
-`--vtu=out/transverse_advection/centroid`. Keep the quadratic fit and time scheme the same.
+`--outdir=out/transverse_advection/centroid`. Keep the quadratic fit and time scheme the same.
 Compare the final RMS error at $t=0.125$ as the mesh and timestep are refined.
 
 | Cells | `dt` | `steps` |
@@ -28,4 +28,4 @@ Compare the final RMS error at $t=0.125$ as the mesh and timestep are refined.
 | `[96, 24, 24]` | 0.000078125 | 1600 |
 
 The supplied [transport configuration](transport.toml) uses unlimited reconstruction to isolate the quadrature error.
-The final VTU files contain `phi`, `phi_exact` and `phi_error`.
+The final HDF5 snapshots contain `phi`, `phi_exact` and `phi_error`.

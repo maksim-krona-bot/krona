@@ -23,7 +23,7 @@ Use the same number of MPI ranks as when partitioning the HDF5 mesh. `flow.toml`
 | --- | --- |
 | `--case custom` | Start from the uniform state in `[flow.initial]`. This is the default. To define a different spatial initialization in C++, edit [initial_field.hpp](../apps/flow_steady/initial_field.hpp). |
 | `--case channel` | Add the built-in pressure perturbation for the channel example. |
-| `--vtu DIRECTORY` | Set or override the final VTU output directory. |
+| `--outdir DIRECTORY` | Override the HDF5 snapshot directory for this run. |
 | `-v`, `--verbose` | Print the run setup and final summary. |
 | `-vv` | Also print the residuals, Krylov iteration count and timings for each iteration. |
 | `-h`, `--help` | Show command-line usage. |
@@ -42,7 +42,7 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 | `[flow.transport]` | `enabled = false`. See [molecular transport](#molecular-transport). |
 | `[flow.pseudo_time]` | `cfl = 1.0`, `relaxation = 1.0`, `maximum_iterations = 200`, `relative_tolerance = 1e-8`, `absolute_tolerance = 1e-8`. The CFL must be positive and relaxation must be in `(0, 1]`. |
 | `[flow.linear_solver]` | `method = "GMRES"`, `preconditioner = "RELAXATION"`, `relative_tolerance = 1e-6`, `absolute_tolerance = 0`, `maximum_iterations = 100`, `restart_length = 30`, `verify_residual = false`. See [LINALG.md](LINALG.md). |
-| `[flow.output]` | Set `directory` to write the final state. Omit it to leave output off unless `--vtu` is passed. |
+| `[flow.output]` | Set `directory` to write a final HDF5 field snapshot. Omit it to leave output off unless `--outdir` is passed. |
 
 ### Reconstruction
 
@@ -106,9 +106,11 @@ The steady stopping test uses the global L2 norm of the integrated spatial resid
 
 With `-vv`, the app also prints one global L2 norm per equation and the slowest rank's time in milliseconds for each phase. Set `[flow.linear_solver].verify_residual = true` to also report the global true linear residual. The final evaluation reports only field preparation and residual assembly because it performs no correction. See [SOLVER-FLOW.md](SOLVER-FLOW.md) for the iteration algorithm, timing details and C++ interface.
 
-When output is enabled, the app writes density, pressure, temperature and velocity to a parallel VTU dataset. Open `euler.pvtu` for inviscid runs or `navier_stokes.pvtu` for viscous runs in the chosen output directory.
+With `[flow.output].directory` or `--outdir` set, the app writes `euler.h5` for inviscid runs or `navier_stokes.h5` for viscous runs. The [field snapshot](SOLVER-FIELDS.md) contains owned density, pressure, temperature and three-component velocity. It records the number of pseudo-time updates and uses zero physical time and `dt`. Keep the companion mesh with its decomposition ID. Each snapshot takes a new file path, so use a fresh output directory when rerunning the case.
 
-If the pseudo-time update limit is reached before convergence, the application writes the latest state when VTU output is enabled and returns a nonzero exit code. If a linear solve fails to converge, the MPI job aborts before final output.
+To visualize a snapshot, convert it together with its mesh using `krona2cgns.py mesh.h5 --fields euler.h5 -o euler.cgns`.
+
+If the pseudo-time update limit is reached before convergence, the application writes the latest state when output is enabled. If a linear solve fails to converge, the MPI job aborts before final output.
 
 ## 4. Examples
 
@@ -126,6 +128,6 @@ Then run the command for that case from the same directory.
 | [channel](../examples/transport/flow/channel) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml --case channel -vv` | A 5% pressure perturbation is convected out of the supersonic channel. |
 | [wedge](../examples/transport/flow/wedge) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -v` | Mach 3 flow over a ramp forms an oblique shock. |
 | [conduction](../examples/transport/flow/conduction) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | The gas approaches a linear temperature profile between the 300 K and 320 K plates. |
-| [heated_cavity](../examples/transport/flow/heated_cavity/README.md) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | A moving hot lid drives laminar recirculation. The default mesh has 262,144 cells and the case uses limited linear reconstruction. VTU output is disabled in its TOML. |
+| [heated_cavity](../examples/transport/flow/heated_cavity/README.md) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | A moving hot lid drives laminar recirculation. The default mesh has 262,144 cells and the case uses limited linear reconstruction. Output is disabled in its TOML. |
 
 To change the rank count, partition again and use the new rank count and HDF5 path in the solver command.

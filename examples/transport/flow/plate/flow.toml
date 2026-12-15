@@ -55,6 +55,6 @@ maximum_iterations = 200                                # Maximum iterations per
 restart_length = 40                                     # Used by restarted Krylov methods such as GMRES. Default is 30.
 verify_residual = false                                 # Set true to recompute the final linear residual.
 
-# Omit directory to disable output. --vtu can set the directory for a run.
+# Omit directory to disable output. --outdir can set the directory for a run.
 # [flow.output]
 # directory = "vtk"

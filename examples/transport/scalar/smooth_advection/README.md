@@ -21,7 +21,7 @@ mpirun -np 2 krona_scalar_transport smooth_advection/mesh.h5 smooth_advection/tr
 ```
 
 The solver prints global counts for the three stencil degrees and the final volume-weighted RMS and
-maximum absolute errors. The VTU output contains `phi`, `phi_exact` and `phi_error`.
+maximum absolute errors. The HDF5 snapshots contain `phi`, `phi_exact` and `phi_error`.
 The supplied [transport configuration](transport.toml) uses quadratic reconstruction without a
 cell limiter and writes snapshots to `out/smooth_advection/vtk`.
 

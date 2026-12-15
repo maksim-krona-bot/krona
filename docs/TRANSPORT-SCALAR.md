@@ -34,7 +34,7 @@ The [diffusion](../examples/transport/scalar/diffusion/README.md) and [Gaussian 
 | --- | --- |
 | `--field <name>` | Selects a scalar from both TOML files. Default `phi`. |
 | `--case <name>` | Selects the C++ setup for `custom`, `diffusion`, `gaussian`, `smooth_advection`, `discontinuous_advection`, or `transverse_advection`. Default `custom`. |
-| `--vtu <dir>` | Overrides the output directory from TOML. |
+| `--outdir <dir>` | Overrides the HDF5 snapshot directory for this run. |
 | `-v`, `--verbose` | Prints rank-zero run summaries. |
 | `-vv` | Also prints linear iteration counts and accepted steps. |
 | `-h`, `--help` | Shows command-line usage. |
@@ -76,7 +76,7 @@ value = 0.1
 iterations = 3
 
 [scalars.phi.output]
-directory = "vtk"
+directory = "snapshots"
 every = 10
 ```
 
@@ -132,10 +132,14 @@ For an older configuration, replace `outer_iteration.maximum_iterations` and the
 
 | Section | Key | Default and meaning |
 | --- | --- | --- |
-| `output` | `directory` | Use a nonempty path to enable VTU output or pass `--vtu <dir>` on the command line. Relative paths are resolved from the working directory. |
+| `output` | `directory` | Use a nonempty path to enable HDF5 field snapshots. The `--outdir` option overrides the path. Relative paths are resolved from the working directory. |
 | `output` | `every` | `0` writes only the final field. A positive integer writes every N accepted transient steps and the final step. |
 
-Periodic snapshots go in `<directory>/step_<number>`, numbered from 1. Each contains `scalar.pvtu` and `scalar_bnd.pvtu` with their corresponding rank pieces. Open `<directory>/scalar.pvd` to load the sequence of volume fields. Steady and final-only runs write directly to the output directory. For the analytical cases, the app reports volume-weighted RMS and maximum absolute errors at the final time. Snapshots for those cases include `<field>_exact` and `<field>_error`, where the error is the numerical value minus the reference.
+Periodic HDF5 snapshots are named `step_<number>.h5`, numbered from 1. Steady and final-only runs write `scalar.h5`. Each [field snapshot](SOLVER-FIELDS.md) contains the owned scalar and records the accepted step, physical time and `dt`. A steady snapshot uses zero for all three. Keep the companion mesh with its decomposition ID and use a fresh output directory when rerunning the case.
+
+To visualize a snapshot, convert it together with its mesh using `krona2cgns.py mesh.h5 --fields step_10.h5 -o step_10.cgns`.
+
+For the analytical cases, the app reports volume-weighted RMS and maximum absolute errors at the final time. Both output formats include `<field>_exact` and `<field>_error` for those cases. The error is the numerical value minus the reference.
 
 In C++, `transport::scalar::parse_config(text, field)` parses existing TOML text locally. `read_config(path, field, comm)` reads the file on rank zero, broadcasts its text, and calls the same parser on every rank. The parser validates the selected scalar's keys, so one file can hold several scalars.
 

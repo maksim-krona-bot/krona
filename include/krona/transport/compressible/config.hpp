@@ -57,11 +57,12 @@ struct MolecularOptions {
     double sutherland_temperature = 110.4;
 };
 
-/// @brief Uniform reference primitives used by the application initialization.
+/// @brief Initial primitive state or field snapshot used by the application.
 struct InitialOptions {
     double pressure = 0;
     double temperature = 0;
     std::array<double, 3> velocity{};
+    std::filesystem::path snapshot;
 };
 
 /// @brief Local pseudo-time step, update relaxation and global residual stopping criteria.

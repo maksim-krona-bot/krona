@@ -95,7 +95,7 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     if (field.empty()) reader.error("field name must not be empty");
     const auto& all = reader.table(root, "scalars", true);
     const auto& t = reader.table(all, field, true);
-    reader.check_keys(t, {"physics", "numerics", "time", "linear_solver",
+    reader.check_keys(t, {"physics", "initial", "numerics", "time", "linear_solver",
                                    "outer_iteration", "source", "output"}, field);
 
     Configuration c;
@@ -113,6 +113,16 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     c.diffusion_enabled = reader.boolean(p, "diffusion", c.diffusion_enabled);
     if (!(c.density > 0) || c.diffusion < 0 || (c.diffusion_enabled && !(c.diffusion > 0)))
         reader.error("density and enabled diffusion coefficient must be positive");
+
+    const auto& initial = reader.table(t, "initial");
+    reader.check_keys(initial, {"value", "snapshot"}, "initial");
+    if (initial.contains("snapshot")) {
+        if (initial.contains("value"))
+            reader.error("initial.snapshot is mutually exclusive with initial.value");
+        c.initial.snapshot = reader.nonempty_string(initial, "snapshot");
+    } else if (initial.contains("value")) {
+        c.initial.value = reader.number(initial, "value");
+    }
 
     // Scheme checks use the just-read convection and diffusion switches.
     read_numerics(c, reader.table(t, "numerics"), reader);

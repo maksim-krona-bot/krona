@@ -232,8 +232,23 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto q_owned = Kokkos::subview(q, std::pair<std::size_t, std::size_t>{0, owned});
     const auto problem = options.problem;
     std::vector<AdvectionCellIntervals> intervals;
-    if (is_axial_advection(problem)) {
-        intervals = advection_cell_intervals(host);
+    if (is_axial_advection(problem)) intervals = advection_cell_intervals(host);
+
+    const auto& initial = config.initial;
+    field_io::Step initial_step;
+    if (!initial.snapshot.empty()) {
+        auto values = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, q_owned);
+        mpi::require(values.extent(0) == 0 || values.span_is_contiguous(),
+                     "Scalar transport: initial snapshot buffer is not contiguous");
+        const std::array fields{InitialSnapshotField<StorageReal>{config.field, 1, {values.data(), owned}}};
+        initial_step = read_initial_snapshot<StorageReal>(initial.snapshot, block, comm, fields);
+        Kokkos::deep_copy(exec, q_owned, values);
+        exec.fence("scalar transport: initial snapshot ready");
+    } else if (initial.value) {
+        mpi::require(std::isfinite(*initial.value) && std::abs(*initial.value) <= std::numeric_limits<StorageReal>::max(),
+                     "Scalar transport: initial value is unrepresentable");
+        Kokkos::deep_copy(exec, q_owned, static_cast<StorageReal>(*initial.value));
+    } else if (is_axial_advection(problem)) {
         auto averages = Kokkos::create_mirror(q_owned);
         for (std::size_t i = 0; i < owned; ++i)
             averages(i) = static_cast<StorageReal>(advection_cell_average(problem, intervals[i], 0));
@@ -270,36 +285,43 @@ int solve(const Options& options, mpi::CommView comm) {
                          counts[0], counts[1], counts[2]);
     }
     const tt::DensityVolumeMass mass{m.geometry.cell_volume, density};
-    if (!steady) solver.initialize_history(mass);
-
     const int steps = steady ? 1 : config.steps;
+    const auto start_step = !steady && initial_step.dt > 0 ? initial_step.step : 0;
+    mpi::require(start_step <= std::numeric_limits<std::uint64_t>::max() - static_cast<std::uint64_t>(steps),
+                 "Scalar transport: step counter exhausted");
+    Real time = 0;
+    if (!steady) {
+        mpi::require(std::abs(initial_step.time) <= std::numeric_limits<Real>::max(),
+                     "Scalar transport: initial time is unrepresentable");
+        time = static_cast<Real>(initial_step.time);
+        solver.initialize_history(mass, time);
+    }
     const bool periodic = !steady && config.output.every > 0;
     const double dt = steady ? 0 : static_cast<double>(static_cast<Real>(config.time_step));
-    Real time = 0;
     for (int step = 0; step < steps; ++step) {
         const auto source = make_source(problem, m, solver.next_time(), static_cast<Real>(config.source));
         const auto result = steady ? solver.solve_steady(boundary, flux, law, source)
                                    : solver.advance(boundary, flux, law, mass, source);
         time = result.time;
+        const auto accepted = start_step + static_cast<std::uint64_t>(step + 1);
         if (detailed) {
             for (int outer = 0; outer < config.outer.iterations; ++outer)
-                std::fprintf(stderr, "  step=%d outer=%d linear=%d\n", step + 1, outer + 1,
+                std::fprintf(stderr, "  step=%llu outer=%d linear=%d\n", static_cast<unsigned long long>(accepted), outer + 1,
                     result.linear_iterations[static_cast<std::size_t>(outer)]);
-            std::fprintf(stderr, "  accepted step=%d t=%.8g outer=%d\n",
-                step + 1, static_cast<double>(time), config.outer.iterations);
+            std::fprintf(stderr, "  accepted step=%llu t=%.8g outer=%d\n",
+                         static_cast<unsigned long long>(accepted), static_cast<double>(time), config.outer.iterations);
         }
 
-        const int accepted = step + 1;
-        const bool final_step = accepted == steps;
+        const bool final_step = step + 1 == steps;
         const bool write = write_output &&
-            (final_step || (periodic && accepted % config.output.every == 0));
+            (final_step || (periodic && accepted % static_cast<std::uint64_t>(config.output.every) == 0));
         if (write || (final_step && has_analytic_solution(problem))) {
             std::filesystem::path output_path;
             if (write) {
                 const auto name = periodic ? "step_" + std::to_string(accepted) + ".h5" : "scalar.h5";
                 output_path = output_directory / name;
             }
-            const field_io::Step saved{steady ? 0 : static_cast<std::uint64_t>(accepted), static_cast<double>(time), dt};
+            const field_io::Step saved{steady ? 0 : accepted, static_cast<double>(time), dt};
             report_solution(options, config, host, q_owned, intervals, saved, output_path, block, final_step, comm);
         }
     }

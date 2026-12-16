@@ -21,8 +21,8 @@ Use the same number of MPI ranks as when partitioning the HDF5 mesh. `flow.toml`
 
 | Option | Effect |
 | --- | --- |
-| `--case custom` | Start from the uniform state in `[flow.initial]`. This is the default. To define a different spatial initialization in C++, edit [initial_field.hpp](../apps/flow_steady/initial_field.hpp). |
-| `--case channel` | Add the built-in pressure perturbation for the channel example. |
+| `--case custom` | Use the configured initial state. This is the default. To define a spatial initializer in C++, edit [initial_field.hpp](../apps/flow_steady/initial_field.hpp). |
+| `--case channel` | Add the built-in pressure perturbation when starting from the configured reference primitives. |
 | `--outdir DIRECTORY` | Override the HDF5 snapshot directory for this run. |
 | `-v`, `--verbose` | Print the run setup and final summary. |
 | `-vv` | Also print the residuals, Krylov iteration count and timings for each iteration. |
@@ -34,7 +34,7 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 
 | Table | Keys and defaults |
 | --- | --- |
-| `[flow.initial]` | Supply positive `pressure` in Pa and `temperature` in K. `velocity` defaults to `[0, 0, 0]` in m/s. |
+| `[flow.initial]` | Supply either `snapshot` or positive `pressure` in Pa and `temperature` in K, with optional `velocity` in m/s. Velocity defaults to `[0, 0, 0]`. |
 | `[flow.physics]` | `gamma = 1.4`, `gas_constant = 287.05` J/(kg K). |
 | `[flow.numerics.convection]` | `flux = "hllc"`. Also accepts `"hll"`, `"rusanov"` and `"roe"`. Set `quadrature = "centroid"` (default) or `"gauss"` for the inviscid residual. |
 | `[flow.numerics.reconstruction]` | See [reconstruction](#reconstruction). |
@@ -43,6 +43,15 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 | `[flow.pseudo_time]` | `cfl = 1.0`, `relaxation = 1.0`, `maximum_iterations = 200`, `relative_tolerance = 1e-8`, `absolute_tolerance = 1e-8`. The CFL must be positive and relaxation must be in `(0, 1]`. |
 | `[flow.linear_solver]` | `method = "GMRES"`, `preconditioner = "RELAXATION"`, `relative_tolerance = 1e-6`, `absolute_tolerance = 0`, `maximum_iterations = 100`, `restart_length = 30`, `verify_residual = false`. See [LINALG.md](LINALG.md). |
 | `[flow.output]` | Set `directory` to write a final HDF5 field snapshot. Omit it to leave output off unless `--outdir` is passed. |
+
+### Initial field from a snapshot
+
+```toml
+[flow.initial]
+snapshot = "results/euler.h5"
+```
+
+Use a [KRONA field snapshot](SOLVER-FIELDS.md) with the same decomposition ID as the mesh. The application loads owned values of `pressure`, `velocity` (three Cartesian components), and `temperature` from float32 or float64 datasets. It accepts either `owned_cells` or the owned prefix of `cells`, with `owned_cells` preferred. Density, momentum, and total energy density are reconstructed using the configured gas model. The initial snapshot supplies the owned field. The steady solver fills ghost and boundary values when preparing the first residual.
 
 ### Reconstruction
 

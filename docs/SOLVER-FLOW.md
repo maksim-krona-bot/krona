@@ -49,6 +49,7 @@ This example uses a viscous ideal gas with constant transport coefficients. It a
 
 ```cpp
 #include <krona/flow/primitive.hpp>
+#include <krona/solvers/flow/initial_state.hpp>
 #include <krona/solvers/flow/solver.hpp>
 #include <krona/transport/properties/properties.hpp>
 
@@ -72,15 +73,15 @@ const auto primitives = krona::fields::pack(pressure.view(), velocity.view(), te
 const std::optional<Solver::GradientPack> gradients{
     krona::fields::pack(grad_pressure.view(), grad_velocity.view(), grad_temperature.view())};
 
-Solver solver(host, mesh, connectivity, geometry, halo_plan,
-              conserved, primitives, gradients, gas, properties, options, comm, exec);
-solver.initialize(KOKKOS_LAMBDA(Real, Real, Real) {
+fs::initialize_from_primitive(exec, conserved, primitives, gas, KOKKOS_LAMBDA(std::size_t) {
     return krona::flow::Primitive<Real, true>{Real{100000}, {Real{0}, Real{0}, Real{0}}, Real{300}};
 });
+Solver solver(host, mesh, connectivity, geometry, halo_plan,
+              conserved, primitives, gradients, gas, properties, options, comm, exec);
 const auto result = solver.solve_steady(boundary);
 ```
 
-`initialize()` samples the primitive state at each owned cell centre and fills both state packs. If the caller supplies the initial fields directly, initialize both representations from the same state before solving. Call initialization and solve methods in the same order on all ranks. Use the same execution instance for dependent work or finish external producers before the solver reads their fields.
+`initialize_from_primitive()` uses a device-callable sampler indexed by owned cell to fill both state packs with the same physical state. A caller supplying both packs directly must initialize them consistently before solving. Call initialization and solve methods in the same order on all ranks. Use the same execution instance for dependent work or finish external producers before the solver reads their fields.
 
 ## 4. One pseudo-time iteration
 

@@ -160,12 +160,12 @@ public:
     }
 
     /// @brief Returns the time at which the next step will evaluate providers and boundary profiles.
-    /// A steady solve uses time zero. Transient steps start at zero and use a fixed interval.
+    /// A steady solve uses time zero. Transient steps use a fixed interval from the initial time.
     [[nodiscard]] Real next_time() const {
         if (options_.time_scheme == ts::TimeScheme::Steady) return Real{0};
         mpi::require(accepted_steps_ < std::numeric_limits<std::size_t>::max(),
                      "Scalar solver: step counter exhausted");
-        const Real next = static_cast<Real>(accepted_steps_ + 1) * static_cast<Real>(options_.time_step);
+        const Real next = initial_time_ + static_cast<Real>(accepted_steps_ + 1) * static_cast<Real>(options_.time_step);
         mpi::require(std::isfinite(next) && next > time_, "Scalar solver: time cannot advance");
         return next;
     }
@@ -173,13 +173,16 @@ public:
     /// @brief Records the initial scalar and integrated cell masses for a transient run.
     /// @tparam Mass Device-callable cell mass provider.
     /// @param mass Device-callable provider of initial rho*V at each owned cell.
+    /// @param initial_time Physical time of the initial field.
     /// The caller initializes the owned scalar values before calling this method.
     template<class Mass>
-    void initialize_history(const Mass& mass) {
+    void initialize_history(const Mass& mass, Real initial_time = Real{0}) {
         mpi::require(history_ && history_->size() == 0, "Scalar solver: expected uninitialized transient history");
+        mpi::require(std::isfinite(initial_time), "Scalar solver: initial time must be finite");
         sample_mass(mass);
         history_->accept_step_async(field_.component(0), mass_values_);
         exec_.fence("scalar solver: initial history ready");
+        initial_time_ = time_ = initial_time;
     }
 
     /// @brief Collectively solves the steady equation and fills the owned field.
@@ -261,6 +264,7 @@ private:
     std::optional<tt::AcceptedHistory<Storage, Exec, Real>> history_;
     Kokkos::View<Real*, Space> mass_values_;
     std::size_t accepted_steps_ = 0;
+    Real initial_time_ = 0;
     Real time_ = 0;
 
     /// @brief Validates public options independently of the application config parser.

@@ -178,18 +178,27 @@ int solve(const Options& options, mpi::CommView comm) {
     if (needs_gradients)
         gradients = fields::pack(grad_pressure.view(), grad_velocity.view(), grad_temperature.view());
 
-    // initialize flow steady solver
+    const auto& initial = config.initial;
+    if (initial.snapshot.empty()) {
+        constexpr auto invalid = "Steady flow: initial state is unrepresentable";
+        const flow::Primitive<Real, true> reference{
+            compute_value(initial.pressure, invalid),
+            {compute_value(initial.velocity[0], invalid), compute_value(initial.velocity[1], invalid),
+             compute_value(initial.velocity[2], invalid)},
+            compute_value(initial.temperature, invalid)};
+        const InitialField<Real> sample{options.problem, reference};
+        const auto centroids = mesh_view.geometry;
+        fs::initialize_from_primitive(exec, conserved, primitives, gas, KOKKOS_LAMBDA(std::size_t index) {
+            return sample(static_cast<Real>(centroids.cell_centroid_x(index)),
+                          static_cast<Real>(centroids.cell_centroid_y(index)),
+                          static_cast<Real>(centroids.cell_centroid_z(index)));
+        });
+    } else {
+        initialize_from_snapshot(exec, initial.snapshot, block, comm, conserved, primitives, gas);
+    }
+
     Solver solver(host, mesh_view, connectivity.view(), geometry.view(), device.halo_plan(),
                   conserved, primitives, gradients, gas, properties, settings, comm, exec);
-
-    const auto& initial = config.initial;
-    constexpr auto invalid = "Steady flow: initial state is unrepresentable";
-    const flow::Primitive<Real, true> reference{compute_value(initial.pressure, invalid),
-          {compute_value(initial.velocity[0], invalid),     
-                     compute_value(initial.velocity[1], invalid),
-                     compute_value(initial.velocity[2], invalid)},
-         compute_value(initial.temperature, invalid)};
-    solver.initialize(InitialField<Real>{options.problem, reference});
 
     const bool root = comm.rank() == 0;
     const char* flow_name = config.viscous_enabled ? "navier_stokes" : "euler";

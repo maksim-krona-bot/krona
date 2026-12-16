@@ -14,8 +14,17 @@ namespace krona::apps::flow_steady {
 /// @brief Borrows the owned prefix on the host or queues one copy from device storage.
 template<class Exec, class Component>
 auto stage_owned(const Exec& exec, Component component, std::size_t count) {
-    const auto owned = Kokkos::subview(component, std::pair{std::size_t{0}, count});
-    return Kokkos::create_mirror_view_and_copy(Kokkos::view_alloc(exec, Kokkos::HostSpace{}), owned);
+    const auto owned = Kokkos::subview(
+        component, std::pair{std::size_t{0}, count});
+
+    auto host = Kokkos::create_mirror_view(
+        Kokkos::WithoutInitializing, Kokkos::HostSpace{}, owned);
+
+    if (host.data() != owned.data()) {
+        Kokkos::deep_copy(exec, host, owned);
+    }
+
+    return host;
 }
 
 /// @brief Borrows a contiguous rank-one host view after its queued copies have completed.
@@ -41,7 +50,7 @@ void write_solution(const Exec& exec, const std::filesystem::path& path,
     const Kokkos::View<VelocityValue*, typename Exec::memory_space> packed(
         Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, "flow_steady/output_velocity"), 3 * count);
     fields::copy_to_dofs_async(exec, velocity, packed);
-    const auto velocity_host = Kokkos::create_mirror_view_and_copy(Kokkos::view_alloc(exec, Kokkos::HostSpace{}), packed);
+    const auto velocity_host = stage_owned(exec, packed, 3 * count);
     exec.fence("flow_steady: output values ready");
 
     using io::solver_fields::Location;

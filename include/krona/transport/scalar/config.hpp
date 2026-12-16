@@ -5,6 +5,7 @@
 #include <krona/mpi/communicator.hpp>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -43,8 +44,14 @@ struct IterationOptions {
 
 /// @brief Controls where and when the application writes field snapshots.
 struct OutputOptions {
-    std::filesystem::path directory; ///< Destination for VTU snapshots.
+    std::filesystem::path directory; ///< Destination for HDF5 snapshots.
     int every = 0;                   ///< Accepted transient steps between snapshots. Zero writes only the final field.
+};
+
+/// @brief Optional uniform initial value or field snapshot for the application.
+struct InitialOptions {
+    std::optional<double> value;
+    std::filesystem::path snapshot;
 };
 
 /// @brief Settings passed to the application's linear solver.
@@ -61,6 +68,7 @@ struct LinearOptions {
 /// @brief Host settings for the scalar equation selected by [scalars.<field>].
 struct Configuration {
     std::string field;                                  ///< Name of the scalar field being solved.
+    InitialOptions initial;
     double density = 1;                                 ///< Uniform density used for cell masses and face mass fluxes.
     double diffusion = 0.01;                            ///< Coefficient Gamma in the diffusive flux.
     double source = 0;                                  ///< Configured source per unit cell volume.

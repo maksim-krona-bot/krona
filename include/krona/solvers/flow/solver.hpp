@@ -76,7 +76,8 @@ public:
     /// @param halo_plan Peer ranges of the mesh's cell halo.
     /// @param conserved Writable owned-cell components rho,rho*u,rho*v,rho*w,rho*E.
     /// @param primitives Writable components p,u,v,w,T, including ghosts. Include the
-    /// physical boundary slots when options.needs_boundary_samples() is true.
+    /// physical boundary slots when options.needs_boundary_samples() is true. Initialize the
+    /// owned primitive and conservative values consistently before solving.
     /// @param gradients Writable owned and ghost derivatives ordered as 3*component + axis.
     /// Required when options.needs_gradients() is true. Field allocations must be disjoint.
     /// @param eos Equation of state consistent with the physical boundary model.
@@ -97,15 +98,6 @@ public:
     /// @brief Local counts of constant, linear and quadratic fits in owned cells, in that order.
     [[nodiscard]] std::array<std::size_t, 3> quadratic_degree_counts() const noexcept {
         return quadratic_ ? quadratic_->degree_counts() : std::array<std::size_t, 3>{};
-    }
-
-    /// @brief Initializes the owned primitive and conservative values from a device-callable sampler.
-    /// @param initial Callable returning krona::flow::Primitive<Real, true> from the three cell-centre coordinates.
-    /// Before iterating, use this method or initialize both borrowed fields consistently.
-    template<class Initial>
-    void initialize(Initial initial) const {
-        detail::initialize_state<Real, Storage>(exec_, mesh_, conserved_,
-                                                detail::primitive_views(field_), eos_, initial);
     }
 
     /// @brief Performs one pseudo-time update, including one linear solve.

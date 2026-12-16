@@ -52,6 +52,9 @@ convection = true
 diffusion = true
 diffusion_coefficient = 0.002
 
+[scalars.phi.initial]
+value = 0.0
+
 [scalars.phi.time]
 scheme = "bdf2"
 dt = 0.01
@@ -88,7 +91,7 @@ every = 10
 | `physics` | `convection`, `diffusion` | Both `true`. Toggle the corresponding contributions. |
 | `physics` | `diffusion_coefficient` | `0.01`. Positive when diffusion is enabled. This is `Gamma`. The diffusivity in a constant-density analytical solution is `Gamma / rho`. |
 | `time` | `scheme` | `backward_euler`, `bdf2`, or `steady`. Default `backward_euler`. BDF2 starts with one Backward Euler step. |
-| `time` | `dt`, `steps` | Positive fixed step size and positive step count. Defaults `0.01` and `1`. Omit both for `steady`, which requires an enabled spatial operator. |
+| `time` | `dt`, `steps` | Positive fixed step size and number of steps from the initial time. Defaults `0.01` and `1`. Omit both for `steady`, which requires an enabled spatial operator. |
 | `source` | `type`, `value` | `"constant"` and `0.0`. By default the custom case uses this uniform source density. A C++ source can use the value as a parameter. |
 
 ### Spatial schemes
@@ -135,7 +138,7 @@ For an older configuration, replace `outer_iteration.maximum_iterations` and the
 | `output` | `directory` | Use a nonempty path to enable HDF5 field snapshots. The `--outdir` option overrides the path. Relative paths are resolved from the working directory. |
 | `output` | `every` | `0` writes only the final field. A positive integer writes every N accepted transient steps and the final step. |
 
-Periodic HDF5 snapshots are named `step_<number>.h5`, numbered from 1. Steady and final-only runs write `scalar.h5`. Each [field snapshot](SOLVER-FIELDS.md) contains the owned scalar and records the accepted step, physical time and `dt`. A steady snapshot uses zero for all three. Keep the companion mesh with its decomposition ID and use a fresh output directory when rerunning the case.
+Periodic HDF5 snapshots are named `step_<number>.h5`. A new run starts numbering at 1. A run loaded from a transient snapshot continues its numbering, and `every` applies to those step numbers. Steady and final-only runs write `scalar.h5`. Each [field snapshot](SOLVER-FIELDS.md) contains the owned scalar and records the accepted step, physical time and `dt`. A steady snapshot uses zero for all three. Keep the companion mesh with its decomposition ID and use a fresh output directory when rerunning the case.
 
 To visualize a snapshot, convert it together with its mesh using `krona2cgns.py mesh.h5 --fields step_10.h5 -o step_10.cgns`.
 
@@ -162,6 +165,15 @@ value = "profiles/inlet.csv"
 A `FIXED_VALUE` can also use a number. A CSV path is resolved against rank zero's working directory. The BC module loads and interpolates the profile at local face centroids during setup. The app uses `FixedValueInflow`, so any boundary face with negative outward mass flux needs a `FIXED_VALUE` for the transported scalar, including faces experiencing backflow. For an impermeable patch, supply an exact zero in the mass-flux provider. See [scalar boundary conditions](BOUNDARY-SCALAR.md) for all BC types and the CSV format.
 
 ### Initial field and velocity
+
+Use `[scalars.<field>.initial]` to choose either a uniform `value` or a `snapshot` path. Relative paths are resolved from the working directory. With neither option, the selected case supplies its built-in initial field.
+
+```toml
+[scalars.phi.initial]
+snapshot = "snapshots/step_10.h5"
+```
+
+The snapshot must match the mesh decomposition and contain a one-component float32 or float64 field named `phi` for this example. The app uses `owned_cells` if present and otherwise reads the owned prefix of `cells`. For transient runs, the first new step evaluates the boundary conditions and source at the saved time plus `dt` from the current configuration. With BDF2, the first new step uses Backward Euler to build the second history layer. In steady mode the snapshot supplies the first iterate and boundary profiles use time zero.
 
 With `--case custom`, edit these headers in `apps/scalar_transport` and rebuild:
 

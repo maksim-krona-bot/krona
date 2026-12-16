@@ -45,3 +45,53 @@ Each snapshot dataset must have shape `[rows, components]`. A scalar becomes one
 Float32 and float64 fields are written at their stored precision. Signed 32-bit and 64-bit integers retain their width. Unsigned integers are written as signed 64-bit values when all exported values fit. A value above the signed 64-bit maximum causes conversion to fail.
 
 The `KronaSnapshot` descriptor records `step`, `time` and `dt`. A CGNS reader must support face-centered zone subregions to expose boundary field values. Mesh-only conversion also accepts v2 files without a decomposition ID.
+
+## Unsteady visualization
+
+A KRONA field snapshot stores the simulation time and time step size in `/meta/time`. The current CGNS export preserves this metadata in the `KronaSnapshot` descriptor. ParaView can play the exported files as a series using frame indices.
+
+From the KRONA repository root, run the following Bash script. Set `mesh` and `snapshots_dir` to match your run.
+
+```bash
+#!/usr/bin/env bash
+set -e
+shopt -s nullglob
+
+mesh=out/mesh/h5/mesh.h5
+snapshots_dir=out/results
+output_dir=out/results_cgns
+
+snapshots=("$snapshots_dir"/step_*.h5)
+if (( ${#snapshots[@]} == 0 )); then
+    printf 'No step_*.h5 snapshots found in %s\n' "$snapshots_dir" >&2
+    exit 1
+fi
+
+mkdir -p "$output_dir"
+for snapshot in "${snapshots[@]}"; do
+    name=${snapshot##*/}
+    python3 scripts/mesh_converters/krona2cgns.py "$mesh" \
+        --fields "$snapshot" -o "$output_dir/${name%.h5}.cgns"
+done
+```
+
+For paraview visualization load data through View -> Python Shell:
+```python 
+from pathlib import Path
+from paraview.simple import CGNSSeriesReader, GetAnimationScene, Show, Render
+
+folder = Path("<full_path>/out/results_cgns")
+files = sorted(folder.glob("step_*.cgns"),
+               key=lambda p: int(p.stem.rsplit("_", 1)[1]))
+
+series = CGNSSeriesReader(
+    registrationName="KRONA series",
+    FileNames=[str(p) for p in files],
+    IgnoreReaderTime=1,
+)
+series.UpdatePipelineInformation()
+GetAnimationScene().UpdateAnimationUsingDataTimeSteps()
+print("Files:", len(files), "Frames:", list(series.TimestepValues))
+Show(series)
+Render()
+```

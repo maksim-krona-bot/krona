@@ -43,36 +43,6 @@ KOKKOS_INLINE_FUNCTION bool storable_primitive(const Views& views, const krona::
            && static_cast<Storage>(state.temperature) > Storage{0};
 }
 
-/// @brief Initializes both representations of the state on owned cells from a primitive field sampler.
-template<class Real, class Storage, class Exec, class Mesh, class Conserved, class Views, class EOS, class Initial>
-void initialize_state(const Exec& exec, Mesh mesh, Conserved conserved, Views primitive, EOS eos, Initial initial) {
-    using CellPolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
-    const auto geometry = mesh.geometry;
-    std::size_t invalid = 0;
-    Kokkos::parallel_reduce("flow_solver/initialize", CellPolicy(exec, 0, conserved.size()),
-        KOKKOS_LAMBDA(std::size_t cell, std::size_t& bad) {
-            const auto state = initial(static_cast<Real>(geometry.cell_centroid_x(cell)),
-                                       static_cast<Real>(geometry.cell_centroid_y(cell)),
-                                       static_cast<Real>(geometry.cell_centroid_z(cell)));
-            thermodynamics::AcousticState<Real> thermo;
-            if (!storable_primitive<Storage>(primitive, state) ||
-                !eos.try_acoustic_from_pT(state.pressure, state.temperature, thermo)) {
-                ++bad;
-                return;
-            }
-
-            const auto value = krona::flow::to_conservative(thermo.density, state.velocity, thermo.internal_energy);
-            if (!math::isfinite(value.momentum) || !(value.total_energy_density > Real{0}) ||
-                !Kokkos::isfinite(value.total_energy_density)) {
-                ++bad;
-                return;
-            }
-            store_conserved(conserved, cell, value);
-            primitive.write(cell, state);
-        }, invalid);
-    mpi::require(invalid == 0, "Steady flow: nonphysical or unrepresentable initial state");
-}
-
 /// @brief Applies a cell-major conservative increment and publishes the resulting primitive variables.
 template<class Real, class Storage, class Exec, class Conserved, class Increment, class Views, class EOS>
 void update_state(const Exec& exec, Conserved conserved, Increment increment, Views primitive, EOS eos,

@@ -6,6 +6,7 @@ gamma = 1.4                                             # Ratio of specific heat
 gas_constant = 287.05                                   # Specific gas constant in J/(kg K).
 
 [flow.initial]
+# snapshot = "results/navier_stokes.h5"                 # When set, omit pressure, temperature, and velocity.
 pressure = 100000.0                                     # Required absolute pressure in Pa.
 temperature = 310.0                                     # Required temperature in K.
 velocity = [0.0, 0.0, 0.0]                              # Cartesian components in m/s. Default is zero velocity.

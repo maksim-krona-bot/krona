@@ -108,12 +108,18 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
         reader.error(section + ".physics requires gamma > 1 and gas_constant > 0");
 
     const auto& initial = reader.table(flow, "initial", true);
-    reader.check_keys(initial, {"pressure", "temperature", "velocity"}, section + ".initial");
-    config.initial.pressure = reader.number(initial, "pressure");
-    config.initial.temperature = reader.number(initial, "temperature");
-    config.initial.velocity = reader.vector(initial, "velocity", config.initial.velocity);
-    if (!(config.initial.pressure > 0) || !(config.initial.temperature > 0))
-        reader.error(section + ".initial pressure and temperature must be positive");
+    reader.check_keys(initial, {"pressure", "temperature", "velocity", "snapshot"}, section + ".initial");
+    if (initial.contains("snapshot")) {
+        if (initial.contains("pressure") || initial.contains("temperature") || initial.contains("velocity"))
+            reader.error(section + ".initial snapshot is mutually exclusive with pressure, temperature and velocity");
+        config.initial.snapshot = reader.nonempty_string(initial, "snapshot");
+    } else {
+        config.initial.pressure = reader.number(initial, "pressure");
+        config.initial.temperature = reader.number(initial, "temperature");
+        config.initial.velocity = reader.vector(initial, "velocity", config.initial.velocity);
+        if (!(config.initial.pressure > 0) || !(config.initial.temperature > 0))
+            reader.error(section + ".initial pressure and temperature must be positive");
+    }
 
     const auto& numerics = reader.table(flow, "numerics");
     reader.check_keys(numerics, {"convection", "reconstruction", "gradient"}, "flow.numerics");

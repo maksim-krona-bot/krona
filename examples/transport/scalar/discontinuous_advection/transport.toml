@@ -1,5 +1,10 @@
 # All options are shown for reference. Scheme-specific options are commented out when inactive.
 
+[scalars.phi.initial]
+# Leave both commented to use the case's built-in initial field.
+# value = 0.0                                           # Uniform initial value. Choose either value or snapshot.
+# snapshot = "results/step_10.h5"                       # Load phi, including the saved time for transient runs.
+
 [scalars.phi.physics]
 density = 1.0
 convection = true

@@ -34,7 +34,7 @@ The caller supplies these policies. They run on the selected execution space.
 
 Supply a flux and diffusion policy to the solve methods. `Options::convection` and `Options::diffusion` determine which terms enter the equation.
 
-For a steady solve, select `TimeScheme::Steady` and call `solve_steady`. For a transient solve, initialize the history with the initial field and its mass at time zero. `next_time()` exposes the next evaluation time so that the caller can bind time-dependent providers before calling `advance`. The implicit time step is fixed. BDF2 starts with backward Euler and then uses two accepted levels. Each accepted layer stores its own mass values, so replacing the current density buffer after a step preserves the history.
+For a steady solve, select `TimeScheme::Steady` and call `solve_steady`. For a transient solve, initialize the history with the initial field and its mass at the physical start time. Pass that time as the second argument to `initialize_history()` when starting from a saved field. The default start time is zero. `next_time()` exposes the absolute evaluation time so that the caller can bind time-dependent providers before calling `advance`. The implicit time step is fixed. BDF2 starts with backward Euler and then uses two accepted levels. Each accepted layer stores its own mass values, so replacing the current density buffer after a step preserves the history.
 
 ```cpp
 namespace ss = krona::solvers::scalar;

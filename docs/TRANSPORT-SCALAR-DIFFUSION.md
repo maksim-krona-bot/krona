@@ -206,10 +206,10 @@ prefix and evaluates boundary fluxes directly from the manager's conditions.
 
 Input, gradients/coefficient buffers and written output must not overlap. In particular, in-place residual evaluation is unsupported; the runtime only detects equal starting pointers, so avoiding offset/strided aliases is also the caller's responsibility.
 
-For a correction equation, assemble the matrix with `add_rhs=false` after `time` and evaluate the RHS from the known iterate:
+For a correction equation, assemble the matrix with `add_jacobian_async()` and evaluate the RHS from the known iterate:
 
 ```cpp
-diffusion.add_system_async(target, boundary, status, law, correction, time, /*add_rhs=*/false);
+diffusion.add_jacobian_async(target, boundary, status, law, correction, time);
 diffusion.add_residual_async(phi_iterate, target.rhs, boundary, status, law, correction, time);
 ```
 

@@ -4,6 +4,13 @@
 
 namespace krona::transport::scalar {
 
+/// @brief Borrows only matrix coefficients and their entry map for Jacobian assembly.
+template<class Values, class Entries>
+struct MatrixView {
+    Values values;   ///< Writable scalar slice of CSR or BSR entries.
+    Entries entries; ///< Entry map for this slice.
+};
+
 /// @brief Borrows a matrix coefficient slice, its RHS and the entry map for scalar assembly.
 /// Initialize the writable slices before the first additive contribution.
 /// @tparam Values Writable rank-one matrix view indexed by native entry ID.

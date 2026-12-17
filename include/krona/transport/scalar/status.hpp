@@ -3,13 +3,14 @@
 #include <krona/execution/types.hpp>
 #include <krona/execution/utils.hpp>
 #include <krona/mpi/error.hpp>
+#include <krona/transport/transient/status.hpp>
 
 namespace krona::transport::scalar {
 namespace detail {
 
-/// @brief Slots set by kernels during a scalar assembly batch.
+/// @brief Scalar-specific diagnostic slots following the shared temporal slots.
 enum AssemblyFlag : int {
-    BadSource,         ///< A source density is nonfinite.
+    BadSource = static_cast<int>(transient::detail::Diagnostic::Count), ///< A source density is nonfinite.
     BadDiffusion,      ///< A diffusion coefficient or inner face conductance is unusable.
     BadBoundary,       ///< A diffusive boundary flux relation is invalid.
     BadCorrection,     ///< A correction is invalid or changes a boundary matrix slope.
@@ -18,9 +19,7 @@ enum AssemblyFlag : int {
     BadMassFlux,       ///< A convective face mass flux is nonfinite.
     BadInflow,         ///< A required boundary inflow value is missing or nonfinite.
     BadReconstruction, ///< A reconstructed increment is invalid.
-    BadTemporalMass,   ///< A cell mass used in a time term is nonfinite or nonpositive.
-    BadTemporalState,  ///< A time-layer value is nonfinite.
-    StatusCount        ///< Number of flag slots to allocate.
+    StatusCount        ///< Total flag slots, including the temporal prefix.
 };
 
 /// @brief Marks a category without racing with other threads reporting it.
@@ -87,9 +86,10 @@ struct AssemblyReport {
 template<class Exec = execution::ExecutionSpace>
 class AssemblyStatus {
 public:
-    using execution_space = Exec;
-    using memory_space = typename Exec::memory_space;
-    using flags_type = Kokkos::View<int*, memory_space>; ///< Writable flag buffer passed to kernels.
+    using execution_space = Exec;                               ///< Execution space used for the batch.
+    using memory_space = typename Exec::memory_space;           ///< Memory space of the device flags.
+    using flags_type = Kokkos::View<int*, memory_space>;        ///< Writable flag buffer passed to kernels.
+    using temporal_diagnostics = transient::detail::Diagnostic; ///< Layout of the shared leading temporal slots.
 
     /// @brief Allocates reusable flag storage and its host mirror.
     /// @param exec Execution instance shared with the operators that submit to this batch.
@@ -150,17 +150,16 @@ public:
         mpi::require(host_(detail::BadMassFlux) == 0, "Scalar convection: mass flux must be finite");
         mpi::require(host_(detail::BadInflow) == 0, "Scalar convection: missing or nonfinite inflow value");
         mpi::require(host_(detail::BadReconstruction) == 0, "Scalar convection: invalid reconstructed increment");
-        mpi::require(host_(detail::BadTemporalMass) == 0, "Scalar transient: cell mass must be finite and positive");
-        mpi::require(host_(detail::BadTemporalState) == 0, "Scalar transient: time-layer values must be finite");
+        transient::detail::check_flags(host_);
         mpi::require(host_(detail::BadSystem) == 0, "Scalar transport: nonfinite or unrepresentable contribution/target");
         return {host_(detail::HasAnchor) != 0};
     }
 
 private:
-    Exec exec_;
-    flags_type flags_;
-    Kokkos::View<int*, Kokkos::HostSpace> host_;
-    bool pending_ = false;
+    Exec exec_;                                ///< Execution instance shared with all assembly operators.
+    flags_type flags_;                         ///< Temporal and scalar diagnostics in execution memory.
+    Kokkos::View<int*, Kokkos::HostSpace> host_; ///< Host snapshot read by check().
+    bool pending_ = false;                     ///< Whether the batch is open.
 };
 
 } // namespace krona::transport::scalar

@@ -7,7 +7,7 @@ namespace krona::transport {
 /// @tparam Entries Device map produced by the face assembly plan for those blocks.
 template<class Blocks, class Entries>
 struct BlockAssemblyView {
-    Blocks blocks;   ///< Writable 5x5 blocks; assembly increments their existing coefficients.
+    Blocks blocks;   ///< Writable native blocks; assembly increments their existing coefficients.
     Entries entries; ///< Diagonal entries and off-diagonal entries for each face side.
 };
 

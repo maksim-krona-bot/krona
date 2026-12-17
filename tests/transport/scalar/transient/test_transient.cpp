@@ -1,6 +1,10 @@
 #include "common/test_support.hpp"
 
-#include <krona/transport/scalar/transient/operator.hpp>
+#include <krona/transport/transient/operator.hpp>
+#include <krona/transport/transient/accepted_history.hpp>
+#include <krona/transport/block_assembly_view.hpp>
+#include <krona/transport/scalar/status.hpp>
+#include <krona/transport/scalar/system_view.hpp>
 #include <krona/mpi/collectives.hpp>
 #include "test_helpers.hpp"
 
@@ -9,7 +13,7 @@
 
 namespace {
 using namespace krona;
-namespace tt = transport::scalar::transient;
+namespace tt = transport::transient;
 namespace ts = transport::scalar;
 namespace nt = numerics::time;
 using Exec = execution::ExecutionSpace;
@@ -76,10 +80,8 @@ void additive(const Exec& exec)
 
     // Reuse the residual as the RHS for a correction solve. The matrix pass only needs the new-time mass.
     auto correction_values = input<double>(exec, {10, 20, 30, 40, 50, 60});
-    const auto unread_history = tt::time_history(tt::TimeLevel{tt::UniformMass{0.0}, View<double>{}});
     status.begin_async();
-    op.add_system_async(ts::SystemView{correction_values, residual, entries}, status, derivative,
-                        tt::CellMass{mass}, unread_history, /*add_rhs=*/false);
+    op.add_jacobian_async(ts::MatrixView{correction_values, entries}, status, derivative, tt::CellMass{mass});
     (void)status.check();
     const auto correction_a = host_copy(correction_values);
     const auto correction_rhs = host_copy(residual);
@@ -199,6 +201,95 @@ void order(const Exec& exec)
     check(bdf_ratio > 3.8 && bdf_ratio < 4.3, "BDF2 with Euler startup is second order");
     const double variable_ratio = decay(exec, 20, true, true)/decay(exec, 40, true, true);
     check(variable_ratio > 3.7 && variable_ratio < 4.4, "Variable-step BDF2 is second order");
+}
+
+/// @brief Assembles all five components and exercises two-layer rotation from a strided pack.
+void blocks(const Exec& exec)
+{
+    constexpr int width = 5;
+    constexpr std::size_t owned = 2;
+    using Field = fields::FieldView<double, width, Space, Kokkos::LayoutRight>;
+    Kokkos::View<double*[width], Kokkos::LayoutRight, Space> q("test/q", 3);
+    const Field field{typename Field::view_type{q}};
+    auto q_host = Kokkos::create_mirror(Kokkos::WithoutInitializing, q);
+    tt::AcceptedHistory<double, Exec, void, width> history(owned, exec);
+
+    // Accept t^(n-2), t^(n-1), t^n, then reuse the working field for the candidate.
+    for (int level = 0; level <= 3; ++level) {
+        for (std::size_t cell = 0; cell < q.extent(0); ++cell)
+            for (int c = 0; c < width; ++c)
+                q_host(cell, c) = (level + 1) * (static_cast<double>(cell) + c + 1);
+        Kokkos::deep_copy(exec, q, q_host);
+        if (level < 3) history.accept_step_async(field);
+        exec.fence("Test history input ready for overwrite");
+    }
+    test::equal(history.size(), std::size_t{2}, "Two accepted layers remain after rotation");
+
+    Kokkos::View<double***, Kokkos::LayoutRight, Space> blocks("test/blocks", 4, width, width);
+    fields::FieldStorage<double, width, Exec> rhs("test/rhs", owned, fields::FieldLocation::OwnCell, exec);
+    fields::FieldStorage<double, width, Exec> residual("test/residual", owned, fields::FieldLocation::OwnCell, exec);
+    Kokkos::deep_copy(exec, blocks, 7.0);
+    rhs.fill_async(exec, 11.0);
+    residual.fill_async(exec, 13.0);
+    const Entries entries{input<std::size_t>(exec, {2, 0})};
+    const auto volumes = input<double>(exec, {2, 3});
+    const auto mass = tt::CellMass{volumes};
+    const auto accepted = history.history<2>(mass);
+    const auto derivative = nt::Bdf2{}.coefficients(0.5);
+    const auto matrix = transport::BlockAssemblyView{blocks, entries};
+    tt::AssemblyStatus<Exec> status(exec);
+    tt::TransientOperator<Exec, double, width> temporal(owned, exec);
+
+    status.begin_async();
+    temporal.add_system_async(matrix, rhs.view(), status, derivative, mass, accepted);
+    temporal.add_residual_async(field, residual.view(), status, derivative, mass, accepted);
+    // Add a separate local pseudo-time shift. This path carries no RHS or history.
+    temporal.add_jacobian_async(matrix, status, KOKKOS_LAMBDA(std::size_t cell) {
+        return 10.0 + static_cast<double>(cell);
+    });
+    status.check();
+
+    const auto a = host_copy(blocks);
+    const auto b = host_copy(rhs.view().kokkos_view());
+    const auto r = host_copy(residual.view().kokkos_view());
+    for (std::size_t entry = 0; entry < a.extent(0); ++entry) {
+        const double shift = entry == 2 ? 16.0 : entry == 0 ? 20.0 : 0.0;
+        for (int row = 0; row < width; ++row)
+            for (int col = 0; col < width; ++col)
+                test::equal(a(entry, row, col), 7.0 + (row == col ? shift : 0.0), "Additive BSR diagonal");
+    }
+    for (std::size_t cell = 0; cell < owned; ++cell) {
+        const double volume = static_cast<double>(cell) + 2.0;
+        for (int c = 0; c < width; ++c) {
+            const double base = static_cast<double>(cell) + c + 1.0;
+            test::equal(b(cell, c), 11.0 + 10.0 * volume * base, "BDF2 RHS uses the latest two accepted levels");
+            test::equal(r(cell, c), 13.0 - 2.0 * volume * base, "BDF2 residual uses the current candidate");
+        }
+    }
+}
+
+/// @brief Exercises single-slot history with a multiplier that changes between steps.
+void one_layer_history(const Exec& exec)
+{
+    tt::AcceptedHistory<double, Exec, double> history(1, exec, 1);
+    auto field = input<double>(exec, {2});
+    auto mass = input<double>(exec, {3});
+    history.accept_step_async(field, mass);
+    Kokkos::deep_copy(exec, field, 4.0);
+    Kokkos::deep_copy(exec, mass, 5.0);
+    history.accept_step_async(field, mass);
+    Kokkos::deep_copy(exec, field, 6.0);
+    Kokkos::deep_copy(exec, mass, 7.0);
+
+    auto residual = input<double>(exec, {0});
+    tt::TransientOperator<Exec, double> temporal(1, exec);
+    tt::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    temporal.add_residual_async(field, residual, status, nt::BackwardEuler{}.coefficients(0.5),
+                                tt::CellMass{mass}, history.history<1>());
+    status.check();
+    test::equal(history.size(), std::size_t{1}, "Backward Euler retains one layer");
+    test::equal(host_copy(residual)(0), -44.0, "Single-slot history preserves owned values and their multiplier");
 }
 
 /// @brief Checks empty system and residual assembly without accessing any entries.
@@ -390,6 +481,23 @@ void bad_state(const Exec& e) { rejection(e, "bad_state"); }
 /// @brief Rejects a diagonal-entry index outside coefficient storage.
 void bad_entry(const Exec& e) { rejection(e, "bad_entry"); }
 
+/// @brief Reports an invalid local diagonal through standalone temporal diagnostics.
+/// @param exec Execution instance shared by the temporal operator and status.
+void standalone_bad_diagonal(const Exec& exec)
+{
+    const auto values = input<double>(exec, {0});
+    const Entries entries{input<std::size_t>(exec, {0})};
+    tt::TransientOperator<Exec, double> op(1, exec);
+    tt::AssemblyStatus<Exec> status(exec);
+
+    status.begin_async();
+    test::check(status.pending() && status.execution_space_instance() == exec, "Standalone batch is open");
+    op.add_jacobian_async(ts::MatrixView{values, entries}, status,
+                         KOKKOS_LAMBDA(std::size_t) { return -1.0; });
+    status.check();
+    check(false, "The standalone batch must report a nonpositive local coefficient");
+}
+
 /// @brief Rejects a temporal contribution unrepresentable in float destination storage.
 void overflow(const Exec& e) { rejection(e, "overflow"); }
 
@@ -445,15 +553,17 @@ int main(int argc, char** argv)
         test::Case{"coefficients", coefficients}, test::Case{"additive", additive},
         test::Case{"conservation", conservation}, test::Case{"strided", strided},
         test::Case{"order", order}, test::Case{"empty", empty},
+        test::Case{"blocks", blocks}, test::Case{"one_layer_history", one_layer_history},
         test::Case{"mass_precision", mass_precision}, test::Case{"precision_selection", precision_selection},
         test::Case{"custom_mass", custom_mass}, test::Case{"empty_rank", empty_rank},
         test::Case{"bad_mass", bad_mass}, test::Case{"bad_state", bad_state},
         test::Case{"bad_entry", bad_entry}, test::Case{"overflow", overflow}, test::Case{"not_started", not_started},
+        test::Case{"standalone_bad_diagonal", standalone_bad_diagonal},
         test::Case{"zero_step", zero_step}, test::Case{"negative_previous_step", negative_previous_step},
         test::Case{"coefficient_overflow", coefficient_overflow}, test::Case{"invalid_product", invalid_product}
     };
 
     // Failure cases are selected explicitly and run in separate processes.
     return test::run(argc, argv, "transport.scalar.transient",
-        argc == 1 ? std::span<const test::Case>{cases.data(), 10} : std::span<const test::Case>{cases});
+        argc == 1 ? std::span<const test::Case>{cases.data(), 12} : std::span<const test::Case>{cases});
 }

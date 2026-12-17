@@ -1,7 +1,10 @@
 #include "common/test_support.hpp"
 #include "test_helpers.hpp"
-#include <krona/transport/scalar/transient/operator.hpp>
+#include <krona/transport/transient/operator.hpp>
+#include <krona/transport/scalar/status.hpp>
+#include <krona/transport/scalar/system_view.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
+#include <krona/transport/block_assembly.hpp>
 #include <krona/linalg/csr_matrix.hpp>
 #include <krona/linalg/runtime.hpp>
 #include <array>
@@ -10,7 +13,7 @@
 namespace {
 using namespace krona;
 using namespace krona::test::scalar_transient;
-namespace tt = transport::scalar::transient;
+namespace tt = transport::transient;
 namespace ts = transport::scalar;
 namespace nt = numerics::time;
 
@@ -67,6 +70,28 @@ void native(const Exec& exec)
         test::equal(bb(3*i+1, 0), 11.0+12.0*static_cast<double>(i+1), "Native BSR AoS RHS");
         test::equal(bb(3*i, 0), 11.0, "Native BSR other RHS preserved");
     }
+
+    // Assemble the whole native BSR diagonal with a single launch and no RHS.
+    struct Assembly {
+        const linalg::CsrPattern<Exec>& graph;
+        const Entries& entries;
+        const auto& pattern() const { return graph; }
+        const auto& entry_map() const { return entries; }
+    };
+    tt::TransientOperator<Exec, double, 3> block_op(2, exec);
+    const auto block_target = transport::make_block_assembly_view(bsr, Assembly{pattern, entries}, exec);
+    status.begin_async();
+    block_op.add_jacobian_async(block_target, status, nt::BackwardEuler{}.coefficients(0.5), tt::UniformMass{4.0});
+    (void)status.check();
+    bsr.commit();
+    const auto updated = host_copy(block_target.blocks);
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t row = 0; row < 3; ++row)
+            for (std::size_t col = 0; col < 3; ++col) {
+                const double expected = row == col ? (row == 1 ? 19.0 : 15.0) : 7.0;
+                test::equal(updated(i, row, col), expected, "Full native BSR Jacobian preserves off-diagonal coefficients");
+            }
+
 }
 
 /// @brief Guards native integration while the shared harness owns MPI and Kokkos.

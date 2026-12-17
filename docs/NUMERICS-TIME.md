@@ -53,7 +53,7 @@ const double dq_dt = derivative.weights[0]*q_np1
 // dq_dt ~= 0.2.
 ```
 
-For field evaluation, compute the coefficients once on the host and capture the returned `Derivative` by value in your kernel. Recompute them when the relevant step sizes change. The scalar transient transport module can also consume this coefficient object when assembling its time term.
+For field evaluation, compute the coefficients once on the host and capture the returned `Derivative` by value in your kernel. Recompute them when the relevant step sizes change. The transient transport module can also consume this coefficient object when assembling its time term.
 
 BDF2 requires two valid history layers. Startup and history rotation are the application's responsibility; Backward Euler can be used for the first step. No automatic method selection, error estimate, step acceptance, or step-ratio restriction is implemented.
 

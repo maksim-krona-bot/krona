@@ -19,9 +19,9 @@
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 #include <krona/transport/scalar/source/operator.hpp>
-#include <krona/transport/scalar/transient/accepted_history.hpp>
-#include <krona/transport/scalar/transient/detail/validation.hpp>
-#include <krona/transport/scalar/transient/operator.hpp>
+#include <krona/transport/transient/accepted_history.hpp>
+#include <krona/transport/transient/detail/validation.hpp>
+#include <krona/transport/transient/operator.hpp>
 
 #include <array>
 #include <cmath>
@@ -36,7 +36,7 @@ namespace krona::solvers::scalar {
 namespace ts = transport::scalar;
 namespace cv = ts::convection;
 namespace df = ts::diffusion;
-namespace tt = ts::transient;
+namespace tt = transport::transient;
 namespace gr = numerics::gradient;
 namespace rec = numerics::reconstruction;
 namespace nt = numerics::time;
@@ -144,7 +144,7 @@ public:
         }
 
         if (options_.time_scheme != ts::TimeScheme::Steady) {
-            history_.emplace(owned_, exec);
+            history_.emplace(owned_, exec, options_.time_scheme == ts::TimeScheme::Bdf2 ? 2 : 1);
             mass_values_ = decltype(mass_values_)("scalar_solver/mass", owned_);
         }
     }

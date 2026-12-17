@@ -523,14 +523,12 @@ void split_ranges(const Exec& exec)
             split.reset(exec);
             status.begin_async();
             op.add_residual_async(field, split.view().rhs, boundary, status, flux, reconstruction, inflow, time);
+            const auto matrix = ts::MatrixView{split.view().values, split.view().entries};
             if (use_split) {
-                op.add_inner_system_async(split.view(), status, {}, flux, InvalidReconstruction{}, time,
-                                          /*add_rhs=*/false);
-                op.add_boundary_system_async(split.view(), boundary, status, flux, InvalidReconstruction{}, inflow,
-                                             time, /*add_rhs=*/false);
+                op.add_inner_jacobian_async(matrix, status, {}, flux, time);
+                op.add_boundary_jacobian_async(matrix, boundary, status, flux, time);
             } else {
-                op.add_system_async(split.view(), boundary, status, flux, InvalidReconstruction{}, inflow, time,
-                                    /*add_rhs=*/false);
+                op.add_jacobian_async(matrix, boundary, status, flux, time);
             }
             (void)status.check();
             compare(split.view().values, full.view().values, "matrix-only convection coefficients");

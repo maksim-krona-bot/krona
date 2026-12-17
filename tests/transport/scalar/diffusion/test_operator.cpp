@@ -294,7 +294,8 @@ void custom_correction(const Exec& exec)
     const TestProjection projection{static_cast<std::size_t>(f.host.n_cells), Real{1}};
     status.begin_async();
     op.add_system_async(full.view(), custom_boundary, status, law, projection);
-    op.add_system_async(matrix_only.view(), custom_boundary, status, law, projection, Real{0}, /*add_rhs=*/false);
+    const auto matrix = ts::MatrixView{matrix_only.view().values, matrix_only.view().entries};
+    op.add_jacobian_async(matrix, custom_boundary, status, law, projection);
     (void)status.check();
     const auto expected = host_snapshot(exec, full.view().values);
     const auto actual = host_snapshot(exec, matrix_only.view().values);
@@ -402,11 +403,12 @@ void split_ranges(const Exec& exec)
         op.add_residual_async(field, split.view().rhs, boundary, status, law, correction, time);
         (void)status.check();
         status.begin_async();
+        const auto matrix = ts::MatrixView{split.view().values, split.view().entries};
         if (use_split) {
-            op.add_inner_system_async(split.view(), status, {}, law, correction, time, /*add_rhs=*/false);
-            op.add_boundary_system_async(split.view(), boundary, status, law, correction, time, /*add_rhs=*/false);
+            op.add_inner_jacobian_async(matrix, status, {}, law, time);
+            op.add_boundary_jacobian_async(matrix, boundary, status, law, correction, time);
         } else {
-            op.add_system_async(split.view(), boundary, status, law, correction, time, /*add_rhs=*/false);
+            op.add_jacobian_async(matrix, boundary, status, law, correction, time);
         }
         const auto report = status.check();
         check(report.has_local_diffusion_anchor == full_report.has_local_diffusion_anchor,

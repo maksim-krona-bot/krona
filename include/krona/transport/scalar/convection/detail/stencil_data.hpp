@@ -9,9 +9,9 @@ namespace krona::transport::scalar::convection::detail {
 /// @tparam Space Kokkos memory space where the mesh arrays live.
 template<class Space>
 struct StencilData {
-    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;
-    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;
-    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>;
+    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;    ///< Borrowed local-ID array.
+    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;  ///< Borrowed cell-to-face offsets.
+    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>; ///< Borrowed geometric data.
 
     Index owner, neighbour; ///< Cells on either side of an inner face.
     Index faces;            ///< Face IDs in the flattened cell-to-face lists.

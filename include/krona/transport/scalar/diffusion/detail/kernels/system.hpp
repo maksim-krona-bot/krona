@@ -16,8 +16,16 @@ namespace krona::transport::scalar::diffusion::detail {
 /// @tparam Flags Writable device view of assembly diagnostics.
 template<bool AddRhs, class Space, class Real, class Target, class Law, class Correction, class Flags>
 struct AddRows {
-    StencilData<Space> data; Target target; Law law; Correction correction; Flags flags; Real time;
-    FaceRange range;
+    StencilData<Space> data;    ///< Borrowed geometry and cell-to-face incidence.
+    Target target;              ///< Writable matrix view and entry map, with RHS storage for system assembly.
+    Law law;                    ///< Diffusion law providing the face coefficient and outward flux.
+    Correction correction;      ///< Policy projecting gradients for explicit face corrections.
+    Flags flags;                ///< Device diagnostics for the open assembly batch.
+    Real time;                  ///< Evaluation time for the face and boundary providers.
+    FaceRange range;            ///< Local face interval contributing to this row.
+
+    /// @brief Adds the matrix and optional right-hand side contributions to the owned row.
+    /// @param cell Local index of the owned cell.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const std::size_t i = static_cast<std::size_t>(cell);
         using Value = typename decltype(target.values)::non_const_value_type;
@@ -57,8 +65,16 @@ struct AddRows {
 /// @tparam Flags Writable device view of assembly diagnostics.
 template<bool AddRhs, class Space, class Real, class Target, class Condition, class Law, class Correction, class Flags>
 struct AddBoundary {
-    boundary::GeometryView<Space> geometry; Target target; Condition condition; Law law;
-    Correction correction; Flags flags; Real time;
+    boundary::GeometryView<Space> geometry; ///< Borrowed geometry used to build a boundary face context.
+    Target target;                          ///< Writable matrix view and entry map, with RHS storage for system assembly.
+    Condition condition;                    ///< Scalar boundary condition for the active patch.
+    Law law;                                ///< Diffusion law providing the face coefficient and outward flux.
+    Correction correction;                  ///< Policy projecting gradients for explicit face corrections.
+    Flags flags;                            ///< Device diagnostics for the open assembly batch.
+    Real time;                              ///< Evaluation time for the face and boundary providers.
+
+    /// @brief Adds this boundary face's matrix and optional right-hand side contribution to its owner row.
+    /// @param face Local index of a face on the active boundary patch.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const auto c = geometry.template context<Real>(face, time);
         const auto flux = boundary_flux(c, condition, law, correction, flags);

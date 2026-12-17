@@ -16,8 +16,17 @@ namespace krona::transport::scalar::diffusion::detail {
 /// @tparam Flags Writable device view of assembly diagnostics.
 template<class Space, class Real, class Field, class Output, class Law, class Correction, class Flags>
 struct ResidualRows {
-    StencilData<Space> data; Field field; Output output; Law law; Correction correction; Flags flags; Real time;
-    FaceRange range;
+    StencilData<Space> data;    ///< Borrowed geometry and cell-to-face incidence.
+    Field field;                ///< Scalar cell values in local mesh order.
+    Output output;              ///< Initialized owned-cell residual to increment.
+    Law law;                    ///< Diffusion law providing the face coefficient and outward flux.
+    Correction correction;      ///< Policy projecting gradients for explicit face corrections.
+    Flags flags;                ///< Device diagnostics for the open assembly batch.
+    Real time;                  ///< Evaluation time for the face and boundary providers.
+    FaceRange range;            ///< Local face interval contributing to this row.
+
+    /// @brief Adds the residual contributions to the owned row.
+    /// @param cell Local index of the owned cell.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const std::size_t i = static_cast<std::size_t>(cell);
         const Real own = static_cast<Real>(field(i));
@@ -50,8 +59,17 @@ struct ResidualRows {
 /// @tparam Flags Writable device view of assembly diagnostics.
 template<class Space, class Real, class Field, class Output, class Condition, class Law, class Correction, class Flags>
 struct ResidualBoundary {
-    boundary::GeometryView<Space> geometry; Field field; Output output;
-    Condition condition; Law law; Correction correction; Flags flags; Real time;
+    boundary::GeometryView<Space> geometry; ///< Borrowed geometry used to build a boundary face context.
+    Field field;                            ///< Scalar cell values in local mesh order.
+    Output output;                          ///< Initialized owned-cell residual to increment.
+    Condition condition;                    ///< Scalar boundary condition for the active patch.
+    Law law;                                ///< Diffusion law providing the face coefficient and outward flux.
+    Correction correction;                  ///< Policy projecting gradients for explicit face corrections.
+    Flags flags;                            ///< Device diagnostics for the open assembly batch.
+    Real time;                              ///< Evaluation time for the face and boundary providers.
+
+    /// @brief Adds this boundary face's residual contribution to its owner row.
+    /// @param face Local index of a face on the active boundary patch.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const auto c = geometry.template context<Real>(face, time);
         const auto flux = boundary_flux(c, condition, law, correction, flags);

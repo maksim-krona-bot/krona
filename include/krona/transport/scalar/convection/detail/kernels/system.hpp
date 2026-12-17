@@ -17,14 +17,14 @@ namespace krona::transport::scalar::convection::detail {
 /// @tparam Rule Face integration policy selecting a single centroid evaluation or supplying quadrature points and weights.
 template<bool AddRhs, class Space, class Real, class Target, class Flux, class Reconstruction, class Flags, class Rule>
 struct AddRows {
-    StencilData<Space> data;
-    Target target;
-    Flux flux;
-    Reconstruction reconstruction;
-    Flags flags;
-    Real time;
-    FaceRange faces; ///< Local face interval contributing to this row.
-    [[no_unique_address]] Rule quadrature;
+    StencilData<Space> data;                ///< Borrowed geometry and cell-to-face incidence.
+    Target target;                          ///< Writable matrix view and entry map, with RHS storage for system assembly.
+    Flux flux;                              ///< Provider of the mass flux in the owner-outward orientation.
+    Reconstruction reconstruction;          ///< Policy that computes a donor-side face increment.
+    Flags flags;                            ///< Device diagnostics for the open assembly batch.
+    Real time;                              ///< Evaluation time for the face and boundary providers.
+    FaceRange faces;                        ///< Local face interval contributing to this row.
+    [[no_unique_address]] Rule quadrature;  ///< Face points and weights, or the centroid rule.
 
     /// @brief Computes the terms seen by this owned cell.
     /// @param cell Local index of the cell.
@@ -78,15 +78,15 @@ struct AddRows {
 template<bool AddRhs, class Space, class Real, class Target, class Condition, class Flux, class Reconstruction,
          class Inflow, class Flags, class Rule>
 struct AddBoundary {
-    boundary::GeometryView<Space> geometry;
-    Target target;
-    Condition condition;
-    Flux flux;
-    Reconstruction reconstruction;
-    Inflow inflow;
-    Flags flags;
-    Real time;
-    [[no_unique_address]] Rule quadrature;
+    boundary::GeometryView<Space> geometry; ///< Borrowed geometry used to build a boundary face context.
+    Target target;                          ///< Writable matrix view and entry map, with RHS storage for system assembly.
+    Condition condition;                    ///< Scalar boundary condition for the active patch.
+    Flux flux;                              ///< Provider of the mass flux in the owner-outward orientation.
+    Reconstruction reconstruction;          ///< Policy that computes a donor-side face increment.
+    Inflow inflow;                          ///< Provider of prescribed scalar values where mass enters the domain.
+    Flags flags;                            ///< Device diagnostics for the open assembly batch.
+    Real time;                              ///< Evaluation time for the face and boundary providers.
+    [[no_unique_address]] Rule quadrature;  ///< Face points and weights, or the centroid rule.
 
     /// @brief Updates the adjacent cell's entries.
     /// @param face Local index of a face on this patch.

@@ -5,7 +5,7 @@
 
 namespace krona::transport {
 
-/// @brief Opens writable access to the 5x5 blocks without clearing or committing.
+/// @brief Opens writable access to the native blocks without clearing or committing.
 /// The assembly plan must use the operator mesh's local cell and face numbering.
 /// @tparam Matrix Block matrix exposing its storage and pattern.
 /// @tparam Assembly Plan exposing the graph and the corresponding entry map.
@@ -17,7 +17,6 @@ template<class Matrix, class Assembly, class Exec = typename Matrix::execution_s
 [[nodiscard]] auto make_block_assembly_view(Matrix& matrix, const Assembly& assembly, const Exec& exec = {}) {
     mpi::require(matrix.pattern().shares_graph(assembly.pattern()),
                  "Block assembly: matrix must share the face assembly graph");
-    mpi::require(matrix.block_size() == 5, "Block assembly: Jacobian requires 5x5 blocks");
     return BlockAssemblyView{matrix.edit_blocks(exec), assembly.entry_map()};
 }
 

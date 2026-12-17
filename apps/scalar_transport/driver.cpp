@@ -37,7 +37,7 @@ namespace {
 namespace bc = boundary::scalar;
 namespace scalar_solver = solvers::scalar;
 namespace ts = transport::scalar;
-namespace tt = ts::transient;
+namespace tt = transport::transient;
 namespace grad = numerics::gradient;
 namespace field_io = io::solver_fields;
 

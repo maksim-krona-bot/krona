@@ -14,11 +14,14 @@ namespace krona::transport::scalar::diffusion::detail {
 /// @tparam Real Arithmetic type used by the diffusion operator.
 template<class Real>
 struct InteriorFaceContext {
-    LocalIndex face = 0, owner = 0, neighbour = -1;
+    LocalIndex face = 0;           ///< Local index of this face.
+    LocalIndex owner = 0;          ///< Cell from which the face normal points out.
+    LocalIndex neighbour = -1;     ///< Opposite real cell, including an MPI ghost if applicable.
     Real x = 0, y = 0, z = 0;      ///< Face centroid in mesh coordinates.
     Real nx = 0, ny = 0, nz = 0;   ///< Unit normal pointing from owner to neighbour.
     Real distance = 0;             ///< Positive centre separation projected onto the normal.
-    Real area = 0, time = 0;        ///< Face area and provider evaluation time.
+    Real area = 0;                 ///< Face area.
+    Real time = 0;                 ///< Physical evaluation time supplied to the providers.
     Real owner_weight = 0;         ///< Geometric weight used for cell coefficients and gradients.
 };
 
@@ -26,8 +29,8 @@ struct InteriorFaceContext {
 /// @tparam Real Arithmetic type used by the diffusion operator.
 template<class Real>
 struct InteriorMetrics {
-    InteriorFaceContext<Real> context;
-    Real area_over_distance;            ///< Multiplier for the two-point diffusive conductance.
+    InteriorFaceContext<Real> context;   ///< Owner-oriented data supplied to face providers.
+    Real area_over_distance;             ///< Multiplier for the two-point diffusive conductance.
     math::Vector3<Real> nonorthogonal{}; ///< Area vector used to project the correction gradient.
 };
 
@@ -35,17 +38,28 @@ struct InteriorMetrics {
 /// @tparam Space Kokkos memory space of the borrowed views.
 template<class Space>
 struct StencilData {
-    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;
-    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>;
-    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;
+    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;    ///< Borrowed local-ID array.
+    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>; ///< Borrowed geometric data.
+    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;  ///< Borrowed cell-to-face offsets.
 
-    Index face_owner, face_neigh, faces;
-    Offset offsets;
-    Metric cell_x, cell_y, cell_z, face_x, face_y, face_z, normal_x, normal_y, normal_z, area;
-    Metric distance, area_over_distance, owner_weight, non_ortho_x, non_ortho_y, non_ortho_z;
-    mesh::AuxGeomType cached;
+    Index face_owner;                               ///< Owner-cell ID for each face.
+    Index face_neigh;                               ///< Neighbour-cell ID for each inner face.
+    Index faces;                                    ///< Flattened local face IDs incident to each owned cell.
+    Offset offsets;                                 ///< Start and end positions of each owned cell in faces.
+    Metric cell_x, cell_y, cell_z;                  ///< Cell centroid coordinates, including MPI ghosts.
+    Metric face_x, face_y, face_z;                  ///< Face centroid coordinates.
+    Metric normal_x, normal_y, normal_z;            ///< Owner-oriented unit normals.
+    Metric area;                                    ///< Face areas.
+    Metric distance;                                ///< Cached projected centre separation.
+    Metric area_over_distance;                      ///< Cached two-point geometric conductance factor.
+    Metric owner_weight;                            ///< Cached geometric interpolation weight of the owner.
+    Metric non_ortho_x, non_ortho_y, non_ortho_z;   ///< Cached nonorthogonal area vector components.
+    mesh::AuxGeomType cached;                       ///< Mask of available cached geometry arrays.
 
     /// @brief Captures the arrays needed by interior-face kernels.
+    /// @param mesh Primary owner/neighbour and geometry arrays.
+    /// @param conn Cell-to-face lists for the same local mesh.
+    /// @param geometry Optional precomputed diffusion metrics.
     StencilData(mesh::device::MeshView<Space> mesh, mesh::device::AuxConnectivityView<Space> conn,
                 mesh::device::AuxGeometryView<Space> geometry)
         : face_owner(mesh.connectivity.face_owner),
@@ -105,10 +119,15 @@ struct StencilData {
     }
 
 private:
+    /// @brief Reports whether the requested metric is cached.
+    /// @param metric Bit identifying an auxiliary geometry array.
     KOKKOS_INLINE_FUNCTION bool has(mesh::AuxGeomType metric) const {
         return (static_cast<std::uint64_t>(cached) & static_cast<std::uint64_t>(metric)) != 0;
     }
 
+    /// @brief Reads one cell centroid in the requested arithmetic type.
+    /// @tparam Real Floating-point type for the returned coordinates.
+    /// @param i Local cell index.
     template<class Real>
     KOKKOS_INLINE_FUNCTION math::Vector3<Real> cell_centre(std::size_t i) const {
         return {cell_x(i), cell_y(i), cell_z(i)};

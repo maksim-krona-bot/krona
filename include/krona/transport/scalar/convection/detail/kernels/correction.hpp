@@ -16,14 +16,14 @@ namespace krona::transport::scalar::convection::detail {
 /// @tparam Rule Face integration policy selecting a single centroid evaluation or supplying quadrature points and weights.
 template<class Space, class Real, class Output, class Flux, class Reconstruction, class Flags, class Rule>
 struct CorrectionRows {
-    StencilData<Space> data;
-    Output output;
-    Flux flux;
-    Reconstruction reconstruction;
-    Flags flags;
-    Real time;
-    FaceRange faces; ///< Local face interval contributing to this row.
-    [[no_unique_address]] Rule quadrature;
+    StencilData<Space> data;                ///< Borrowed geometry and cell-to-face incidence.
+    Output output;                          ///< Initialized owned-cell right-hand side to increment.
+    Flux flux;                              ///< Provider of the mass flux in the owner-outward orientation.
+    Reconstruction reconstruction;          ///< Policy that computes a donor-side face increment.
+    Flags flags;                            ///< Device diagnostics for the open assembly batch.
+    Real time;                              ///< Evaluation time for the face and boundary providers.
+    FaceRange faces;                        ///< Local face interval contributing to this row.
+    [[no_unique_address]] Rule quadrature;  ///< Face points and weights, or the centroid rule.
 
     /// @brief Computes the terms seen by this owned cell.
     /// @param cell Local index of the cell.
@@ -58,13 +58,13 @@ struct CorrectionRows {
 /// @tparam Rule Face integration policy selecting a single centroid evaluation or supplying quadrature points and weights.
 template<class Space, class Real, class Output, class Flux, class Reconstruction, class Flags, class Rule>
 struct CorrectionBoundary {
-    boundary::GeometryView<Space> geometry;
-    Output output;
-    Flux flux;
-    Reconstruction reconstruction;
-    Flags flags;
-    Real time;
-    [[no_unique_address]] Rule quadrature;
+    boundary::GeometryView<Space> geometry; ///< Borrowed geometry used to build a boundary face context.
+    Output output;                          ///< Initialized owned-cell right-hand side to increment.
+    Flux flux;                              ///< Provider of the mass flux in the owner-outward orientation.
+    Reconstruction reconstruction;          ///< Policy that computes a donor-side face increment.
+    Flags flags;                            ///< Device diagnostics for the open assembly batch.
+    Real time;                              ///< Evaluation time for the face and boundary providers.
+    [[no_unique_address]] Rule quadrature;  ///< Face points and weights, or the centroid rule.
 
     /// @brief Updates the adjacent cell's entries.
     /// @param face Local index of a face on this patch.

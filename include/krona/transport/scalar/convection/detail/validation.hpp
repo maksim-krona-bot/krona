@@ -89,17 +89,19 @@ void validate_providers(const ConvectionPlan<Exec, Real>& plan, const Flux& flux
 
 /// @brief Checks that the system has storage and entry lists for this local mesh.
 /// @tparam Exec Execution space that will write the system.
-/// @tparam Target System slice containing the matrix, RHS and entry map.
-/// @param target Writable system to increment.
+/// @tparam AddRhs Whether the kernel needs a writable RHS for all owned cells.
+/// @tparam Target Matrix or system slice containing the face entry map.
+/// @param target Writable matrix and, when used, right-hand side.
 /// @param sizes Local mesh sizes defining the required map and RHS extents.
-/// @param add_rhs Whether the kernel needs a writable RHS for all owned cells.
-template<class Exec, class Target>
-void validate_system(const Target& target, const mesh::device::MeshSizes& sizes, bool add_rhs) {
+template<class Exec, bool AddRhs, class Target>
+void validate_system(const Target& target, const mesh::device::MeshSizes& sizes) {
     const auto rows = static_cast<std::size_t>(sizes.n_own);
     scalar::detail::validate_output<Exec>(target.values, target.values.extent(0));
-    if (add_rhs)
+    if constexpr (AddRhs) {
         scalar::detail::validate_output<Exec>(target.rhs, rows);
-    mpi::require((!add_rhs || target.rhs.extent(0) == rows) && target.entries.diagonal.extent(0) == rows &&
+        mpi::require(target.rhs.extent(0) == rows, "Scalar convection: incompatible system slice/entry map");
+    }
+    mpi::require(target.entries.diagonal.extent(0) == rows &&
         target.entries.owner_entries.extent(0) == static_cast<std::size_t>(sizes.n_inner_faces) &&
         target.entries.neighbour_entries.extent(0) == static_cast<std::size_t>(sizes.n_internal_faces),
         "Scalar convection: incompatible system slice/entry map");

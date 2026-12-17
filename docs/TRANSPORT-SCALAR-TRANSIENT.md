@@ -1,9 +1,6 @@
-# Scalar transient term
+# Transient transport term
 
-`krona::transport::scalar::transient::TransientOperator` adds an implicit time derivative to a scalar system or residual on owned cells. The caller supplies
-the time coefficients, new-time mass and accepted history.
-
-The `krona::transport_scalar_transient` target depends only on execution/Kokkos and MPI support. Native linear algebra is optional and enters through the separate assembly adapter.
+`krona::transport::transient::TransientOperator` adds an implicit time derivative to scalar and block systems or residuals on owned cells. The caller supplies the derivative weights, the new-time cell multiplier and accepted history.
 
 ## Contents
 
@@ -17,7 +14,7 @@ The `krona::transport_scalar_transient` target depends only on execution/Kokkos 
 
 ## 1. Discretized quantity and signs
 
-The operator discretizes the **integrated conservative quantity**
+For scalar transport, the operator discretizes the **integrated conservative quantity**
 
 $$\frac{d(M_i\phi_i)}{dt},\qquad M_i=\rho_iV_i,$$
 
@@ -33,13 +30,15 @@ $$A_{ii}\mathrel{+}=w_0M_i^{n+1},\qquad b_i\mathrel{+}=-\sum_{j=1}^{N}w_jM_i^{n+
 
 The residual uses the shared convention `r = b - A*phi`, so this module adds **minus the integrated time derivative**. It does not multiply by volume or divide by the time step again: mass already includes volume, and the weights already include inverse time.
 
+For a conservative state with multiple components on a fixed mesh, pass the cell volume as the multiplier and pass all components of the conservative state together. The matrix contribution in each cell is then $w_0 V_i I$, with the same coefficient added to each diagonal of the block.
+
 Current mass is frozen during assembly. No derivatives of a mass/density model with respect to the unknown are included.
 
 ## 2. Inputs: mass, history and coefficients
 
 ### Mass providers
 
-Every provider returns a finite, strictly positive **integrated cell mass** for each accessed owned cell.
+Every provider returns a finite, strictly positive cell multiplier for each accessed owned cell. Scalar transport uses integrated mass $\rho V$ and a conservative state uses volume $V$.
 
 | Provider | Meaning |
 | --- | --- |
@@ -66,7 +65,7 @@ struct CapacityMass {
 
 ### History from caller-owned fields
 
-`TimeLevel{mass, field}` pairs an accepted scalar field with the mass from that same time. `field` can be a strided rank-one component. The following indices describe a step while it is being solved.
+`TimeLevel{mass, field}` pairs an accepted field with its multiplier from the same time. `field` can be a strided rank-one component, a `FieldView` or a `ComponentPack`. The following indices describe a step while it is being solved.
 
 | Time | Meaning | How it reaches the operator |
 | --- | --- | --- |
@@ -86,29 +85,18 @@ With changing density, use independent density or mass snapshots, for example `D
 
 ### History stored by `AcceptedHistory`
 
-Include `<krona/transport/scalar/transient/accepted_history.hpp>`. The helper
-owns two buffers for the accepted scalar and, optionally, two buffers for
-the accepted integrated mass. Record the initial state before the first
-solve. After each successful step, `accept_step_async()` copies the owned
-prefix into the other slot and marks it as the latest layer. The former
-latest layer stays in its existing buffer and becomes the older layer.
+Include `<krona/transport/transient/accepted_history.hpp>`. The helper owns one or two buffers for the accepted field and, optionally, one multiplier buffer per accepted layer. Pass the capacity as the third constructor argument. It defaults to two. Record the initial state before the first solve. After each successful step, `accept_step_async()` copies the owned prefix into the next slot and marks it as the latest layer. At capacity two, the former latest layer stays in its existing buffer and becomes the older layer.
 
 | Mass across time levels | Declare the helper | Record a layer | Read `N` layers, newest first |
 | --- | --- | --- | --- |
 | Same mass provider at both levels | `AcceptedHistory<Storage, Exec>` | `accept_step_async(field)` | `history<N>(mass)` |
 | Separate mass at each level | `AcceptedHistory<Storage, Exec, MassScalar>` | `accept_step_async(field, mass_values)` | `history<N>()` |
 
-Pass accessible rank-one views to `accept_step_async()`. Their value
-types must match the snapshot types. With separate masses,
-`mass_values` contains $M_i=\rho_i V_i$ for the same step as `field`.
-`size()` reports how many accepted layers are available. Request one
-layer for Backward Euler and two for BDF2.
+Pass an accessible scalar view or a field/pack with the configured component count to `accept_step_async()`. 
 
-The returned history describes reusable buffers. Submit its consumers
-before accepting another step, which can overwrite a slot. Order the
-copies and consumers on the same execution instance, or synchronize
-before handing the data to another instance. The scalar solver uses the
-separate-mass form even when a particular run supplies constant density.
+The fourth template parameter of AcceptedHistory selects the component count. The field components must match the history storage type. The optional multiplier is a rank-one view in its configured storage type. With separate masses, `mass_values` contains $M_i=\rho_i V_i$ for the same step as `field`. `size()` reports how many accepted layers are available. Request one layer for Backward Euler and two for BDF2.
+
+The returned history describes reusable buffers. Submit its consumers before accepting another step, which can overwrite a slot. Order the copies and consumers on the same execution instance, or synchronize before handing the data to another instance. The scalar solver uses the separate-mass form even when a particular run supplies constant density.
 
 ### `numerics/time` coefficients
 
@@ -140,8 +128,8 @@ device view `m`, the matching communicator `comm` and execution
 instance `exec`.
 
 ```cpp
-#include <krona/transport/scalar/transient/accepted_history.hpp>
-#include <krona/transport/scalar/transient/operator.hpp>
+#include <krona/transport/transient/accepted_history.hpp>
+#include <krona/transport/transient/operator.hpp>
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/transport/scalar/assembly.hpp>
 #include <krona/transport/scalar/source.hpp>
@@ -149,7 +137,7 @@ instance `exec`.
 
 using namespace krona;
 namespace ts = transport::scalar;
-namespace tt = transport::scalar::transient;
+namespace tt = transport::transient;
 namespace nt = numerics::time;
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
@@ -243,28 +231,26 @@ Add diffusion, convection and source residuals into the same initialized output 
 For `phi^(n+1) = phi_iterate + delta_phi`, the time term adds `w[0]*M^(n+1)` to the correction matrix diagonal. Its RHS contribution is the time residual at `phi_iterate`. With an initialized system and an open assembly batch, use:
 
 ```cpp
-temporal.add_system_async(target, status, derivative, mass, history, /*add_rhs=*/false);
+temporal.add_jacobian_async(target, status, derivative, mass);
 temporal.add_residual_async(phi_iterate, target.rhs, status, derivative, mass, history);
 ```
 
-With `add_rhs=false`, the matrix pass validates and uses the leading
-weight and the new-time mass. The history type still needs the prescribed
-number of layers. The residual pass reads those layers and writes the
-time contribution into the correction RHS. With `add_rhs=true`, assembly
-adds both the diagonal and the accepted history term for a solve in the
-field itself.
+The matrix pass uses the leading weight and new-time multiplier. The residual pass reads the accepted layers and adds the time contribution to the correction
+RHS. For a solve in the field itself, `add_system_async()` adds the diagonal and the accepted history terms together.
+
+For stationary pseudo-time updates, the Jacobian overload can take a device-callable provider returning the local diagonal coefficient, e.g. `V_i / dtau_i`. The provider can also return the sum of physical and pseudo-time coefficients for a combined update. The solver owns the policy for computing those coefficients.
 
 ## 6. Storage contracts and custom integration
 
-`TransientOperator<Exec, Real>(owned, exec)` retains only the owned count and execution instance. `local_size()` returns that count; `execution_space_instance()` returns the instance. There is no plan or communicator attachment.
+`TransientOperator<Exec, Real, Components>(owned, exec)` retains only the owned count and execution instance. `local_size()` returns that count; `execution_space_instance()` returns the instance. There is no plan or communicator attachment.
 
 | Input/output | Contract |
 | --- | --- |
-| Current/historical scalar views | Accessible rank-one Kokkos views, each with at least `owned` entries; strided components work. Accessed values must remain finite after conversion to computation `Real`. |
+| Current/historical fields | Accessible scalar views, field views or component packs with at least `owned` entries and the configured number of components. Accessed values must remain finite after conversion to computation `Real`. |
 | Mass arrays | Accessible rank-one views with at least `owned` entries; current and historical returned masses must remain finite and strictly positive in `Real`. |
-| Residual output | Writable floating-point rank-one view with at least `owned` entries. Only the owned prefix is modified. |
-| `target.values` | Writable floating-point rank-one native coefficient slice, including strided BSR component slices. |
-| `target.rhs` | Writable floating-point rank-one view with exactly `owned` entries when `add_system_async()` assembles the RHS. The matrix-only pass skips RHS access and validation. |
+| Residual output | Writable floating-point view or pack with the configured number of components and at least `owned` entries. Only the owned prefix is modified. |
+| `target.values` / `target.blocks` | Writable rank-one coefficient slice for one component, or a rank-three native BSR view with blocks of size `Components × Components`. |
+| RHS | Writable scalar view or component pack with exactly `owned` entries and the configured number of components. The scalar convenience overload reads `target.rhs`. |
 | `target.entries.diagonal` | Accessible rank-one index view with **exactly** `owned` entries. Each entry must identify the true diagonal for that owned row, be in bounds and be distinct from other rows' entries. |
 
 Only `entries.diagonal` is used; owner/neighbour entry maps are unnecessary. The kernel checks entry bounds but does not establish uniqueness, row identity or matching cell ordering. Different rows writing the same diagonal position would race.
@@ -273,7 +259,7 @@ Current/history inputs and mass-provider storage must not overlap written coeffi
 
 The standard `make_system_view(matrix, rhs, assembly, exec, component)` supports CSR and a selected diagonal BSR equation/variable slice. For BSR it targets `(block, component, component)` and RHS DOFs `cell * block_size + component`. It requires the matrix's exact shared assembly graph and the RHS's exact matrix distribution. Other block components are untouched. Initialize the whole intended equation/system and assemble other components before solving a full block system.
 
-For another backend, construct `SystemView{values, rhs, entries}` directly; the operator imposes no native matrix type. Assembly is additive and only changes diagonals/RHS, preserving off-diagonal coefficients. It does not clear targets or check solvability of the completed system. Positive temporal diagonals do not set `AssemblyReport::has_local_diffusion_anchor`; that flag describes diffusion boundary contributions only.
+For full BSR assembly, pass `make_block_assembly_view(matrix, assembly, exec)` and the RHS separately to `add_system_async(matrix_view, rhs, status, derivative, mass, history)`. An interleaved RHS can be represented as a `ComponentPack` of strided views. For matrix-only scalar assembly, use `scalar::make_matrix_view()`. Custom targets can supply `values` or `blocks` plus `entries.diagonal` directly. Assembly is additive and only changes diagonals/RHS, preserving off-diagonal coefficients. It does not clear targets or check solvability of the completed system. Positive temporal diagonals do not set `AssemblyReport::has_local_diffusion_anchor`; that flag describes diffusion boundary contributions only.
 
 Coefficients are calculated in computation `Real`, then converted to the output scalar. The added temporal diagonal must remain positive/finite in coefficient storage. Nonfinite or unrepresentable contributions and accumulated targets are rejected through assembly diagnostics.
 
@@ -285,16 +271,14 @@ Coefficients are calculated in computation `Real`, then converted to the output 
 | `TimeLevel`, `time_history()`, mass-provider construction | Small descriptor/value construction; no snapshots, array copies, launches or history rotation. |
 | `TransientOperator` construction | Local setup requiring active Kokkos; stores no arrays and launches no work. |
 | `AssemblyStatus::begin_async()` | Queues diagnostic flag reset; does not clear equation outputs. |
-| `add_system_async()`, `add_residual_async()` | Queue owned-cell kernels on the operator's instance; no allocation, fence, halo exchange, MPI, commit or history update. |
+| `add_system_async()`, `add_jacobian_async()`, `add_residual_async()` | Queue owned-cell kernels on the operator's instance; no allocation, fence, halo exchange, MPI, commit or history update. |
 | `AssemblyStatus::check()` | Copies the local flags to host, fences the execution instance and checks the flags. |
 | Matrix/vector `commit()` | Completes pending native access and closes its batch; no MPI collective. |
 | `AcceptedHistory::accept_step_async()` | Queues the owned snapshot copies and changes the latest slot on the host. Order consumers on the same instance or fence before use elsewhere. |
 
 Use one `begin_async()` → contributions → `check()` batch on the same execution instance. Each rank checks its own flags. An error detected by any rank aborts the MPI job through `mpi::require`. All ranks, including empty ranks, call the collective solve in the same order. Host validation catches incompatible views or invalid coefficient conversion. Kernel flags report invalid masses, nonfinite time-layer values, invalid diagonal positions and nonfinite or unrepresentable additions. Flags persist across contributions, and some entries may already have been updated when an error is detected. Call `check()` explicitly to validate a batch. The destructor only waits for pending work.
 
-`AssemblyStatus` owns a small device flag array and host mirror.
-`TimeLevel` and the mass providers store their supplied members by value.
-Managed views retain allocations and unmanaged views borrow them.
+`transient::AssemblyStatus` owns a device flag array and host mirror. The scalar status reserves the same temporal slots at the start of its flags view. Both statuses expose `device_flags(exec)`, and the scalar solver checks temporal and spatial diagnostics in the same batch. History stores descriptors by value. Managed views retain allocations and unmanaged views and packs borrow them. Keep accepted field and multiplier data alive until all queued consumers finish.
 Use `AcceptedHistory` or preserve your own snapshots to keep the data
 from each accepted step. The caller controls acceptance and field
 publication when using the low-level operator.

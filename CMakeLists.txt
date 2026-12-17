@@ -775,6 +775,12 @@ target_link_libraries(krona_boundary_physical
     PRIVATE krona::warnings krona::toml_config)
 
 
+    #===========================
+    #=== TRANSPORT TRANSIENT ===
+    #===========================
+krona_interface(transport_transient krona::fields krona::time_derivative)
+
+
     #========================
     #=== SCALAR TRANSPORT ===
     #========================
@@ -788,9 +794,8 @@ target_link_libraries(krona_transport_scalar_config
 
 krona_interface(transport_scalar_diffusion krona::transport_diffusion krona::mesh_device krona::boundary_scalar krona::gradient krona::mpi)
 krona_interface(transport_scalar_convection krona::mesh_device krona::boundary_scalar krona::reconstruction_mesh krona::fields krona::mpi)
-krona_interface(transport_scalar_transient krona::execution krona::mpi)
 krona_interface(transport_scalar krona::transport_scalar_config krona::transport_scalar_diffusion
-                krona::transport_scalar_convection krona::transport_scalar_transient
+                krona::transport_scalar_convection krona::transport_transient
                 krona::mesh_device krona::fields krona::boundary_scalar krona::halo krona::mpi)
 
     #========================= 

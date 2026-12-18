@@ -29,7 +29,7 @@
 #include <span>
 #include <string>
 
-namespace krona::apps::flow_steady {
+namespace krona::apps::flow_solver {
 namespace {
 
 namespace ct = transport::compressible;
@@ -298,4 +298,4 @@ int run(int argc, char* const* argv, mpi::CommView comm) noexcept {
     });
 }
 
-} // namespace krona::apps::flow_steady
+} // namespace krona::apps::flow_solver

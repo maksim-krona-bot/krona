@@ -68,14 +68,14 @@ OMPI_CXX="$PWD/deps/src/trilinos-17.2.1/packages/kokkos/bin/nvcc_wrapper" \
     cmake --build build/serial-fp64 --parallel 2
 ```
 
-Use the same compiler setup as in the configure step. Add `--target krona_flow_steady` to build only the flow solver application and the targets it depends on. Adjust `--parallel 2` for the available memory and CPU cores.
+Use the same compiler setup as in the configure step. Add `--target krona_flow_solver` to build only the flow solver application and the targets it depends on. Adjust `--parallel 2` for the available memory and CPU cores.
 
 | Application target | Required options | Executable relative to the build directory |
 | --- | --- | --- |
 | `krona_mesh_generator` | `KRONA_ENABLE_CGNS` | `apps/mesh_generator/krona_mesh_generator` |
 | `krona_mesh_partitioner` | `KRONA_ENABLE_CGNS`, `KRONA_ENABLE_PARTITIONING` | `apps/mesh_partitioner/krona_mesh_partitioner` |
 | `krona_scalar_transport` | `KRONA_LINALG_BACKEND=TRILINOS` or `AMGX` | `apps/scalar_transport/krona_scalar_transport` |
-| `krona_flow_steady` | `KRONA_LINALG_BACKEND=TRILINOS` or `AMGX` | `apps/flow_steady/krona_flow_steady` |
+| `krona_flow_solver` | `KRONA_LINALG_BACKEND=TRILINOS` or `AMGX` | `apps/flow_solver/krona_flow_solver` |
 
 All four applications also require `KRONA_BUILD_APPLICATIONS=ON`.
 

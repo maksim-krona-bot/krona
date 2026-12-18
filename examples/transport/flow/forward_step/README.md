@@ -13,16 +13,15 @@ give a quasi-two-dimensional calculation.
 ## Run
 
 Run from this directory with the KRONA executables on your PATH.
-The solver must support the `[flow.time]` section (the transient flow iteration).
 
 ```sh
 krona_mesh_generator mesh.toml mesh.cgns
 mpirun -np 2 krona_mesh_partitioner mesh.cgns mesh-2.h5
-mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -v
+mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml -v
 ```
 
 The default run takes 300 steps of 10 microseconds, using Backward Euler at
-startup and BDF2 thereafter. It writes every 30 steps to `results/`, including
+startup and BDF2 thereafter. It writes every 30 steps to `out/results/`, including
 the final state. Use a fresh directory with `--outdir` for repeat runs. For a
 short check, set `steps = 12` and `every = 4` in a copy of `flow.toml`.
 

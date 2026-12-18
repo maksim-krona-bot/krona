@@ -3,9 +3,9 @@
 #include <cstdio>
 #include <string>
 
-namespace krona::apps::flow_steady {
+namespace krona::apps::flow_solver {
 
-inline constexpr char program[] = "krona_flow_steady";
+inline constexpr char program[] = "krona_flow_solver";
 
 enum class Verbosity : int { quiet, summary, detailed };
 enum class CliAction : int { run, help, error };
@@ -32,4 +32,4 @@ struct ParseResult {
 void usage(std::FILE* stream) noexcept;
 void print_error(const ParseResult& result, std::FILE* stream) noexcept;
 
-} // namespace krona::apps::flow_steady
+} // namespace krona::apps::flow_solver

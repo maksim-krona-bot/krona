@@ -14,7 +14,7 @@ All code, documentation, comments, commit messages, issues, and pull requests in
 
 - `include/krona/` — public headers, template operators, and Kokkos device kernels (grouped by domain: `mpi`, `mesh`, `fields`, `halo`, `linalg`, `numerics`, `boundary`, `transport`, `solvers`, etc.).
 - `src/` — non-header implementations (MPI wrapper, mesh host/partitioning/I/O, config parsers, linalg backends).
-- `apps/` — executable drivers (`mesh_generator`, `mesh_partitioner`, `scalar_transport`, `flow_steady`).
+- `apps/` — executable drivers (`mesh_generator`, `mesh_partitioner`, `scalar_transport`, `flow_solver`).
 - `tests/` — unit, contract, numerical, and multi-rank MPI CTest suites.
 - `examples/` — end-to-end mesh generation (`.toml`) and transport (`flow/`, `scalar/`) cases.
 - `docs/` — plain-English module documentation, build instructions (`BUILD.md`), and setup guide (`SETUP.md`).

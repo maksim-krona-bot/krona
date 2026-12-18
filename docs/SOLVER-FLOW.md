@@ -2,7 +2,7 @@
 
 `krona::solvers::flow::Solver` solves the five compressible equations on a static, partitioned 3D mesh. It runs Euler with inviscid fluxes by default. Set `Options::viscous_enabled` to include laminar viscous stress, viscous work, and heat conduction. The steady mode uses local pseudo-time stepping. The transient mode uses the same inner loop to solve each physical time level.
 
-Include `<krona/solvers/flow/solver.hpp>` and link `krona::solver_flow` in a build with Trilinos enabled. For command-line usage, TOML, and example cases, see [FLOW-STEADY.md](FLOW-STEADY.md).
+Include `<krona/solvers/flow/solver.hpp>` and link `krona::solver_flow` in a build with Trilinos enabled. For command-line usage, TOML, and example cases, see [FLOW-APPLICATION.md](FLOW-APPLICATION.md).
 
 ## Contents
 

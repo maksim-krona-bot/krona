@@ -11,7 +11,7 @@
 #include <array>
 #include <limits>
 
-namespace krona::apps::flow_steady {
+namespace krona::apps::flow_solver {
 
 /// @brief Defines the initial primitive field at an owned cell centre.
 template<class Real>
@@ -75,4 +75,4 @@ io::solver_fields::Step initialize_from_snapshot(const Exec& exec, const std::fi
     return step;
 }
 
-} // namespace krona::apps::flow_steady
+} // namespace krona::apps::flow_solver

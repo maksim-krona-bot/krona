@@ -17,7 +17,7 @@ From this directory, with the KRONA executables on `PATH`:
 ```sh
 krona_mesh_generator mesh.toml mesh.cgns
 mpirun -np 1 krona_mesh_partitioner mesh.cgns mesh-1.h5 --reorder RCM
-mpirun -np 1 krona_flow_steady mesh-1.h5 flow.toml bc.toml -v
+mpirun -np 1 krona_flow_solver mesh-1.h5 flow.toml bc.toml -v
 ```
 
 For multiple ranks, rerun the partitioner and solver with the same rank count.

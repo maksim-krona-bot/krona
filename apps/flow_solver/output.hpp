@@ -8,7 +8,7 @@
 #include <span>
 #include <utility>
 
-namespace krona::apps::flow_steady {
+namespace krona::apps::flow_solver {
 
 /// @brief Borrows the owned prefix on the host or queues one copy from device storage.
 template<class Exec, class Component>
@@ -47,10 +47,10 @@ void write_solution(const Exec& exec, const std::filesystem::path& path,
     // Pack on the execution space that owns the field, then stage the packed values once.
     using VelocityValue = typename decltype(velocity.template component<0>())::non_const_value_type;
     const Kokkos::View<VelocityValue*, typename Exec::memory_space> packed(
-        Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, "flow_steady/output_velocity"), 3 * count);
+        Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, "flow_solver/output_velocity"), 3 * count);
     fields::copy_to_dofs_async(exec, velocity, packed);
     const auto velocity_host = stage_owned(exec, packed, 3 * count);
-    exec.fence("flow_steady: output values ready");
+    exec.fence("flow_solver: output values ready");
 
     using io::solver_fields::Location;
     using io::solver_fields::WriteField;
@@ -63,4 +63,4 @@ void write_solution(const Exec& exec, const std::filesystem::path& path,
     io::solver_fields::export_fields_hdf5(path, block, comm, step, output);
 }
 
-} // namespace krona::apps::flow_steady
+} // namespace krona::apps::flow_solver

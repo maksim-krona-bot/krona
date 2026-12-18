@@ -235,7 +235,7 @@ void export_fields_hdf5(const std::filesystem::path& path, const BlockLayout& bl
         require_matching_schema(std::move(schema), comm);
 
         auto access = file_access(comm);
-        Handle file{H5Fcreate(path.string().c_str(), H5F_ACC_EXCL, H5P_DEFAULT, access.get()), H5Fclose};
+        Handle file{H5Fcreate(path.string().c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, access.get()), H5Fclose};
         auto properties = collective_transfer();
         create_group(file.get(), "meta");
         create_group(file.get(), "fields");

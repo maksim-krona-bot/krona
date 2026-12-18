@@ -103,4 +103,4 @@ Use `add_inner_residual_async()` or `add_inner_jacobian_async()` with a half-ope
 
 The same execution instance orders preparation, residual and Jacobian contributions. Finish external producers or exchanges before their outputs are consumed. A rank that detects an error aborts the MPI job through `mpi::require`. Some output entries may already have been written when an error is detected.
 
-See the [flow solver](SOLVER-FLOW.md) for gradient preparation and pseudo-time iteration, and the [steady flow application](FLOW-STEADY.md) for configuration.
+See the [flow solver](SOLVER-FLOW.md) for gradient preparation and pseudo-time iteration, and the [flow application](FLOW-APPLICATION.md) for configuration.

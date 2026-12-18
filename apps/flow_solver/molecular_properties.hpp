@@ -8,7 +8,7 @@
 #include <krona/transport/properties/viscosity.hpp>
 #include <Kokkos_NumericTraits.hpp>
 
-namespace krona::apps::flow_steady {
+namespace krona::apps::flow_solver {
 
 namespace properties = transport::properties;
 namespace ct = transport::compressible;
@@ -74,4 +74,4 @@ auto molecular_properties(const ct::MolecularOptions& input, const thermodynamic
     return properties::TransportProperties{viscosity, conductivity};
 }
 
-} // namespace krona::apps::flow_steady
+} // namespace krona::apps::flow_solver

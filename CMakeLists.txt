@@ -854,7 +854,7 @@ if(KRONA_BUILD_APPLICATIONS)
     #====================================================
     if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
         add_subdirectory(apps/scalar_transport)
-        add_subdirectory(apps/flow_steady)
+        add_subdirectory(apps/flow_solver)
     endif()
 
 endif()

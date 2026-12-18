@@ -1,6 +1,6 @@
 # Compressible flow application
 
-`krona_flow_steady` runs the steady and transient compressible flow solver for a calorically perfect gas on a partitioned 3D mesh. The default is inviscid Euler flow. Set `enabled = true` in `[flow.transport]` to include laminar viscous stress, viscous work and heat conduction.
+`krona_flow_solver` runs the steady and transient compressible flow solver for a calorically perfect gas on a partitioned 3D mesh. The default is inviscid Euler flow. Set `enabled = true` in `[flow.transport]` to include laminar viscous stress, viscous work and heat conduction.
 
 Build with `KRONA_BUILD_APPLICATIONS=ON` and select `KRONA_LINALG_BACKEND=TRILINOS` or, for CUDA, `AMGX`. Building the mesh generator and partitioner also requires `KRONA_ENABLE_CGNS=ON` and `KRONA_ENABLE_PARTITIONING=ON`. See [BUILD.md](BUILD.md).
 
@@ -14,14 +14,14 @@ Build with `KRONA_BUILD_APPLICATIONS=ON` and select `KRONA_LINALG_BACKEND=TRILIN
 ## 1. Run
 
 ```sh
-mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv
+mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml -vv
 ```
 
 Use the same number of MPI ranks as when partitioning the HDF5 mesh. `flow.toml` defines the initial state, physics and numerical settings. `bc.toml` assigns the physical boundary conditions and can reference CSV profiles. See [BOUNDARY-PHYSICAL.md](BOUNDARY-PHYSICAL.md). Resolve relative paths from the working directory. The steady run evaluates boundary profiles at physical time zero.
 
 | Option | Effect |
 | --- | --- |
-| `--case custom` | Use the configured initial state. This is the default. To define a spatial initializer in C++, edit [initial_field.hpp](../apps/flow_steady/initial_field.hpp). |
+| `--case custom` | Use the configured initial state. This is the default. To define a spatial initializer in C++, edit [initial_field.hpp](../apps/flow_solver/initial_field.hpp). |
 | `--case channel` | Add the built-in pressure perturbation when starting from the configured reference primitives. |
 | `--outdir DIRECTORY` | Override the HDF5 snapshot directory for this run. |
 | `-v`, `--verbose` | Print the run setup and final summary. |
@@ -136,10 +136,11 @@ Then run the command for that case from the same directory.
 
 | Case | Run command | What to look for |
 | --- | --- | --- |
-| [channel](../examples/transport/flow/channel) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml --case channel -vv` | A 5% pressure perturbation is convected out of the supersonic channel. |
-| [unsteady channel](../examples/transport/flow/channel/flow_unsteady.toml) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow_unsteady.toml bc.toml --case channel -v` | BDF2 advances the pressure perturbation and writes periodic snapshots. |
-| [wedge](../examples/transport/flow/wedge) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -v` | Mach 3 flow over a ramp forms an oblique shock. |
-| [conduction](../examples/transport/flow/conduction) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | The gas approaches a linear temperature profile between the 300 K and 320 K plates. |
-| [heated_cavity](../examples/transport/flow/heated_cavity/README.md) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | A moving hot lid drives laminar recirculation. The default mesh has 262,144 cells and the case uses limited linear reconstruction. Output is disabled in its TOML. |
+| [channel](../examples/transport/flow/channel) | `mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml --case channel -vv` | A 5% pressure perturbation is convected out of the supersonic channel. |
+| [unsteady channel](../examples/transport/flow/channel/flow_unsteady.toml) | `mpirun -np 2 krona_flow_solver mesh-2.h5 flow_unsteady.toml bc.toml --case channel -v` | BDF2 advances the pressure perturbation and writes periodic snapshots. |
+| [forward_step](../examples/transport/flow/forward_step/README.md) | `mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml -v` | Mach 3 flow forms transient shocks at the step and tunnel walls. |
+| [wedge](../examples/transport/flow/wedge) | `mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml -v` | Mach 3 flow over a ramp forms an oblique shock. |
+| [conduction](../examples/transport/flow/conduction) | `mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml -vv` | The gas approaches a linear temperature profile between the 300 K and 320 K plates. |
+| [heated_cavity](../examples/transport/flow/heated_cavity/README.md) | `mpirun -np 2 krona_flow_solver mesh-2.h5 flow.toml bc.toml -vv` | A moving hot lid drives laminar recirculation. The default mesh has 262,144 cells and the case uses limited linear reconstruction. Output is disabled in its TOML. |
 
 To change the rank count, partition again and use the new rank count and HDF5 path in the solver command.

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <string_view>
 
-namespace krona::apps::flow_steady {
+namespace krona::apps::flow_solver {
 
 /// @brief Prints help without accessing files.
 void usage(std::FILE* stream) noexcept {
@@ -147,4 +147,4 @@ void print_error(const ParseResult& result, std::FILE* stream) noexcept {
     usage(stream);
 }
 
-} // namespace krona::apps::flow_steady
+} // namespace krona::apps::flow_solver

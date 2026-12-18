@@ -63,4 +63,4 @@ verify_residual = false                                 # Set true to recompute 
 
 [flow.output]
 directory = "out/results"                               # Override with --outdir for a separate run.
-every = 30                                              # Save every 30 accepted steps and the final state.
+every = 20                                              # Save every 30 accepted steps and the final state.

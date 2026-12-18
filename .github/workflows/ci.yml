@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:           
+  push:
+    branches: [main]
+
+concurrency:               
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read          
+
+jobs:
+  build-and-test:         
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KOKKOS_TAG: "5.2.1"                       
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ \
+            openmpi-bin libopenmpi-dev libhdf5-openmpi-dev
+
+      - name: Cache Kokkos
+        id: kokkos-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/kokkos-install
+          key: kokkos-${{ env.KOKKOS_TAG }}-serial-ubuntu24
+
+      - name: Build Kokkos (only on cache miss)
+        if: steps.kokkos-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$KOKKOS_TAG" https://github.com/kokkos/kokkos.git /tmp/kokkos
+          cmake -S /tmp/kokkos -B /tmp/kokkos/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_STANDARD=20 \
+            -DKokkos_ENABLE_SERIAL=ON \
+            -DCMAKE_INSTALL_PREFIX="$HOME/kokkos-install"
+          cmake --build /tmp/kokkos/build --parallel
+          cmake --install /tmp/kokkos/build
+
+      - name: Configure KRONA
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_PREFIX_PATH="$HOME/kokkos-install" \
+            -DBUILD_TESTING=ON \
+            -DKRONA_LINALG_BACKEND=NONE \
+            -DKRONA_ENABLE_CGNS=OFF \
+            -DKRONA_ENABLE_PARTITIONING=OFF
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 2

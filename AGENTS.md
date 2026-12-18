@@ -193,19 +193,23 @@ struct PrepareFactors {
 
 ### Required Build Configurations
 
-- Even for `SERIAL` (CPU) builds, configure and compile with Kokkos's **`nvcc_wrapper`** (`OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper"`) so device/CUDA syntax or portability bugs are caught immediately.
 - Configure and build **both** execution spaces for every code change:
   1. **`SERIAL`** (e.g., `build/serial-fp64`, `-DKRONA_EXECUTION_SPACE=SERIAL`)
   2. **`CUDA`** (e.g., `build/cuda-fp64`, `-DKRONA_EXECUTION_SPACE=CUDA`)
+- **Workstation (with GPU) vs. GPU-less sandbox:**
+  - When a CUDA GPU and driver are available, even `SERIAL` can be built with Kokkos's `nvcc_wrapper` against the unified CUDA-enabled `trilinos-17.2.1` installation.
+  - When **no GPU/driver is available** (such as the agent sandbox), Kokkos compiled with `Kokkos_ENABLE_CUDA=ON` aborts in `Kokkos::initialize()` at runtime even for `SERIAL`. In that environment:
+    - Build and run **`SERIAL`** (`build/serial-fp64`) against the CPU-only Trilinos prefix (`<deps-install>/trilinos-17.2.1-cpu`, **without** `nvcc_wrapper`).
+    - Configure and compile **`CUDA`** (`build/cuda-fp64`) against the CUDA-enabled Trilinos prefix (`<deps-install>/trilinos-17.2.1`, **with** `OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper"`) so all `nvcc` and device-portability checks are still verified at compile time.
 - Standard configure pattern (adjust `<deps-install>` to the local environment, e.g., `/usr/local/deps/install`; include `-DCMAKE_CXX_SCAN_FOR_MODULES=OFF` when using CMake >= 3.28 with GCC >= 14 under `nvcc_wrapper`):
 
 ```bash
-OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper" cmake -S . -B build/serial-fp64 -G Ninja \
+# 1) Runnable CPU build in a GPU-less sandbox (uses trilinos-17.2.1-cpu, no nvcc_wrapper)
+cmake -S . -B build/serial-fp64 -G Ninja \
     -DCMAKE_C_COMPILER=mpicc \
     -DCMAKE_CXX_COMPILER=mpicxx \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
-    -DCMAKE_PREFIX_PATH="<deps-install>/trilinos-17.2.1;<deps-install>/cgns-4.5.2-i64;<deps-install>/kaminpar-3.7.3" \
+    -DCMAKE_PREFIX_PATH="<deps-install>/trilinos-17.2.1-cpu;<deps-install>/cgns-4.5.2-i64;<deps-install>/kaminpar-3.7.3" \
     -DKRONA_EXECUTION_SPACE=SERIAL \
     -DKRONA_LINALG_BACKEND=TRILINOS \
     -DKRONA_PRECISION_PROFILE=FP64 \
@@ -213,10 +217,26 @@ OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper" cmake -S . -B build/s
     -DKRONA_GLOBAL_INDEX_BITS=64 \
     -DBUILD_TESTING=ON
 
-OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper" cmake --build build/serial-fp64 --parallel 3
+cmake --build build/serial-fp64 --parallel 3
+
+# 2) CUDA compile verification (uses CUDA-enabled trilinos-17.2.1 + nvcc_wrapper)
+OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper" cmake -S . -B build/cuda-fp64 -G Ninja \
+    -DCMAKE_C_COMPILER=mpicc \
+    -DCMAKE_CXX_COMPILER=mpicxx \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+    -DCMAKE_PREFIX_PATH="<deps-install>/trilinos-17.2.1;<deps-install>/cgns-4.5.2-i64;<deps-install>/kaminpar-3.7.3" \
+    -DKRONA_EXECUTION_SPACE=CUDA \
+    -DKRONA_LINALG_BACKEND=TRILINOS \
+    -DKRONA_PRECISION_PROFILE=FP64 \
+    -DKRONA_LOCAL_INDEX_BITS=32 \
+    -DKRONA_GLOBAL_INDEX_BITS=64 \
+    -DBUILD_TESTING=ON
+
+OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper" cmake --build build/cuda-fp64 --parallel 3
 ```
 
-- Repeat with `-B build/cuda-fp64` and `-DKRONA_EXECUTION_SPACE=CUDA` (and add `<deps-install>/amgx-2.5.0` / `-DKRONA_LINALG_BACKEND=AMGX` when AmgX is installed in the environment).
+- When AmgX is installed in the environment, also cover `-DKRONA_LINALG_BACKEND=AMGX` (adding `<deps-install>/amgx-2.5.0` to `CMAKE_PREFIX_PATH`).
 - **Precision scope:** `FP64` is the required baseline verification profile. Checking `MIXED` (or `FP32`) is not required for routine changes unless the change is specific to mixed precision or could affect mixed-precision types/conversions.
 - **Warning checks:** Verify that non-test targets (`include/`, `src/`, `apps/`) build with zero compiler warnings (e.g., check with `-DKRONA_WARNINGS_AS_ERRORS=ON` on library/application targets when `BUILD_TESTING=OFF`, or inspect build output for zero warnings outside `tests/`).
 

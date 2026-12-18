@@ -1,6 +1,6 @@
-# Steady compressible flow solver
+# Compressible flow solver
 
-`krona::solvers::flow::Solver` solves the five steady compressible equations on a static, partitioned 3D mesh. It runs Euler with inviscid fluxes by default. Set `Options::viscous_enabled` to include laminar viscous stress, viscous work, and heat conduction. Both modes use local pseudo-time stepping to reach a steady solution.
+`krona::solvers::flow::Solver` solves the five compressible equations on a static, partitioned 3D mesh. It runs Euler with inviscid fluxes by default. Set `Options::viscous_enabled` to include laminar viscous stress, viscous work, and heat conduction. The steady mode uses local pseudo-time stepping. The transient mode uses the same inner loop to solve each physical time level.
 
 Include `<krona/solvers/flow/solver.hpp>` and link `krona::solver_flow` in a build with Trilinos enabled. For command-line usage, TOML, and example cases, see [FLOW-STEADY.md](FLOW-STEADY.md).
 
@@ -11,6 +11,7 @@ Include `<krona/solvers/flow/solver.hpp>` and link `krona::solver_flow` in a bui
 - [3. Set up and solve](#3-set-up-and-solve)
 - [4. One pseudo-time iteration](#4-one-pseudo-time-iteration)
 - [5. Convergence, diagnostics, and output state](#5-convergence-diagnostics-and-output-state)
+- [6. Advance a physical time step](#6-advance-a-physical-time-step)
 
 ## 1. Ownership and inputs
 
@@ -40,6 +41,7 @@ Pass a device-copyable molecular property model. In viscous mode its `evaluate<R
 | `reconstruction` | Selects first order, linear, MUSCL kappa, TVD or quadratic. Higher-order traces can use the Barth–Jespersen cell limiter. TVD also has its own slope-ratio limiter. |
 | `quadrature` | `transport::compressible::FaceQuadrature::Centroid` (default) or `Gauss` for integration of the inviscid residual. Gauss preparation uses the host face vertices and geometry. |
 | `gradient` | Sets the cell gradient method and its geometry requirements. |
+| `time` | Optional `TimeOptions{scheme, dt}` for a fixed-step transient run. |
 | `pseudo_time` | Sets the CFL, update relaxation, residual tolerances, and maximum number of updates. |
 | `linear` | Sets the [linear solver](LINALG.md), preconditioner, and stopping controls for the correction equation. |
 
@@ -132,3 +134,35 @@ The overload `solve_steady(boundary, observe)` calls the host callback on every 
 Enable `Options::measure_iteration_time` for per-rank phase timings in seconds. They cover field preparation, residual, Jacobian, linear solve, and state update. Total time excludes the callback. The app reduces each duration by maximum across ranks and prints milliseconds.
 
 See [the Euler operator](TRANSPORT-EULER.md) and [the viscous operator](TRANSPORT-VISCOUS.md) for their residual and linearization contracts. For the trace inputs and how the solver's limiter factors are computed, see [reconstruction](NUMERICS-RECONSTRUCTION.md#3-prepare-and-use-cell-factors).
+
+## 6. Advance a physical time step
+
+Set `options.time = fs::TimeOptions{krona::transport::compressible::TimeScheme::Bdf2, dt}`
+before constructing the solver. After initializing the two owned state packs,
+call `solver.initialize_history(initial_time)` once and then call
+`solver.advance(boundary)` for each physical step. The caller chooses the number
+of steps. The result reports the accepted time, the scheme used, and the
+convergence report of the inner solve.
+
+Backward Euler stores one accepted conservative layer. BDF2 stores two and
+starts with Backward Euler when only one layer is available. In each inner
+iteration the boundary samples, Euler and viscous residuals, and boundary
+Jacobian use the same new physical time. The trial conservative state changes
+during the inner solve, while the accepted layers are fixed.
+
+With weights $w_j$ from the selected derivative and $U^*$ the current guess at
+the new time, the correction equation is
+
+$$
+\left[J + \left(\frac{V}{\Delta	au} + w_0 Vight)I_5ight]\delta U
+=
+R(U^*,t^{n+1}) - V\left(w_0U^* + \sum_{j\ge 1}w_jU^{n+1-j}ight).
+$$
+
+The transient operator adds the physical residual and assembles the combined
+diagonal using the local pseudo-time coefficient. The final norm measures the
+equation on the new time level. It excludes the pseudo-time regularization.
+Reaching the pseudo-time update limit accepts the last valid iterate and reports
+`converged == false`. A detected invalid state, nonfinite residual or failed
+linear solve still aborts the calculation. Temporal-order studies require the
+inner algebraic error to be small relative to the time-discretization error.

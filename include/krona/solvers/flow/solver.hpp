@@ -24,9 +24,13 @@
 #include <krona/transport/euler/operator.hpp>
 #include <krona/transport/euler/wall_jacobian.hpp>
 #include <krona/transport/viscous/operator.hpp>
+#include <krona/transport/transient/accepted_history.hpp>
+#include <krona/transport/transient/operator.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <utility>
+#include <variant>
 
 namespace krona::solvers::flow {
 
@@ -36,8 +40,10 @@ namespace vi = transport::viscous;
 namespace gr = numerics::gradient;
 namespace rec = numerics::reconstruction;
 namespace ph = boundary::physical;
+namespace tt = transport::transient;
+namespace nt = numerics::time;
 
-/// @brief Solves the five steady compressible equations on a partitioned static mesh.
+/// @brief Solves the five compressible equations on a partitioned static mesh.
 /// @tparam Exec Execution space shared with the boundary manager.
 /// @tparam Real Arithmetic type for the state, face physics and local pseudo-time step.
 /// @tparam Properties Device-copyable model of shear viscosity and thermal conductivity.
@@ -46,7 +52,7 @@ namespace ph = boundary::physical;
 /// @tparam Storage Value type of the primitive and reconstruction fields.
 /// @details Owns the compact block system, linear solver and reconstruction workspace.
 /// Keep the communicator, mesh and fields alive. Call collective methods in the same order
-/// on every rank. Boundary profiles are evaluated at physical time zero.
+/// on every rank. Steady boundary profiles use time zero; transient profiles use the new time level.
 template<class Exec, class Real, class Properties, class EOS = thermodynamics::IdealGas<Real>,
          class Storage = StorageReal>
 class Solver {
@@ -62,6 +68,15 @@ class Solver {
     template<class T, int N>
     using Pack = decltype(fields::pack(std::declval<fields::FieldView<T, N, Space>>()));
     using FactorStorage = fields::FieldStorage<Storage, 5, Exec>;
+    using TemporalReal = std::common_type_t<Real, SolverReal>;      ///< Precision of the integrated time coefficients.
+    using History = tt::AcceptedHistory<Real, Exec, void, 5>;       ///< Owned conservative snapshots on the fixed mesh.
+
+    /// @brief Context fixed across all pseudo-time iterations of one solve.
+    struct StepContext {
+        Real time = 0;                                              ///< Physical time used for boundary evaluations.
+        std::variant<std::monostate, nt::Derivative<TemporalReal, 1>, nt::Derivative<TemporalReal, 2>>
+            derivative;                                             ///< Accepted-step derivative weights, absent for a steady solve.
+    };
 
 public:
     using PrimitivePack = Pack<Storage, 5>;
@@ -123,6 +138,30 @@ public:
         return solve_steady(boundary, [](int, const IterationResult&) {});
     }
 
+    /// @brief Saves the initialized owned conservative state as the first accepted layer.
+    /// @param initial_time Absolute physical time of the supplied state, including a snapshot time.
+    void initialize_history(double initial_time = 0);
+
+    /// @brief Returns the absolute  physicaltime of the latest accepted state.
+    [[nodiscard]] double time() const noexcept { return time_; }
+
+    /// @brief Advances one fixed physical step and accepts the final state, including at the update limit.
+    /// @tparam Boundary Finalized physical boundary manager for this solver's mesh and execution instance.
+    /// @tparam Observe Host callback receiving the inner iteration index and its report on each rank.
+    /// @param boundary Boundary conditions evaluated at the new physical time.
+    /// @param observe Invoked on each residual evaluation, including the final one.
+    /// @return Accepted time, applied physical scheme and pseudo-time convergence information.
+    template<class Boundary, class Observe>
+    [[nodiscard]] StepResult advance(const Boundary& boundary, const Observe& observe);
+
+    /// @brief Advances one physical step without an iteration callback.
+    /// @tparam Boundary Finalized physical boundary manager for this solver.
+    /// @param boundary Boundary conditions evaluated at the new physical time.
+    template<class Boundary>
+    [[nodiscard]] StepResult advance(const Boundary& boundary) {
+        return advance(boundary, [](int, const IterationResult&) {});
+    }
+
 private:
     Exec exec_;
     Options options_;
@@ -134,15 +173,21 @@ private:
     Properties properties_;
     Euler euler_;
     std::optional<fq::PreparedRule<Space>> quadrature_;
-    std::optional<Viscous> viscous_; ///< Borrows the plan held by euler_.
+    std::optional<Viscous> viscous_;                            ///< Borrows the plan held by euler_.
     rec::StencilData<Space, Real> stencil_;
     rec::MeshCellStencil<Space> cell_stencil_;
     linalg::FaceAssemblyPlan<Exec> assembly_;
     Matrix matrix_;
     linalg::Vector<SolverReal, Exec> rhs_, increment_;
-    linalg::Solver<Matrix> linear_; ///< Borrows matrix_.
+    linalg::Solver<Matrix> linear_;                             ///< Borrows matrix_.
     fields::FieldStorage<AccumulationReal, 5, Exec> residual_;
     eu::AssemblyStatus<Exec> status_;
+    tt::AssemblyStatus<Exec> temporal_status_;                  ///< Shared by physical residual and time diagonal assembly.
+    tt::TransientOperator<Exec, TemporalReal, 5> temporal_;     ///< Integrated time contributions on owned cells.
+    std::optional<History> history_;                            ///< Allocated only for transient runs.
+    double initial_time_ = 0;                                   ///< Starting time of this run, including a restart offset.
+    double time_ = 0;                                           ///< Time at the last accepted layer.
+    std::uint64_t steps_ = 0;                                   ///< Physical steps accepted in this run.
     std::optional<vi::AssemblyStatus<Exec>> viscous_status_;
     std::optional<ph::Status<Exec>> boundary_status_;
     std::optional<gr::GradientOperator<Exec>> gradient_;
@@ -154,20 +199,30 @@ private:
 
     static Options checked(Options options);
 
-    template<class Boundary>
-    void assemble_residual(const Boundary& boundary, IterationResult& result, detail::IterationTimer& timer);
+    /// @brief Executes the common pseudo-time loop at the supplied physical context.
+    /// @tparam Boundary Finalized boundary manager.
+    /// @tparam Observe Host iteration callback.
+    /// @param boundary Boundary manager for this mesh.
+    /// @param observe Called for each residual evaluation on each rank.
+    /// @param step Time and fixed derivative coefficients for the solve.
+    template<class Boundary, class Observe>
+    SolveResult solve_iterations(const Boundary& boundary, const Observe& observe, const StepContext& step);
 
     template<class Boundary>
-    void finish_iteration(const Boundary& boundary, IterationResult& result, detail::IterationTimer& timer, bool update);
+    void assemble_residual(const Boundary& boundary, IterationResult& result, detail::IterationTimer& timer,
+                           const StepContext& step);
 
     template<class Boundary>
-    void assemble_jacobian(const Boundary& boundary);
+    void finish_iteration(const Boundary& boundary, IterationResult& result, detail::IterationTimer& timer, bool update, const StepContext& step);
+
+    template<class Boundary>
+    void assemble_jacobian(const Boundary& boundary, const StepContext& step);
 
     template<class Output, class Rule>
     void add_inner_residual(Output output, const Rule& rule);
 
     template<class Boundary, class Output, class Rule>
-    void add_euler_residual(const Boundary& boundary, Output output, const Rule& rule);
+    void add_euler_residual(const Boundary& boundary, Output output, const Rule& rule, Real time);
 
     template<class Visit>
     void with_boundary_reconstruction(const Visit& visit) const;

@@ -65,6 +65,9 @@ struct InitialOptions {
     std::filesystem::path snapshot;
 };
 
+/// @brief Selects steady or implicit physical-time integration.
+enum class TimeScheme { Steady, BackwardEuler, Bdf2 };
+
 /// @brief Local pseudo-time step, update relaxation and global residual stopping criteria.
 struct PseudoTimeOptions {
     double cfl = 1.0;
@@ -90,14 +93,18 @@ struct Configuration {
     double gamma = 1.4;
     double gas_constant = 287.05;
     InitialOptions initial;
-    bool viscous_enabled = false; ///< Include momentum diffusion, viscous work and heat conduction.
+    bool viscous_enabled = false;                ///< Include momentum diffusion, viscous work and heat conduction.
     MolecularOptions molecular;
+    TimeScheme time_scheme = TimeScheme::Steady; ///< Physical-time scheme selected by [flow.time].
+    double time_step = 0.01;                     ///< Fixed physical step for a transient run.
+    int steps = 1;                               ///< Number of physical steps to take in this run.
     PseudoTimeOptions pseudo_time;
     LinearOptions linear;
     Flux flux = Flux::Hllc;
     ReconstructionOptions reconstruction;
     numerics::gradient::Options gradient;
     std::filesystem::path output_directory;
+    int output_every = 0;                        ///< Interval between transient snapshots; zero writes only the final state.
     FaceQuadrature quadrature = FaceQuadrature::Centroid;
 };
 

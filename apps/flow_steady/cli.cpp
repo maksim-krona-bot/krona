@@ -7,7 +7,7 @@ namespace krona::apps::flow_steady {
 
 /// @brief Prints help without accessing files.
 void usage(std::FILE* stream) noexcept {
-    std::fprintf(stream, "KRONA steady compressible flow solver\n\n"
+    std::fprintf(stream, "KRONA steady and transient compressible flow solver\n\n"
         "Usage:\n  mpirun -np N %s <mesh.h5> <flow.toml> <bc.toml> [options]\n  %s --help\n\n",
         program, program);
     std::fputs("Options:\n"

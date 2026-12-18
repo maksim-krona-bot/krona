@@ -1,6 +1,6 @@
-# Steady compressible flow application
+# Compressible flow application
 
-`krona_flow_steady` runs the steady compressible flow solver for a calorically perfect gas on a partitioned 3D mesh. The default is inviscid Euler flow. Set `enabled = true` in `[flow.transport]` to include laminar viscous stress, viscous work and heat conduction.
+`krona_flow_steady` runs the steady and transient compressible flow solver for a calorically perfect gas on a partitioned 3D mesh. The default is inviscid Euler flow. Set `enabled = true` in `[flow.transport]` to include laminar viscous stress, viscous work and heat conduction.
 
 Build with `KRONA_BUILD_APPLICATIONS=ON` and select `KRONA_LINALG_BACKEND=TRILINOS` or, for CUDA, `AMGX`. Building the mesh generator and partitioner also requires `KRONA_ENABLE_CGNS=ON` and `KRONA_ENABLE_PARTITIONING=ON`. See [BUILD.md](BUILD.md).
 
@@ -40,9 +40,10 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 | `[flow.numerics.reconstruction]` | See [reconstruction](#reconstruction). |
 | `[flow.numerics.gradient]` | See [cell gradients](#cell-gradients). |
 | `[flow.transport]` | `enabled = false`. See [molecular transport](#molecular-transport). |
-| `[flow.pseudo_time]` | `cfl = 1.0`, `relaxation = 1.0`, `maximum_iterations = 200`, `relative_tolerance = 1e-8`, `absolute_tolerance = 1e-8`. The CFL must be positive and relaxation must be in `(0, 1]`. |
+| `[flow.time]` | `scheme = "steady"` by default. For `"backward_euler"` or `"bdf2"`, `dt = 0.01` s and `steps = 1` by default. Omit `dt` and `steps` for steady runs. |
+| `[flow.pseudo_time]` | `cfl = 1.0`, `relaxation = 1.0`, `iterations = 200`, `relative_tolerance = 1e-8`, `absolute_tolerance = 1e-8`. The CFL must be positive and relaxation must be in `(0, 1]`. The older key `maximum_iterations` is accepted in place of `iterations`. |
 | `[flow.linear_solver]` | `method = "GMRES"`, `preconditioner = "RELAXATION"`, `relative_tolerance = 1e-6`, `absolute_tolerance = 0`, `maximum_iterations = 100`, `restart_length = 30`, `verify_residual = false`. See [LINALG.md](LINALG.md). |
-| `[flow.output]` | Set `directory` to write a final HDF5 field snapshot. Omit it to leave output off unless `--outdir` is passed. |
+| `[flow.output]` | Set `directory` to enable HDF5 snapshots. Omit it to leave output off unless `--outdir` is passed. `every = 0` writes only the final state. A positive value writes every N accepted physical steps plus the final state. |
 
 ### Initial field from a snapshot
 
@@ -51,7 +52,8 @@ Only `[flow.initial]` is required. The application reads the TOML files on rank 
 snapshot = "results/euler.h5"
 ```
 
-Use a [KRONA field snapshot](SOLVER-FIELDS.md) with the same decomposition ID as the mesh. The application loads owned values of `pressure`, `velocity` (three Cartesian components), and `temperature` from float32 or float64 datasets. It accepts either `owned_cells` or the owned prefix of `cells`, with `owned_cells` preferred. Density, momentum, and total energy density are reconstructed using the configured gas model. The initial snapshot supplies the owned field. The steady solver fills ghost and boundary values when preparing the first residual.
+Use a [KRONA field snapshot](SOLVER-FIELDS.md) with the same decomposition ID as the mesh. The application loads owned values of `pressure`, `velocity` (three Cartesian components), and `temperature` from float32 or float64 datasets. It accepts either `owned_cells` or the owned prefix of `cells`, with `owned_cells` preferred. Density, momentum, and total energy density are reconstructed using the configured gas model. The initial snapshot supplies the owned field. The solver fills ghost and boundary values when preparing the first residual.
+In a transient run, a transient snapshot supplies its step index and physical time. The new `steps` and `dt` control the duration added from that point. Starting from steady output starts at step and time zero. A snapshot supplies one accepted layer, so a restarted BDF2 run uses Backward Euler on the first new step.
 
 ### Reconstruction
 
@@ -111,11 +113,11 @@ Set these options in `[flow.transport]` for a viscous run.
 
 ## 3. Convergence and output
 
-The steady stopping test uses the global L2 norm of the integrated spatial residual, with absolute and relative tolerances from `[flow.pseudo_time]`. The relative tolerance is measured against the initial residual. The tolerances in `[flow.linear_solver]` apply to each linear correction solve.
+The steady stopping test uses the global L2 norm of the integrated spatial residual. Transient steps use the norm of the full spatial and physical-time residual. The absolute and relative tolerances come from `[flow.pseudo_time]`, with the relative tolerance measured against the initial residual of that solve or physical step. A transient step reaching its pseudo-time iteration limit is accepted and advances the history. Verbose output identifies the actual scheme and the stopping reason for each accepted step. The tolerances in `[flow.linear_solver]` apply to each linear correction solve.
 
 With `-vv`, the app also prints one global L2 norm per equation and the slowest rank's time in milliseconds for each phase. Set `[flow.linear_solver].verify_residual = true` to also report the global true linear residual. The final evaluation reports only field preparation and residual assembly because it performs no correction. See [SOLVER-FLOW.md](SOLVER-FLOW.md) for the iteration algorithm, timing details and C++ interface.
 
-With `[flow.output].directory` or `--outdir` set, the app writes `euler.h5` for inviscid runs or `navier_stokes.h5` for viscous runs. The [field snapshot](SOLVER-FIELDS.md) contains owned density, pressure, temperature and three-component velocity. It records the number of pseudo-time updates and uses zero physical time and `dt`. Keep the companion mesh with its decomposition ID. Each snapshot takes a new file path, so use a fresh output directory when rerunning the case.
+With `[flow.output].directory` or `--outdir` set, the app writes `euler.h5` for inviscid runs or `navier_stokes.h5` for viscous runs. The [field snapshot](SOLVER-FIELDS.md) contains owned density, pressure, temperature and three-component velocity. In steady mode it records the number of pseudo-time updates and uses zero physical time and `dt`. Transient snapshots record the accepted physical step number, its absolute time and `dt`. With `every > 0`, transient files are named `step_<number>.h5`. After a restart, numbering continues from the saved physical step. Keep the companion mesh with its decomposition ID. Each snapshot takes a new file path, so use a fresh output directory when rerunning the case.
 
 To visualize a snapshot, convert it together with its mesh using `krona2cgns.py mesh.h5 --fields euler.h5 -o euler.cgns`.
 
@@ -135,6 +137,7 @@ Then run the command for that case from the same directory.
 | Case | Run command | What to look for |
 | --- | --- | --- |
 | [channel](../examples/transport/flow/channel) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml --case channel -vv` | A 5% pressure perturbation is convected out of the supersonic channel. |
+| [unsteady channel](../examples/transport/flow/channel/flow_unsteady.toml) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow_unsteady.toml bc.toml --case channel -v` | BDF2 advances the pressure perturbation and writes periodic snapshots. |
 | [wedge](../examples/transport/flow/wedge) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -v` | Mach 3 flow over a ramp forms an oblique shock. |
 | [conduction](../examples/transport/flow/conduction) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | The gas approaches a linear temperature profile between the 300 K and 320 K plates. |
 | [heated_cavity](../examples/transport/flow/heated_cavity/README.md) | `mpirun -np 2 krona_flow_steady mesh-2.h5 flow.toml bc.toml -vv` | A moving hot lid drives laminar recirculation. The default mesh has 262,144 cells and the case uses limited linear reconstruction. Output is disabled in its TOML. |

@@ -92,8 +92,8 @@ void read_reconstruction(ReconstructionOptions& options, const toml::table& tabl
 Configuration decode(const toml::table& root, const TomlReader& reader) {
     const std::string section = "flow";
     const auto& flow = reader.table(root, section, true);
-    reader.check_keys(flow, {"physics", "initial", "numerics", "pseudo_time", "linear_solver",
-                             "output", "transport"}, section);
+    reader.check_keys(flow, {"physics", "initial", "numerics", "time", "pseudo_time", "linear_solver",
+                                        "output", "transport"}, section);
 
     Configuration config;
     const auto& transport = reader.table(flow, "transport");
@@ -127,15 +127,28 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     read_reconstruction(config.reconstruction, reader.table(numerics, "reconstruction"), reader);
     read_gradient(config.gradient, reader.table(numerics, "gradient"), reader);
 
+    const auto& time = reader.table(flow, "time");
+    reader.check_keys(time, {"scheme", "dt", "steps"}, section + ".time");
+    config.time_scheme = reader.choice<TimeScheme>(time, "scheme", "steady", {
+        {"steady", TimeScheme::Steady}, {"backward_euler", TimeScheme::BackwardEuler}, {"bdf2", TimeScheme::Bdf2}});
+    config.time_step = reader.number(time, "dt", config.time_step);
+    config.steps = reader.positive_integer(time, "steps", config.steps);
+    if (!(config.time_step > 0)) reader.error(section + ".time.dt must be positive");
+    if (config.time_scheme == TimeScheme::Steady && (time.contains("dt") || time.contains("steps")))
+        reader.error("steady time scheme takes neither dt nor steps");
+
     const auto& pseudo = reader.table(flow, "pseudo_time");
     reader.check_keys(pseudo, {"cfl", "relaxation", "absolute_tolerance", "relative_tolerance",
-                              "maximum_iterations"}, section + ".pseudo_time");
+                                          "iterations", "maximum_iterations"}, section + ".pseudo_time");
     auto& step = config.pseudo_time;
     step.cfl = reader.number(pseudo, "cfl", step.cfl);
     step.relaxation = reader.number(pseudo, "relaxation", step.relaxation);
     step.absolute_tolerance = reader.number(pseudo, "absolute_tolerance", step.absolute_tolerance);
     step.relative_tolerance = reader.number(pseudo, "relative_tolerance", step.relative_tolerance);
-    step.maximum_iterations = reader.positive_integer(pseudo, "maximum_iterations", step.maximum_iterations);
+    if (pseudo.contains("iterations") && pseudo.contains("maximum_iterations"))
+        reader.error(section + ".pseudo_time takes either iterations or maximum_iterations");
+    const char* iterations_key = pseudo.contains("maximum_iterations") ? "maximum_iterations" : "iterations";
+    step.maximum_iterations = reader.positive_integer(pseudo, iterations_key, step.maximum_iterations);
     if (!(step.cfl > 0) || !(step.relaxation > 0 && step.relaxation <= 1))
         reader.error(section + ".pseudo_time requires cfl > 0 and relaxation in (0, 1]");
     check_tolerances(reader, step.absolute_tolerance, step.relative_tolerance, section + ".pseudo_time");
@@ -154,8 +167,10 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     check_tolerances(reader, solve.absolute_tolerance, solve.relative_tolerance, section + ".linear_solver");
 
     const auto& output = reader.table(flow, "output");
-    reader.check_keys(output, {"directory"}, section + ".output");
+    reader.check_keys(output, {"directory", "every"}, section + ".output");
     if (output.contains("directory")) config.output_directory = reader.nonempty_string(output, "directory");
+    config.output_every = reader.integer(output, "every", config.output_every);
+    if (config.output_every < 0) reader.error(section + ".output.every must be nonnegative");
     return config;
 }
 

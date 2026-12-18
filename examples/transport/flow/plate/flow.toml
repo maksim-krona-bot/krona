@@ -40,12 +40,17 @@ conductivity = "constant_prandtl"                       # Use "constant_prandtl"
 prandtl = 0.72                                          # Prandtl number for "constant_prandtl".
 thermal_conductivity = 0.025                            # Conductivity in W/(m K) for "constant".
 
+[flow.time]
+scheme = "steady"                                       # Also accepts "backward_euler" and "bdf2".
+# dt = 0.01                                             # Fixed physical step in seconds for transient runs.
+# steps = 1                                             # Number of physical steps for a transient run.
+
 [flow.pseudo_time]
 cfl = 15.0                                              # Positive CFL number for the local pseudo-time step. Default is 1.0.
 relaxation = 1.0                                        # Fraction of each proposed update, in (0, 1]. Default is 1.0.
-maximum_iterations = 6000                               # Maximum number of pseudo-time updates. Default is 200.
+iterations = 6000                                       # Maximum pseudo-time updates per solve or physical step. Default is 200.
 relative_tolerance = 1e-6                               # Relative residual target measured against the initial norm.
-absolute_tolerance = 1e-8                               # Absolute target for the global L2 norm of the spatial residual.
+absolute_tolerance = 1e-8                               # Absolute target for the global L2 norm of the equation residual.
 
 [flow.linear_solver]
 method = "GMRES"                                        # Solver names depend on the backend. See docs/LINALG.md.
@@ -58,4 +63,5 @@ verify_residual = false                                 # Set true to recompute 
 
 # Omit directory to disable output. --outdir can set the directory for a run.
 # [flow.output]
-# directory = "vtk"
+# directory = "out/vtk"
+# every = 0                                             # Accepted steps between snapshots. Zero writes only the final field.

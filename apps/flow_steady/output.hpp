@@ -4,7 +4,6 @@
 #include <krona/io/solver_fields/hdf5.hpp>
 
 #include <array>
-#include <cstdint>
 #include <filesystem>
 #include <span>
 #include <utility>
@@ -38,7 +37,7 @@ auto host_values(const View& view) {
 template<class Exec, class Primitives, class Conserved>
 void write_solution(const Exec& exec, const std::filesystem::path& path,
                     const Primitives& q, const Conserved& conserved,
-                    const io::solver_mesh::BlockLayout& block, std::uint64_t updates, mpi::CommView comm) {
+                    const io::solver_mesh::BlockLayout& block, io::solver_fields::Step step, mpi::CommView comm) {
     const auto count = conserved.size();
     const auto density = stage_owned(exec, conserved.template component<0>(), count);
     const auto pressure = stage_owned(exec, q.template component<0>(), count);
@@ -61,7 +60,7 @@ void write_solution(const Exec& exec, const std::filesystem::path& path,
         WriteField{"temperature", Location::OwnedCells, 1, host_values(temperature)},
         WriteField{"velocity", Location::OwnedCells, 3, host_values(velocity_host)},
     };
-    io::solver_fields::export_fields_hdf5(path, block, comm, {updates, 0, 0}, output);
+    io::solver_fields::export_fields_hdf5(path, block, comm, step, output);
 }
 
 } // namespace krona::apps::flow_steady

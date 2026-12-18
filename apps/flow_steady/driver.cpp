@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -76,7 +77,7 @@ void report_iteration(int index, const fs::IterationResult& iteration, mpi::Comm
     mpi::reduce<mpi::Reduction::max>(comm, std::span{local}, std::span{maximum});
     if (comm.rank() != 0) return;
 
-    std::fprintf(stderr, "KRONA %s: iteration %d, spatial residual %.9e\n",
+    std::fprintf(stderr, "KRONA %s: iteration %d, residual %.9e\n",
                  program, index, iteration.residual_norm);
     const auto& norms = iteration.equation_residual_norms;
     std::fprintf(stderr, "KRONA %s: residual L2 mass=%.9e mom_x=%.9e mom_y=%.9e mom_z=%.9e energy=%.9e\n",
@@ -104,12 +105,12 @@ int solve(const Options& options, mpi::CommView comm) {
     const bool write_output = !output_directory.empty();
 
     // initialize perfect gas and molecular properties policies
-    const Gas gas{compute_value(config.gamma, "Steady flow: gamma is unrepresentable"),
-                  compute_value(config.gas_constant, "Steady flow: gas_constant is unrepresentable")};
+    const Gas gas{compute_value(config.gamma, "Flow: gamma is unrepresentable"),
+                  compute_value(config.gas_constant, "Flow: gas_constant is unrepresentable")};
     gas.validate();
     auto properties = molecular_properties(config.molecular, gas);
 
-    // fill solver steady settings
+    // Configure the shared steady/transient solver.
     fs::Options settings;
     settings.viscous_enabled = config.viscous_enabled;
     settings.bulk_viscosity = config.molecular.bulk_viscosity;
@@ -119,13 +120,15 @@ int solve(const Options& options, mpi::CommView comm) {
     settings.gradient = config.gradient;
     settings.pseudo_time = config.pseudo_time;
     settings.linear = linear_options(config.linear);
+    if (config.time_scheme != ct::TimeScheme::Steady)
+        settings.time = fs::TimeOptions{config.time_scheme, config.time_step};
     settings.measure_iteration_time = options.verbosity == Verbosity::detailed;
 
     // read decomposed mesh in krona h5 format
     const Exec exec;
     io::solver_mesh::BlockLayout block;
     const auto host = io::solver_mesh::import_mesh_hdf5(options.mesh, comm, block);
-    mpi::require(host.n_cells_g > 0, "Steady flow: solver mesh must contain cells");
+    mpi::require(host.n_cells_g > 0, "Flow: solver mesh must contain cells");
     if (write_output) create_snapshot_directory(output_directory, comm);
 
     // build host auxiliary geometry and connectivity
@@ -178,9 +181,10 @@ int solve(const Options& options, mpi::CommView comm) {
     if (needs_gradients)
         gradients = fields::pack(grad_pressure.view(), grad_velocity.view(), grad_temperature.view());
 
+    io::solver_fields::Step initial_step;
     const auto& initial = config.initial;
     if (initial.snapshot.empty()) {
-        constexpr auto invalid = "Steady flow: initial state is unrepresentable";
+        constexpr auto invalid = "Flow: initial state is unrepresentable";
         const flow::Primitive<Real, true> reference{
             compute_value(initial.pressure, invalid),
             {compute_value(initial.velocity[0], invalid), compute_value(initial.velocity[1], invalid),
@@ -194,7 +198,7 @@ int solve(const Options& options, mpi::CommView comm) {
                           static_cast<Real>(centroids.cell_centroid_z(index)));
         });
     } else {
-        initialize_from_snapshot(exec, initial.snapshot, block, comm, conserved, primitives, gas);
+        initial_step = initialize_from_snapshot(exec, initial.snapshot, block, comm, conserved, primitives, gas);
     }
 
     Solver solver(host, mesh_view, connectivity.view(), geometry.view(), device.halo_plan(),
@@ -217,16 +221,57 @@ int solve(const Options& options, mpi::CommView comm) {
                          program, degrees[0], degrees[1], degrees[2]);
     }
 
-    const auto result = solver.solve_steady(boundary, [&](int index, const fs::IterationResult& iteration) {
+    const auto observe = [&](int index, const fs::IterationResult& iteration) {
         if (settings.measure_iteration_time) report_iteration(index, iteration, comm);
-    });
-    if (write_output)
-        write_solution(exec, output_directory / (std::string{flow_name} + ".h5"), primitives, conserved,
-                       block, static_cast<std::uint64_t>(result.updates), comm);
+    };
+    const std::string final_name = std::string{flow_name} + ".h5";
+    if (!settings.time) {
+        const auto result = solver.solve_steady(boundary, observe);
+        if (write_output)
+            write_solution(exec, output_directory / final_name, primitives, conserved, block,
+                           {static_cast<std::uint64_t>(result.updates), 0, 0}, comm);
+        if (root)
+            std::fprintf(stderr, "KRONA %s: %s after %d updates, spatial residual %.9e -> %.9e\n",
+                         program, result.converged ? "converged" : "iteration limit reached", result.updates,
+                         result.initial_residual, result.final_residual);
+        return EXIT_SUCCESS;
+    }
+
+    const bool restarting = initial_step.dt > 0;
+    const std::uint64_t start_step = restarting ? initial_step.step : 0;
+    const auto steps = static_cast<std::uint64_t>(config.steps);
+    mpi::require(steps <= std::numeric_limits<std::uint64_t>::max() - start_step,
+                 "Flow: physical snapshot index overflow");
+    solver.initialize_history(restarting ? initial_step.time : 0.0);
+
+    const auto every = static_cast<std::uint64_t>(config.output_every);
+    std::uint64_t limited_steps = 0;
+    for (std::uint64_t index = 0; index < steps; ++index) {
+        const auto accepted = start_step + index + 1;
+        if (root && settings.measure_iteration_time)
+            std::fprintf(stderr, "KRONA %s: physical step %llu\n", program,
+                         static_cast<unsigned long long>(accepted));
+        const auto step = solver.advance(boundary, observe);
+        const auto& result = step.solve;
+        if (!result.converged) ++limited_steps;
+        if (root && options.verbosity != Verbosity::quiet) {
+            std::fprintf(stderr,
+                         "KRONA %s: accepted step=%llu time=%.17g scheme=%s, %s after %d updates, residual %.9e -> %.9e\n",
+                         program, static_cast<unsigned long long>(accepted), step.time,
+                         step.scheme == ct::TimeScheme::Bdf2 ? "bdf2" : "backward_euler",
+                         result.converged ? "converged" : "iteration limit reached", result.updates,
+                         result.initial_residual, result.final_residual);
+        }
+        const bool final = index + 1 == steps;
+        if (write_output && (final || (every > 0 && accepted % every == 0))) {
+            const auto name = every > 0 ? "step_" + std::to_string(accepted) + ".h5" : final_name;
+            write_solution(exec, output_directory / name, primitives, conserved, block,
+                           {accepted, step.time, settings.time->dt}, comm);
+        }
+    }
     if (root)
-        std::fprintf(stderr, "KRONA %s: %s after %d updates, spatial residual %.9e -> %.9e\n",
-                     program, result.converged ? "converged" : "iteration limit reached", result.updates,
-                     result.initial_residual, result.final_residual);
+        std::fprintf(stderr, "KRONA %s: completed %d physical step(s) at t=%.17g, %llu accepted at the iteration limit\n",
+                     program, config.steps, solver.time(), static_cast<unsigned long long>(limited_steps));
     return EXIT_SUCCESS;
 }
 

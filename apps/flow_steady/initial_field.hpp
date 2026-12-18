@@ -33,10 +33,22 @@ struct InitialField {
 };
 
 /// @brief Loads owned primitives and reconstructs both flow state packs with the current EOS.
+/// @tparam Exec Execution space used by the state fields.
+/// @tparam Conserved Pack of owned conservative values to initialize.
+/// @tparam Primitives Pack of primitive values including the owned prefix.
+/// @tparam EOS Equation of state used for the conversion.
+/// @param exec Execution instance used to upload and initialize the fields.
+/// @param path Decomposition-bound HDF5 snapshot.
+/// @param block Local mesh block layout.
+/// @param comm Communicator shared by the snapshot readers.
+/// @param conserved Writable owned conserved values.
+/// @param primitives Writable primitive values.
+/// @param eos Equation of state shared with the solver.
+/// @return Physical metadata stored in the snapshot.
 template<class Exec, class Conserved, class Primitives, class EOS>
-void initialize_from_snapshot(const Exec& exec, const std::filesystem::path& path,
-                              const io::solver_mesh::BlockLayout& block, mpi::CommView comm,
-                              Conserved conserved, Primitives primitives, EOS eos) {
+io::solver_fields::Step initialize_from_snapshot(const Exec& exec, const std::filesystem::path& path,
+                                                 const io::solver_mesh::BlockLayout& block, mpi::CommView comm,
+                                                 Conserved conserved, Primitives primitives, EOS eos) {
     using Real = typename Conserved::value_type;
     using Values = Kokkos::View<Real*, typename Exec::memory_space>;
     const auto count = conserved.size();
@@ -52,7 +64,7 @@ void initialize_from_snapshot(const Exec& exec, const std::filesystem::path& pat
         InitialSnapshotField<Real>{"velocity", 3, {u.data(), u.extent(0)}},
         InitialSnapshotField<Real>{"temperature", 1, {t.data(), t.extent(0)}},
     };
-    read_initial_snapshot<Real>(path, block, comm, fields);
+    const auto step = read_initial_snapshot<Real>(path, block, comm, fields);
     Kokkos::deep_copy(exec, pressure, p);
     Kokkos::deep_copy(exec, velocity, u);
     Kokkos::deep_copy(exec, temperature, t);
@@ -60,6 +72,7 @@ void initialize_from_snapshot(const Exec& exec, const std::filesystem::path& pat
         return flow::Primitive<Real, true>{pressure(cell),
             {velocity(3 * cell), velocity(3 * cell + 1), velocity(3 * cell + 2)}, temperature(cell)};
     });
+    return step;
 }
 
 } // namespace krona::apps::flow_steady

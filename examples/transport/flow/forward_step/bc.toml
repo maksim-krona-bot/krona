@@ -1,0 +1,27 @@
+# The patch IDs and names follow mesh.toml. All conditions are constant.
+
+[[boundary_condition]]
+patch_id = 0
+name = "inlet"
+type = "SUPERSONIC_INLET"
+pressure = 100000.0                                    # Absolute pressure in Pa.
+temperature = 300.0                                    # Static temperature in K.
+mach = 3.0
+direction = [1.0, 0.0, 0.0]                            # Along the tunnel.
+
+[[boundary_condition]]
+patch_id = 1
+name = "outlet"
+type = "SUPERSONIC_OUTLET"
+allow_subsonic = true                                   # Extrapolate if a reflected shock slows the outflow locally.
+
+[[boundary_condition]]
+patch_id = 2
+name = "walls"
+type = "SLIP_WALL"
+velocity = [0.0, 0.0, 0.0]                              # Stationary tunnel and step.
+
+[[boundary_condition]]
+patch_id = 3
+name = "symmetry"
+type = "SYMMETRY"                                       # Both extrusion planes.

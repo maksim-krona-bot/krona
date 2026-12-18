@@ -30,14 +30,14 @@ auto boundary_correction(const Gradients& output) {
 /// @brief Fills physical boundary slots and computes gradients on owned cells.
 /// Viscous runs update the boundary slots using the first gradient and recompute the gradient.
 /// The caller exchanges gradient ghosts before assembling interface fluxes.
-template<class Boundary, class Primitive, class Gradient, class Q, class G, class Properties, class Status>
+template<class Boundary, class Primitive, class Gradient, class Q, class G, class Properties, class Status, class Real>
 void prepare_gradients(const Boundary& boundary, Primitive primitive, const Gradient& gradient,
-                       const Q& q, const G& output, const Properties& properties, bool viscous, Status& status) {
+                       const Q& q, const G& output, const Properties& properties, bool viscous, Status& status, Real time) {
     namespace ph = boundary::physical;
     using Components = std::make_index_sequence<Q::components>;
     if (!viscous) {
         status.begin_async();
-        boundary.apply_async(primitive, status);
+        boundary.apply_async(primitive, status, boundary::scalar::NoFluxLaw{}, ph::Corrections<>{}, time);
         status.check();
         apply_gradients(gradient, q, output, Components{});
         return;
@@ -45,7 +45,7 @@ void prepare_gradients(const Boundary& boundary, Primitive primitive, const Grad
 
     const transport::viscous::WallHeatFlux heat{q, properties};
     status.begin_async();
-    boundary.apply_async(primitive, status, heat);
+    boundary.apply_async(primitive, status, heat, ph::Corrections<>{}, time);
     status.check();
     apply_gradients(gradient, q, output, Components{});
 
@@ -53,7 +53,7 @@ void prepare_gradients(const Boundary& boundary, Primitive primitive, const Grad
         ph::VectorCorrection{boundary_correction<1>(output), boundary_correction<2>(output), boundary_correction<3>(output)},
                                       boundary_correction<4>(output)};
     status.begin_async();
-    boundary.apply_async(primitive, status, heat, corrections);
+    boundary.apply_async(primitive, status, heat, corrections, time);
     status.check();
     apply_gradients(gradient, q, output, Components{});
 }

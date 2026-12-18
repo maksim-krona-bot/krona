@@ -45,7 +45,7 @@ template<class Exec, class Scalar, class Pack>
 [[nodiscard]] std::array<double, 5> pack_residual(const Exec& exec, mpi::CommView comm, Pack residual,
                                                   linalg::Vector<Scalar, Exec>& rhs) {
     static_assert(Pack::components == 5);
-    mpi::require(rhs.local_size() == 5 * residual.size(), "Steady flow: RHS and residual sizes disagree");
+    mpi::require(rhs.local_size() == 5 * residual.size(), "Flow: RHS and residual sizes disagree");
     Kokkos::Array<double, 5> local{};
     using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
     mpi::guarded([&] {

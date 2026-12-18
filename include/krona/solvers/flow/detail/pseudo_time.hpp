@@ -54,66 +54,61 @@ KOKKOS_INLINE_FUNCTION Real face_distance(Mesh mesh, std::size_t face, std::size
     return static_cast<Real>((xn - xo).dot(on_owner ? n : -n));
 }
 
-/// @brief Adds V/dtau to each component of the owned diagonal block.
-/// Target comes from transport::make_block_assembly_view. The acoustic and molecular face sums give V/dtau directly.
-template<class Exec, class Target, class Views, class EOS, class Real, class Diffusion = InviscidScale>
-void add_pseudo_time_diagonal(const Exec& exec, mesh::device::MeshView<typename Exec::memory_space> mesh,
-                             mesh::device::AuxConnectivityView<typename Exec::memory_space> connectivity,
-                             Target target, Views primitive, EOS eos, Real cfl, Diffusion diffusion = {}) {
-    using CellPolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
-    const auto blocks = target.blocks;
-    const auto diagonal = target.entries.diagonal;
-    std::size_t invalid = 0;
-    Kokkos::parallel_reduce("flow_solver/pseudo_time", CellPolicy(exec, 0, static_cast<std::size_t>(mesh.sizes.n_own)),
-        KOKKOS_LAMBDA(std::size_t cell, std::size_t& bad) {
-            const auto& geometry = mesh.geometry;
-            const auto state = primitive.template read<Real>(cell);
-            thermodynamics::AcousticState<Real> thermo;
-            if (!eos.try_acoustic_from_pT(state.pressure, state.temperature, thermo)) {
-                ++bad;
-                return;
-            }
-            Real spectral_sum = 0;
-            const Real diffusivity = diffusion(state, thermo);
-            if (!Kokkos::isfinite(diffusivity) || diffusivity < Real{0}) {
-                ++bad;
-                return;
-            }
-            for (auto k = connectivity.cell_faces_offsets(cell); k < connectivity.cell_faces_offsets(cell + 1); ++k) {
-                const std::size_t face = static_cast<std::size_t>(connectivity.cell_faces(k));
-                const ri::Vector<Real> normal{static_cast<Real>(geometry.face_normal_x(face)),
-                                              static_cast<Real>(geometry.face_normal_y(face)),
-                                              static_cast<Real>(geometry.face_normal_z(face))};
-                Real speed = Kokkos::abs(state.velocity.dot(normal)) + thermo.sound_speed;
-                if constexpr (!std::is_same_v<Diffusion, InviscidScale>) {
-                    const Real distance = face_distance<Real>(mesh, face, cell);
-                    if (!(distance > Real{0}) || !Kokkos::isfinite(distance)) {
-                        ++bad;
-                        return;
-                    }
-                    speed += Real{2} * diffusivity / distance;
-                }
-                spectral_sum += static_cast<Real>(geometry.face_area(face)) * speed;
-            }
+/// @brief Computes the diagonal coefficient for a local backward Euler pseudo-time update.
+/// The face spectral sum gives V/dtau directly. A transient step also contributes w[0]*V.
+/// @tparam Mesh Device mesh descriptor supplying face geometry and cell volumes.
+/// @tparam Connectivity Device cell-to-face incidence descriptor.
+/// @tparam Views Device descriptor supplying cell-centred primitives.
+/// @tparam EOS Device-callable equation of state for the acoustic scale.
+/// @tparam Real Arithmetic type of the spatial spectral sum.
+/// @tparam Diffusion Policy supplying the molecular diffusivity scale.
+template<class Mesh, class Connectivity, class Views, class EOS, class Real, class Diffusion>
+struct PseudoTimeDiagonal {
+    using Sum = std::common_type_t<Real, SolverReal>; ///< Precision used to combine diagonal contributions.
+    Mesh mesh;                                        ///< Mesh geometry for the same local cell order as the matrix.
+    Connectivity connectivity;                        ///< Incident faces for each owned cell.
+    Views primitive;                                  ///< Current primitive values at cell centres.
+    EOS eos;                                          ///< Equation of state used for the sound speed.
+    Real cfl;                                         ///< Positive pseudo-time CFL.
+    Sum physical_weight;                              ///< New-time derivative weight, zero for steady assembly.
+    Diffusion diffusion;                              ///< Inviscid or molecular spectral scale.
 
-            using Sum = std::common_type_t<Real, SolverReal>;
-            constexpr Sum limit = static_cast<Sum>(Kokkos::finite_max_v<SolverReal>);
-            const Sum shift = static_cast<Sum>(spectral_sum) / static_cast<Sum>(cfl);
-            if (!(shift > Sum{0}) || !(shift <= limit) || !(static_cast<SolverReal>(shift) > SolverReal{0})) {
-                ++bad;
-                return;
-            }
-            const auto entry = diagonal(cell);
-            for (std::size_t component = 0; component < 5; ++component) {
-                const Sum next = static_cast<Sum>(blocks(entry, component, component)) + shift;
-                if (!Kokkos::isfinite(next) || Kokkos::abs(next) > limit) {
-                    ++bad;
-                    return;
+    /// @brief Returns this owned cell's diagonal contribution or NaN for invalid inputs.
+    /// @param cell Local index of the owned cell.
+    KOKKOS_INLINE_FUNCTION Sum operator()(std::size_t cell) const {
+        const auto& geometry = mesh.geometry;
+        const auto state = primitive.template read<Real>(cell);
+        thermodynamics::AcousticState<Real> thermo;
+        if (!eos.try_acoustic_from_pT(state.pressure, state.temperature, thermo)) {
+            return Kokkos::quiet_NaN_v<Sum>;
+        }
+        Real spectral_sum = 0;
+        const Real diffusivity = diffusion(state, thermo);
+        if (!Kokkos::isfinite(diffusivity) || diffusivity < Real{0}) {
+            return Kokkos::quiet_NaN_v<Sum>;
+        }
+        for (auto k = connectivity.cell_faces_offsets(cell); k < connectivity.cell_faces_offsets(cell + 1); ++k) {
+            const std::size_t face = static_cast<std::size_t>(connectivity.cell_faces(k));
+            const ri::Vector<Real> normal{static_cast<Real>(geometry.face_normal_x(face)),
+                                          static_cast<Real>(geometry.face_normal_y(face)),
+                                          static_cast<Real>(geometry.face_normal_z(face))};
+            Real speed = Kokkos::abs(state.velocity.dot(normal)) + thermo.sound_speed;
+            if constexpr (!std::is_same_v<Diffusion, InviscidScale>) {
+                const Real distance = face_distance<Real>(mesh, face, cell);
+                if (!(distance > Real{0}) || !Kokkos::isfinite(distance)) {
+                    return Kokkos::quiet_NaN_v<Sum>;
                 }
-                blocks(entry, component, component) = static_cast<SolverReal>(next);
+                speed += Real{2} * diffusivity / distance;
             }
-        }, invalid);
-    mpi::require(invalid == 0, "Steady flow: invalid pseudo-time diagonal");
-}
+            spectral_sum += static_cast<Real>(geometry.face_area(face)) * speed;
+        }
+
+        const Sum pseudo = static_cast<Sum>(spectral_sum) / static_cast<Sum>(cfl);
+        if (!Kokkos::isfinite(pseudo) || !(pseudo > Sum{0}))
+            return Kokkos::quiet_NaN_v<Sum>;
+        if (physical_weight == Sum{0}) return pseudo;
+        return pseudo + physical_weight * static_cast<Sum>(mesh.geometry.cell_volume(cell));
+    }
+};
 
 } // namespace krona::solvers::flow::detail

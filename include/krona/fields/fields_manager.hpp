@@ -45,7 +45,7 @@ public:
     /// queued on execution_space().
     template<class T = StorageReal, int Components = 1, class Layout = Kokkos::LayoutLeft>
     auto add_field_async(const std::string& name, FieldLocation location,
-                   FieldInitialization initialization = FieldInitialization::Zero) {
+                         FieldInitialization initialization = FieldInitialization::Zero) {
         mpi::require(location != FieldLocation::Custom, "Custom fields require an explicit size");
         return add_field_async<T, Components, Layout>(name, entity_count(location), location, initialization);
     }
@@ -61,13 +61,13 @@ public:
     /// @return Writable view that borrows the new field from this manager.
     template<class T = StorageReal, int Components = 1, class Layout = Kokkos::LayoutLeft>
     auto add_field_async(const std::string& name, std::size_t count, FieldLocation location,
-                   FieldInitialization initialization = FieldInitialization::Zero) {
+                         FieldInitialization initialization = FieldInitialization::Zero) {
         if (name.empty()) detail::field_error(name, "empty field name");
         if (registry_.contains(name)) detail::field_error(name, "duplicate field");
-        if (location != FieldLocation::Custom && count != entity_count(location))
-            detail::field_error(name, "size does not match field location");
-        mpi::require(initialization == FieldInitialization::Zero ||
-                     initialization == FieldInitialization::Uninitialized, "Fields: invalid initialization mode");
+        if (location != FieldLocation::Custom && count != entity_count(location)) detail::field_error(name, "size does not match field location");
+        mpi::require(initialization == FieldInitialization::Zero || initialization == FieldInitialization::Uninitialized, 
+                     "Fields: invalid initialization mode");
+
         using Storage = FieldStorage<T, Components, Exec, Layout>;
         auto field = std::make_unique<Storage>(name, count, location, exec_);
         auto* storage = field.get();
@@ -150,10 +150,12 @@ public:
         const auto it = registry_.find(name);
         return it == registry_.end() ? nullptr : it->second.get();
     }
+
     /// @brief Checks whether a field with the given name is registered.
     /// @param name Field name to look up on the host.
     /// @return True if the name exists in this manager.
     [[nodiscard]] bool has_field(const std::string& name) const noexcept { return registry_.contains(name); }
+    
     /// @brief Returns the entity count, or zero for a missing name. Use has_field to identify empty fields.
     /// @param name Field name to look up on the host.
     /// @return Entity count of the field, or 0 if the name is missing.
@@ -226,8 +228,7 @@ private:
         switch (location) {
         case FieldLocation::OwnCell: return sizes_.own_cells;
         case FieldLocation::Cell: return sizes_.cells;
-        // The caller maps each boundary face to a slot after the owned and ghost cells.
-        case FieldLocation::CellExtnd: return sizes_.cells + sizes_.bfaces;
+        case FieldLocation::CellExtnd: return sizes_.cells + sizes_.bfaces; // The caller maps each boundary face to a slot after the owned and ghost cells.
         case FieldLocation::Face: return sizes_.faces;
         case FieldLocation::Node: return sizes_.nodes;
         case FieldLocation::Custom: break;

@@ -10,7 +10,7 @@ namespace krona::fields {
 /// @brief Borrows one component across entities using a pointer and a stride.
 /// @tparam T Type of one value, including const for a read-only component.
 /// @tparam Space Kokkos memory space where data points.
-/// @details The caller supplies valid indices and keeps the allocation alive.
+/// @details Does not own memory; the underlying buffer must outlive this descriptor.
 template<class T, class Space>
 struct ComponentDescriptor {
     using value_type = T;
@@ -20,7 +20,7 @@ struct ComponentDescriptor {
     std::size_t stride = 1; ///< Distance from one entity's value to the next, measured in elements of type T.
 
     /// @brief Returns the value for one entity using the stored stride.
-    /// @param i Zero-based entity index within the backing allocation.
+    /// @param i Zero-based entity index.
     /// @return Reference to the entity's value.
     KOKKOS_INLINE_FUNCTION T& operator()(std::size_t i) const { return data[i*stride]; }
 };
@@ -31,10 +31,10 @@ struct ComponentDescriptor {
 /// @return A descriptor that borrows the values for use in a kernel.
 template<class View>
 [[nodiscard]] auto descriptor_from_view(View view) {
-    static_assert(Kokkos::is_view<View>::value && View::rank == 1,
-                  "Fields: a packed Kokkos view must have rank one");
+    static_assert(Kokkos::is_view<View>::value && View::rank == 1, "Fields: a packed Kokkos view must have rank one");
     mpi::require(view.extent(0) == 0 || (view.data() != nullptr && view.stride(0) > 0),
                  "Fields: invalid packed component storage");
+                 
     return ComponentDescriptor<typename View::value_type, typename View::memory_space>{view.data(), view.stride(0)};
 }
 

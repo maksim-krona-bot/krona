@@ -13,9 +13,8 @@ namespace krona::fields {
 
 namespace detail {
 
-// The index gives each component its own slot, even when the descriptor types match.
-// Kernels carry just these slots. std::tuple below is used only to look up a type.
 /// @brief Base slot storing one component descriptor under a unique compile-time index.
+/// The index gives each component its own slot, even when the descriptor types match.
 /// @tparam I Zero-based component index in the pack.
 /// @tparam Component ComponentDescriptor type for slot I.
 template<std::size_t I, class Component>
@@ -216,6 +215,7 @@ template<class... Components>
 ComponentPack(std::size_t, Components...) -> ComponentPack<Components...>;
 
 namespace detail {
+
 /// @brief Builds a ComponentPack by extracting descriptors for flattened component indices I.
 /// @tparam I Zero-based flattened component indices across inputs.
 /// @tparam Inputs Types of the views or packs being combined.
@@ -225,6 +225,7 @@ namespace detail {
 template<std::size_t... I, class... Inputs>
 auto make_component_pack(std::size_t extent, std::index_sequence<I...>, const Inputs&... inputs)
 { return ComponentPack{extent, descriptor_from_view(packed_input_component<I>(inputs...))...}; }
+
 } // namespace detail
 
 /// @brief Borrows components in argument order, keeping the order within each input.

@@ -41,6 +41,7 @@ public:
 
     /// @brief Constructs an empty view that does not refer to any allocation.
     KOKKOS_INLINE_FUNCTION FieldView() = default;
+
     /// @brief Borrows an existing Kokkos array with the matching type, shape and layout.
     /// @param data Unmanaged Kokkos view descriptor to wrap.
     KOKKOS_INLINE_FUNCTION explicit FieldView(view_type data) : data_(data) {}
@@ -140,12 +141,14 @@ private:
 /// @tparam Layout Memory layout of the borrowed array.
 template<class T, class Space = execution::MemorySpace, class Layout = Kokkos::LayoutLeft>
 using ScalarView = FieldView<T, 1, Space, Layout>;
+
 /// @brief FieldView for an x, y, z vector per entity.
 /// @tparam T Type of one value, including const for read-only access.
 /// @tparam Space Kokkos memory space where the values live.
 /// @tparam Layout Memory layout of the borrowed array.
 template<class T, class Space = execution::MemorySpace, class Layout = Kokkos::LayoutLeft>
 using VectorView = FieldView<T, 3, Space, Layout>;
+
 /// @brief FieldView for a full 3x3 tensor per entity.
 /// @tparam T Type of one value, including const for read-only access.
 /// @tparam Space Kokkos memory space where the values live.

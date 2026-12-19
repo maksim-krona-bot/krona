@@ -62,18 +62,23 @@ public:
     /// @param location Metadata describing what each entry represents.
     AbstractField(std::string name, FieldLocation location) : name_(std::move(name)), location_(location) {}
     virtual ~AbstractField() = default;
+
     /// @brief Returns the field name.
     /// @return Non-owning view of the stored name.
     [[nodiscard]] std::string_view name() const noexcept { return name_; }
+
     /// @brief Returns the location tag supplied at construction.
     /// @return FieldLocation describing what each entry represents.
     [[nodiscard]] FieldLocation location() const noexcept { return location_; }
+
     /// @brief Returns the number of entities in the field.
     /// @return Entity count, not counting components separately.
     [[nodiscard]] virtual std::size_t size() const noexcept = 0;
+
     /// @brief Returns the number of values per entity.
     /// @return Fixed component count.
     [[nodiscard]] virtual int component_count() const noexcept = 0;
+
     /// @brief Returns the allocated value bytes including padding.
     /// @return Buffer footprint in bytes, excluding host metadata.
     [[nodiscard]] virtual std::size_t byte_size() const noexcept = 0;
@@ -112,8 +117,7 @@ public:
         : AbstractField(std::move(name), location) {
         execution::require_kokkos();
         constexpr std::size_t bytes_per_entity = sizeof(T) * static_cast<std::size_t>(Components);
-        mpi::require(count <= std::numeric_limits<std::size_t>::max() / bytes_per_entity,
-                     "Field allocation size overflows size_t");
+        mpi::require(count <= std::numeric_limits<std::size_t>::max() / bytes_per_entity, "Field allocation size overflows size_t");
         buffer_ = buffer_type(Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, std::string{this->name()}), count);
     }
 

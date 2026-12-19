@@ -9,7 +9,7 @@ namespace krona::fields {
 
 /// @brief Owns named fields and looks them up on the host before kernels use their views.
 /// @tparam Exec Kokkos execution space for the fields. Its memory space holds their values.
-/// Adding fields preserves existing views. Complete kernels and copies before destroying the manager.
+/// @details Adding fields preserves existing views. Complete kernels and copies before destroying the manager.
 template<class Exec = execution::ExecutionSpace>
 class FieldsManager {
 public:
@@ -28,8 +28,10 @@ public:
     FieldsManager& operator=(FieldsManager&&) = delete;
 
     /// @brief Returns the instance to use when queueing dependent kernels.
+    /// @return Reference to the manager's execution-space instance.
     [[nodiscard]] const Exec& execution_space() const noexcept { return exec_; }
     /// @brief Returns a copy of the local counts the manager was created with.
+    /// @return FieldSizes stored by this manager.
     [[nodiscard]] FieldSizes sizes() const noexcept { return sizes_; }
 
     /// @brief Creates a mesh field using the count associated with its location.
@@ -91,6 +93,11 @@ public:
         return it == registry_.end() ? nullptr : dynamic_cast<Storage*>(it->second.get());
     }
     /// @brief Same lookup as the mutable overload, with a pointer to const storage.
+    /// @tparam T Registered scalar type, using the original non-const type.
+    /// @tparam Components Registered number of values per entity.
+    /// @tparam Layout Registered Kokkos layout.
+    /// @param name Field name to look up on the host.
+    /// @return Pointer to const matching storage, or nullptr.
     template<class T = StorageReal, int Components = 1, class Layout = Kokkos::LayoutLeft>
     [[nodiscard]] const auto* find_field(const std::string& name) const noexcept {
         using Storage = FieldStorage<T, Components, Exec, Layout>;
@@ -103,6 +110,7 @@ public:
     /// @tparam Components Registered number of values per entity.
     /// @tparam Layout Registered Kokkos layout.
     /// @param name Field name to resolve on the host before passing the view to a kernel.
+    /// @return Writable view borrowing the registered field.
     template<class T = StorageReal, int Components = 1, class Layout = Kokkos::LayoutLeft>
     [[nodiscard]] auto get_field_view(const std::string& name) {
         auto* field = find_field<T, Components, Layout>(name);
@@ -110,7 +118,11 @@ public:
         return field->view();
     }
     /// @brief Looks up the field as above and returns a read-only view.
-    /// Use the registered non-const scalar type for T, even through a const manager.
+    /// @tparam T Registered non-const scalar type, even through a const manager.
+    /// @tparam Components Registered number of values per entity.
+    /// @tparam Layout Registered Kokkos layout.
+    /// @param name Field name to resolve on the host before passing the view to a kernel.
+    /// @return Read-only view borrowing the registered field.
     template<class T = StorageReal, int Components = 1, class Layout = Kokkos::LayoutLeft>
     [[nodiscard]] auto get_field_view(const std::string& name) const {
         const auto* field = find_field<T, Components, Layout>(name);
@@ -132,12 +144,19 @@ public:
     }
 
     /// @brief Returns a read-only pointer to the field's metadata, or nullptr if the name is missing.
+    /// @param name Field name to look up on the host.
+    /// @return Pointer to the field's AbstractField metadata, or nullptr.
     [[nodiscard]] const AbstractField* get_field(const std::string& name) const noexcept {
         const auto it = registry_.find(name);
         return it == registry_.end() ? nullptr : it->second.get();
     }
+    /// @brief Checks whether a field with the given name is registered.
+    /// @param name Field name to look up on the host.
+    /// @return True if the name exists in this manager.
     [[nodiscard]] bool has_field(const std::string& name) const noexcept { return registry_.contains(name); }
     /// @brief Returns the entity count, or zero for a missing name. Use has_field to identify empty fields.
+    /// @param name Field name to look up on the host.
+    /// @return Entity count of the field, or 0 if the name is missing.
     [[nodiscard]] std::size_t get_field_size(const std::string& name) const noexcept {
         const auto* field = get_field(name);
         return field ? field->size() : 0;
@@ -148,6 +167,7 @@ public:
     /// @tparam Components Registered number of values per entity.
     /// @tparam Layout Registered Kokkos layout.
     /// @param name Field whose shape and layout the buffer should match.
+    /// @return Independent uninitialized host mirror matching the field's shape and layout.
     template<class T = StorageReal, int Components = 1, class Layout = Kokkos::LayoutLeft>
     [[nodiscard]] auto create_host_buffer(const std::string& name) const {
         const auto* field = find_field<T, Components, Layout>(name);
@@ -195,10 +215,13 @@ public:
     void fence() const { exec_.fence("KRONA fields: synchronization"); }
 
 private:
-    FieldSizes sizes_;
-    Exec exec_;
-    std::unordered_map<std::string, std::unique_ptr<AbstractField>> registry_;
+    FieldSizes sizes_;                                                         ///< Fixed local entity counts for mesh-associated fields.
+    Exec exec_;                                                                ///< Execution-space instance used for allocations, fills and copies.
+    std::unordered_map<std::string, std::unique_ptr<AbstractField>> registry_; ///< Owned field storage keyed by unique field name.
 
+    /// @brief Maps a mesh-associated FieldLocation to its fixed local entity count.
+    /// @param location Location other than Custom.
+    /// @return Entity count derived from sizes_.
     [[nodiscard]] std::size_t entity_count(FieldLocation location) const noexcept {
         switch (location) {
         case FieldLocation::OwnCell: return sizes_.own_cells;

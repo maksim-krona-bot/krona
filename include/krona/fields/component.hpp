@@ -10,16 +10,18 @@ namespace krona::fields {
 /// @brief Borrows one component across entities using a pointer and a stride.
 /// @tparam T Type of one value, including const for a read-only component.
 /// @tparam Space Kokkos memory space where data points.
-/// The caller supplies valid indices and keeps the allocation alive.
+/// @details The caller supplies valid indices and keeps the allocation alive.
 template<class T, class Space>
 struct ComponentDescriptor {
     using value_type = T;
     using memory_space = Space;
 
-    T* data = nullptr;
-    /// Distance from one entity's value to the next, measured in elements of type T.
-    std::size_t stride = 1;
+    T* data = nullptr;      ///< Pointer to the first entity's value in Space.
+    std::size_t stride = 1; ///< Distance from one entity's value to the next, measured in elements of type T.
 
+    /// @brief Returns the value for one entity using the stored stride.
+    /// @param i Zero-based entity index within the backing allocation.
+    /// @return Reference to the entity's value.
     KOKKOS_INLINE_FUNCTION T& operator()(std::size_t i) const { return data[i*stride]; }
 };
 

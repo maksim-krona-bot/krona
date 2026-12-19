@@ -12,9 +12,12 @@ namespace detail {
 /// @tparam ToDofs True to write the DOF vector, false to write the field components.
 template<class Pack, class Dofs, bool ToDofs>
 struct DofTransfer {
-    Pack fields;
-    Dofs dofs;
+    Pack fields; ///< Packed field components serving as source or destination.
+    Dofs dofs;   ///< Flat cell-major DOF vector serving as destination or source.
 
+    /// @brief Copies component C for one cell, converting to the destination scalar type.
+    /// @tparam C Zero-based component index in Pack.
+    /// @param cell Zero-based cell index in the leading cell range.
     template<std::size_t C>
     KOKKOS_INLINE_FUNCTION void copy(std::size_t cell) const {
         // The DOF vector stores all components of each cell together.
@@ -29,15 +32,29 @@ struct DofTransfer {
         }
     }
 
-    // Expand the component copies at compile time so each one knows its scalar type.
+    /// @brief Copies every component index in C for one cell.
+    /// @tparam C Zero-based component indices covering [0, Pack::components).
+    /// @param cell Zero-based cell index in the leading cell range.
     template<std::size_t... C>
-    KOKKOS_INLINE_FUNCTION void copy_cell(std::size_t cell, std::index_sequence<C...>) const
-    { (copy<C>(cell), ...); }
+    KOKKOS_INLINE_FUNCTION void copy_cell(std::size_t cell, std::index_sequence<C...>) const {
+        // Expand the component copies at compile time so each one knows its scalar type.
+        (copy<C>(cell), ...);
+    }
 
+    /// @brief Executes the component copy for one cell in a Kokkos parallel_for.
+    /// @param cell Zero-based cell index in the leading cell range.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const
     { copy_cell(cell, std::make_index_sequence<Pack::components>{}); }
 };
 
+/// @brief Validates views and launches the pack/DOF transfer kernel in the requested direction.
+/// @tparam ToDofs True to copy from input into dofs, false to copy from dofs into input.
+/// @tparam Exec Kokkos execution space that can access both buffers.
+/// @tparam Input Field view, rank-one Kokkos view or component pack.
+/// @tparam Dofs Rank-one Kokkos view of the flat cell-major DOF vector.
+/// @param exec Execution-space instance used to launch the kernel.
+/// @param input Field or pack serving as source (ToDofs) or destination (!ToDofs).
+/// @param dofs Flat DOF vector whose length defines how many leading cells are copied.
 template<bool ToDofs, class Exec, class Input, class Dofs>
 void transfer_dofs(const Exec& exec, Input input, Dofs dofs) {
     execution::require_kokkos();
@@ -75,7 +92,7 @@ void transfer_dofs(const Exec& exec, Input input, Dofs dofs) {
 /// @param input Source of the values, in field or pack component order.
 /// @param dofs Destination. Its length must be a multiple of the component count
 /// and sets how many leading cells are copied.
-/// For two components and three cells, the output order is a(0), b(0), a(1), b(1), a(2), b(2).
+/// @details For two components and three cells, the output order is a(0), b(0), a(1), b(1), a(2), b(2).
 /// Use disjoint source and destination storage and keep both alive until the copy finishes.
 template<class Exec, class Input, class Dofs>
 void copy_to_dofs_async(const Exec& exec, Input input, Dofs dofs)
@@ -88,13 +105,19 @@ void copy_to_dofs_async(const Exec& exec, Input input, Dofs dofs)
 /// @param exec Instance used to queue the copy kernel.
 /// @param dofs Source in cell-major order, with a whole number of cells' worth of values.
 /// @param output Destination components. Each receives values converted to its own scalar type.
-/// Use disjoint destination components and DOF storage. Keep them alive until completion.
+/// @details Use disjoint destination components and DOF storage. Keep them alive until completion.
 template<class Exec, class Dofs, class Output>
 void copy_from_dofs_async(const Exec& exec, Dofs dofs, Output output)
 { detail::transfer_dofs<false>(exec, output, dofs); }
 
 /// @brief Queues copy_to_dofs_async and waits on exec before returning.
-/// Follow the DOF owner's own access rules when using a view from another module.
+/// @tparam Exec Kokkos execution space that can access both buffers.
+/// @tparam Input Field view, rank-one Kokkos view or component pack.
+/// @tparam Dofs Type of the writable rank-one Kokkos view that receives the values.
+/// @param exec Instance used to queue and fence the copy kernel.
+/// @param input Source of the values, in field or pack component order.
+/// @param dofs Destination whose length must be a multiple of the component count.
+/// @details Follow the DOF owner's own access rules when using a view from another module.
 template<class Exec, class Input, class Dofs>
 void copy_to_dofs(const Exec& exec, Input input, Dofs dofs) {
     copy_to_dofs_async(exec, input, dofs);
@@ -102,7 +125,13 @@ void copy_to_dofs(const Exec& exec, Input input, Dofs dofs) {
 }
 
 /// @brief Queues copy_from_dofs_async and waits on exec before returning.
-/// Follow the DOF owner's own access rules when using a view from another module.
+/// @tparam Exec Kokkos execution space that can access both buffers.
+/// @tparam Dofs Type of the rank-one Kokkos view containing the DOFs.
+/// @tparam Output Writable field view, rank-one Kokkos view or component pack.
+/// @param exec Instance used to queue and fence the copy kernel.
+/// @param dofs Source in cell-major order, with a whole number of cells' worth of values.
+/// @param output Destination components. Each receives values converted to its own scalar type.
+/// @details Follow the DOF owner's own access rules when using a view from another module.
 template<class Exec, class Dofs, class Output>
 void copy_from_dofs(const Exec& exec, Dofs dofs, Output output) {
     copy_from_dofs_async(exec, dofs, output);

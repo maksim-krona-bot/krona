@@ -2,7 +2,7 @@
 
 #include <krona/execution/utils.hpp>
 #include <krona/fields/fields_view.hpp>
-#include <krona/mpi/error.hpp> 
+#include <krona/mpi/error.hpp>
 
 #include <cstdio>
 #include <limits>
@@ -24,7 +24,10 @@ enum class FieldLocation {
 };
 
 /// @brief Selects whether FieldsManager queues a fill with T{} or leaves the values untouched.
-enum class FieldInitialization { Zero, Uninitialized };
+enum class FieldInitialization {
+    Zero,         ///< Queue a fill with T{} across all entities and components.
+    Uninitialized ///< Leave allocated values unwritten until the caller populates them.
+};
 
 /// @brief Counts on this rank, supplied by the caller when constructing a FieldsManager.
 struct FieldSizes {
@@ -37,6 +40,10 @@ struct FieldSizes {
 
 namespace detail {
 
+/// @brief Formats a field error message and aborts through mpi::fatal().
+/// @param name Field name included in the diagnostic (truncated to 256 characters).
+/// @param reason Short description of the failure.
+/// @param where Call site reported in the fatal diagnostic.
 [[noreturn]] inline void field_error(std::string_view name, const char* reason,
                                      std::source_location where = std::source_location::current()) noexcept {
     char message[512]{};
@@ -50,19 +57,29 @@ namespace detail {
 /// @brief Common metadata for every field in the host registry.
 class AbstractField {
 public:
+    /// @brief Stores the field's name and location metadata.
+    /// @param name Field name kept by the registry.
+    /// @param location Metadata describing what each entry represents.
     AbstractField(std::string name, FieldLocation location) : name_(std::move(name)), location_(location) {}
     virtual ~AbstractField() = default;
+    /// @brief Returns the field name.
+    /// @return Non-owning view of the stored name.
     [[nodiscard]] std::string_view name() const noexcept { return name_; }
+    /// @brief Returns the location tag supplied at construction.
+    /// @return FieldLocation describing what each entry represents.
     [[nodiscard]] FieldLocation location() const noexcept { return location_; }
     /// @brief Returns the number of entities in the field.
+    /// @return Entity count, not counting components separately.
     [[nodiscard]] virtual std::size_t size() const noexcept = 0;
     /// @brief Returns the number of values per entity.
+    /// @return Fixed component count.
     [[nodiscard]] virtual int component_count() const noexcept = 0;
     /// @brief Returns the allocated value bytes including padding.
+    /// @return Buffer footprint in bytes, excluding host metadata.
     [[nodiscard]] virtual std::size_t byte_size() const noexcept = 0;
 private:
-    std::string name_;
-    FieldLocation location_;
+    std::string name_;       ///< Unique name of this field inside its manager.
+    FieldLocation location_; ///< Metadata describing what each entry represents.
 };
 
 /// @brief Owns the values for a single field in Exec::memory_space.
@@ -70,7 +87,7 @@ private:
 /// @tparam Components Number of values per entity, fixed at compile time.
 /// @tparam Exec Kokkos execution space for allocation and fills. Its memory space holds the values.
 /// @tparam Layout LayoutLeft groups values by component. LayoutRight groups them by entity.
-/// Complete kernels and copies that use the field before destroying the storage.
+/// @details Complete kernels and copies that use the field before destroying the storage.
 template<class T, int Components = 1, class Exec = execution::ExecutionSpace, class Layout = Kokkos::LayoutLeft>
 class FieldStorage final : public AbstractField {
     static_assert(Components > 0 && !std::is_const_v<T>);
@@ -105,16 +122,23 @@ public:
     FieldStorage(FieldStorage&&) = delete;
     FieldStorage& operator=(FieldStorage&&) = delete;
 
+    /// @brief Returns the number of entities in the field.
+    /// @return Entity count allocated in the backing buffer.
     [[nodiscard]] std::size_t size() const noexcept override { return buffer_.extent(0); }
+    /// @brief Returns the number of values per entity.
+    /// @return Compile-time Components count.
     [[nodiscard]] int component_count() const noexcept override { return Components; }
     /// @brief Returns the footprint of the value array, including any layout padding.
+    /// @return Buffer span multiplied by sizeof(T).
     [[nodiscard]] std::size_t byte_size() const noexcept override { return buffer_.span() * sizeof(T); }
 
     /// @brief Borrows a writable view. Keep this storage alive through completion of its users.
+    /// @return Unmanaged writable FieldView over the owned buffer.
     [[nodiscard]] view_type view() & noexcept { return view_type{typename view_type::view_type{buffer_}}; }
     [[nodiscard]] view_type view() && = delete;
 
     /// @brief Borrows a read-only view of the same allocation.
+    /// @return Unmanaged const FieldView over the owned buffer.
     [[nodiscard]] const_view_type view() const & noexcept { return const_view_type{typename const_view_type::view_type{buffer_}}; }
     [[nodiscard]] const_view_type view() const && = delete;
 
@@ -126,10 +150,11 @@ public:
     { Kokkos::deep_copy(exec, buffer_, value); }
 
     /// @brief Allocates an independent, uninitialized host buffer with matching layout.
+    /// @return Owning Kokkos host mirror with the same shape and layout as the field buffer.
     [[nodiscard]] auto create_host_buffer() const
     { return Kokkos::create_mirror(Kokkos::WithoutInitializing, buffer_); }
 private:
-    buffer_type buffer_;
+    buffer_type buffer_; ///< Owning Kokkos allocation in Exec::memory_space.
 };
 
 } // namespace krona::fields

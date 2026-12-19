@@ -21,35 +21,38 @@ namespace krona::halo {
 
 namespace detail {
 
-/// @brief Moves one component of one cell between the field and the buffer for its peer.
-/// @tparam Packing True to gather owned values for sending, false to write received ghost values.
-/// @tparam UnitStride True when every registered component stores consecutive cells contiguously.
-/// @tparam ComponentView View of the registered component pointers and strides.
-/// @tparam MapView View mapping send or receive slots to local cell IDs.
-/// @tparam PeerView View mapping each slot to a peer index in the segment table.
-/// @tparam SegmentView View of the start and cell count for each peer's part of the map.
-/// @tparam BufferView View of the packed values for this transfer direction.
+/// @brief Kokkos kernel that packs owned values into a send buffer or unpacks received ghost values.
+/// @tparam Packing True to pack owned cells for sending; false to write received ghost cells.
+/// @tparam UnitStride True when every registered component has stride 1 between neighboring cells.
+/// @tparam ComponentView View of ComponentDescriptor entries (pointer and stride) for each component.
+/// @tparam MapView View mapping each buffer slot to a local cell ID.
+/// @tparam PeerView View mapping each slot to its neighbor index in `segments`.
+/// @tparam SegmentView View holding each neighbor's offset and cell count in the map.
+/// @tparam BufferView Rank-1 view storing the packed values for this direction.
 template<bool Packing, bool UnitStride, class ComponentView, class MapView,
          class PeerView, class SegmentView, class BufferView>
 struct TransferKernel {
-    ComponentView fields;
-    MapView map;
-    PeerView peers;
-    SegmentView segments;
-    BufferView buffer;
-    std::size_t width;
+    ComponentView fields; ///< Pointers and strides of the registered components.
+    MapView map;          ///< Maps each send or receive slot to a local cell ID.
+    PeerView peers;       ///< Maps each slot to its neighbor index in segments.
+    SegmentView segments; ///< Offset and cell count for each neighbor's slice.
+    BufferView buffer;    ///< Packed message buffer for this direction.
+    std::size_t width;    ///< Number of registered scalar components.
 
+    /// @brief Copies one scalar value between field storage and the packed buffer.
+    /// @param c Component index in [0, width).
+    /// @param i Slot index in the send or receive map.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t c, std::size_t i) const {
-        // Find the component, peer and local cell for this map slot.
+        // Look up the component, neighbor slice, and local cell for this slot.
         const auto field = fields(c);
         const auto segment = segments(peers(i));
         const std::size_t cell = static_cast<std::size_t>(map(i));
 
-        // Each peer gets its own message. Within it, all cells of one component are adjacent.
-        // Skip the earlier peers, then the earlier components, then the earlier cells in this component.
+        // Each neighbor gets its own message, with values grouped by component inside it:
+        // skip earlier neighbors, then earlier components, then earlier cells of this component.
         const auto offset = segment.offset * width + c * segment.count + (i - segment.offset);
 
-        // The field may be strided, for example a single component of an AoS vector.
+        // Components can be strided (for example, one component of an AoS vector).
         const auto field_index = UnitStride ? cell : cell * field.stride;
         if constexpr (Packing) buffer(offset) = field.data[field_index];
         else field.data[field_index] = buffer(offset);
@@ -58,17 +61,17 @@ struct TransferKernel {
 
 } // namespace detail
 
-/// @brief Selects the memory that MPI uses for packed messages.
+/// @brief Chooses which memory MPI reads from and writes to for packed messages.
 enum class Transfer {
-    HostStaged,  ///< Use host buffers for MPI, copying packed values to and from device memory as needed.
-    DeviceDirect ///< Give MPI the packed buffers directly. MPI must support their memory space.
+    HostStaged,  ///< Always pass host buffers to MPI, copying to/from device memory when needed.
+    DeviceDirect ///< Pass device packed buffers straight to MPI (requires GPU-aware MPI).
 };
 
-/// @brief Updates registered ghost values using one packed message per peer and direction.
-/// Register components, call prepare(), then reuse the exchanger for each update.
-/// Keep the mesh maps, fields, communicator and runtimes alive for the life of the exchanger.
-/// @tparam T Mutable scalar type of every registered component, with a matching MPI datatype.
-/// @tparam Exec Kokkos execution space for packing and unpacking. Its memory space holds the packed buffers.
+/// @brief Exchanges registered ghost-cell values with neighbor ranks using one packed message per neighbor.
+/// @tparam T Non-const scalar type shared by all registered components; must have an `mpi::datatype<T>()` mapping.
+/// @tparam Exec Kokkos execution space used for packing, unpacking, and copies. Its memory space holds the packed buffers.
+/// @details Typical flow: register components, call prepare() once, then call exchange() (or start()/finish_async()/wait())
+/// on each step. Keep the mesh maps, fields, communicator, MPI, and Kokkos alive until this object is destroyed.
 template<class T = StorageReal, class Exec = execution::ExecutionSpace>
 class Exchange {
     static_assert(!std::is_const_v<T>);
@@ -87,22 +90,29 @@ class Exchange {
                         Kokkos::IndexType<std::size_t>>;
     static constexpr bool host_memory = std::is_same_v<memory_space, Kokkos::HostSpace>;
 
-    // MPI completion and completion of the ghost writes are separate steps.
-    enum class State { Idle, Communicating, Unpacking };
+    // MPI transfers and ghost-cell unpacking finish at separate times.
+    /// @brief Tracks where the current exchange round is.
+    enum class State {
+        Idle,          ///< Nothing in flight; safe to start a new exchange.
+        Communicating, ///< MPI sends and receives have been posted by start().
+        Unpacking      ///< MPI is done; receive copy/unpack kernel is still queued on exec_.
+    };
+
+    /// @brief Bookkeeping for one neighbor rank.
     struct Peer {
-        int rank = 0;
-        detail::Segment send, recv;
-        int send_values = 0, recv_values = 0;
+        int rank = 0;                         ///< Neighbor rank in comm_.
+        detail::Segment send, recv;           ///< Cell ranges in the send and receive maps.
+        int send_values = 0, recv_values = 0; ///< Number of scalar values passed to MPI_Isend and MPI_Irecv.
     };
 
 public:
-    /// @brief Borrows the cell maps and records the peer ranges for later exchanges.
-    /// @param mesh View with MeshData::Halo selected. Its maps give local owned and ghost cell IDs.
-    /// @param plan Host plan from the same mesh storage. Peer offsets are in cells and are copied here.
-    /// @param comm Live MPI communicator whose rank numbering matches the plan.
-    /// @param tag MPI tag shared by this exchange group across communicating ranks.
-    /// @param exec Instance used for setup, pack and unpack kernels, and staging copies.
-    /// @param transfer Memory to use for MPI buffers. HostStaged is the default.
+    /// @brief Creates an exchanger that borrows the mesh's halo maps and copies the neighbor layout.
+    /// @param mesh Mesh view built with MeshData::Halo; provides the send/receive cell ID maps.
+    /// @param plan Host halo plan from the same mesh storage. Offsets are in cells and are copied here.
+    /// @param comm Active MPI communicator matching the ranks in `plan`.
+    /// @param tag MPI tag used by all ranks in this exchange group.
+    /// @param exec Execution-space instance used for setup copies, packing, unpacking, and staging.
+    /// @param transfer Where MPI buffers live. Defaults to Transfer::HostStaged.
     Exchange(mesh::device::MeshView<memory_space> mesh, mesh::host::HaloPlanView plan,
              mpi::CommView comm, int tag, Exec exec, Transfer transfer = Transfer::HostStaged)
         : exec_(exec), comm_(comm), tag_(tag), transfer_(transfer),
@@ -117,7 +127,7 @@ public:
         int size = comm_.size(), flag = 0;
         int* tag_limit = nullptr;
         mpi::check(MPI_Comm_get_attr(comm_.native(), MPI_TAG_UB, &tag_limit, &flag), "MPI_Comm_get_attr");
-        // In the MPI world model, predefined environmental attributes are guaranteed on WORLD.
+        // MPI guarantees predefined attributes like MPI_TAG_UB on MPI_COMM_WORLD.
         if (flag == 0)
             mpi::check(MPI_Comm_get_attr(MPI_COMM_WORLD, MPI_TAG_UB, &tag_limit, &flag),
                        "MPI_Comm_get_attr(MPI_COMM_WORLD)");
@@ -130,7 +140,7 @@ public:
         mpi::require_offsets(plan.send_offsets, count, send_map_.extent(0));
         mpi::require_offsets(plan.recv_offsets, count, recv_map_.extent(0));
 
-        // Copy each peer's slice of the maps. The view of the host plan is only needed here.
+        // Copy each neighbor's map slice so the host plan view does not need to stay alive.
         peers_.reserve(count);
         std::vector<int> ranks;
         ranks.reserve(count);
@@ -151,14 +161,14 @@ public:
     Exchange(Exchange&&) = delete;
     Exchange& operator=(Exchange&&) = delete;
 
-    /// @brief Drains outstanding MPI and unpack work before releasing communication buffers.
+    /// @brief Waits for any in-flight MPI or unpack work before freeing buffers.
     ~Exchange() { if (state_ != State::Idle) wait(); }
 
-    /// @brief Registers every component of a writable field in its original order.
-    /// @tparam N Number of components per cell, for example 3 for a velocity field.
-    /// @tparam Space Kokkos memory space holding the field values. Exec must be able to access it.
-    /// @tparam Layout Kokkos layout of the field, which determines its component strides.
-    /// @param field View indexed by local cell ID, covering at least the owned and ghost cells.
+    /// @brief Registers all components of a writable field, in order (0..N-1).
+    /// @tparam N Number of components per cell (for example, 3 for velocity).
+    /// @tparam Space Kokkos memory space of the field; must be accessible from `Exec`.
+    /// @tparam Layout Kokkos layout of the field, used to get each component's stride.
+    /// @param field Field indexed by local cell ID, covering at least all owned and ghost cells.
     template<int N, class Space, class Layout>
     void add_field(fields::FieldView<T, N, Space, Layout> field) {
         static_assert(Kokkos::SpaceAccessibility<Exec, Space>::accessible, "Execution space cannot access this field");
@@ -170,10 +180,10 @@ public:
         for (int c = 0; c < N; ++c) add_component(field.component(c));
     }
 
-    /// @brief Registers every component of a pack in the order in which it appears in the pack.
-    /// @tparam Pack A component pack with mutable values all of type T in memory accessible to Exec.
-    /// @param pack Descriptors indexed by local cell ID, each covering at least the owned and ghost cells.
-    /// Communicating peers must register the same components in the same order.
+    /// @brief Registers all components of a pack in pack order.
+    /// @tparam Pack Homogeneous ComponentPack of mutable `T` values accessible from `Exec`.
+    /// @param pack Component pack indexed by local cell ID, covering at least all owned and ghost cells.
+    /// @details Neighbor ranks must register the same components in the same order.
     template<class Pack>
     void add_pack(const Pack& pack) {
         static_assert(Pack::components > 0);
@@ -188,9 +198,9 @@ public:
         add_pack_impl(pack, std::make_index_sequence<Pack::components>{});
     }
 
-    /// @brief Registers one writable scalar per cell, including a strided component of a vector.
-    /// @tparam View Rank-one Kokkos view of mutable T values in memory accessible to Exec.
-    /// @param component View covering all owned and ghost cells in local order. Keep its allocation alive.
+    /// @brief Registers one writable scalar component per cell (unit-stride or strided).
+    /// @tparam View Rank-1 Kokkos view of mutable `T` values accessible from `Exec`.
+    /// @param component View covering at least all owned and ghost cells. Must stay alive while this exchanger exists.
     template<class View>
     void add_component(View component) {
         static_assert(Kokkos::is_view<View>::value && View::rank == 1);
@@ -212,9 +222,9 @@ public:
         unit_stride_ = unit_stride_ && descriptor.stride == 1;
     }
 
-    /// @brief Checks local maps and prepares reusable buffers for subsequent exchanges.
-    /// Register at least one component before calling, including on ranks with no peers.
-    /// This closes registration and waits for the setup copies on execution_space().
+    /// @brief Validates the maps, allocates reusable buffers, and locks registration.
+    /// @details Call once after registering at least one component (even on ranks with no neighbors).
+    /// Waits for setup copies on execution_space() before returning.
     void prepare() {
         mpi::require(!prepared_, "Halo: prepare was already called");
         mpi::require(!registered_.empty(), "Halo: register at least one field");
@@ -235,8 +245,7 @@ public:
             peer.recv_values = static_cast<int>(recv);
         }
 
-        // Inspect map indices on the host. HostSpace mirrors reuse the maps.
-        // For device maps, wait for the copies before reading the temporary host mirrors.
+        // Check map indices on the host; device maps are copied to temporary mirrors first.
         auto send_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, Kokkos::HostSpace{}, send_map_);
         auto recv_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, Kokkos::HostSpace{}, recv_map_);
 
@@ -260,7 +269,7 @@ public:
         mpi::require(std::adjacent_find(destinations.begin(), destinations.end()) == destinations.end(),
                      "Halo: receive map contains duplicate ghost cells");
 
-        // Allocate the packed buffers in the execution space's memory for use by both kernels.
+        // Allocate packed send/receive buffers in Exec's memory space (and host staging if needed).
         send_ = buffer_type(Kokkos::view_alloc(exec_, Kokkos::WithoutInitializing, "halo/send"), send_values);
         recv_ = buffer_type(Kokkos::view_alloc(exec_, Kokkos::WithoutInitializing, "halo/recv"), recv_values);
         if constexpr (!host_memory) {
@@ -271,7 +280,7 @@ public:
                                               "halo/recv_host"), recv_values);
             }
         }
-        // Copy the component descriptors and build the per-direction tables used by the kernels.
+        // Upload component descriptors and build lookup tables for the pack/unpack kernels.
         components_ = components_type(Kokkos::view_alloc(exec_, Kokkos::WithoutInitializing,
                                       "halo/components"), width);
         auto components_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, components_);
@@ -285,17 +294,17 @@ public:
         prepared_ = true;
     }
 
-    /// @brief Posts receives, packs outgoing values, then posts sends.
-    /// When sending, this waits for packing and any host staging before MPI reads the buffer.
-    /// Finish producers on another execution-space instance before calling.
-    /// If the previous round is still marked as unpacking, this waits before reusing its buffers.
+    /// @brief Starts an exchange: posts receives, packs owned cells, and posts sends.
+    /// @details If there is outgoing data, waits for packing (and device-to-host staging, if used)
+    /// before calling MPI_Isend. If a previous unpack is still pending, waits for it first.
+    /// Any kernel writing to the registered fields on a different execution-space instance must finish beforehand.
     void start() {
         mpi::require(prepared_, "Halo: prepare must precede start");
         mpi::require(state_ != State::Communicating, "Halo: exchange is already active");
-        if (state_ == State::Unpacking) wait(); // The previous unpack may still be reading the receive buffer.
+        if (state_ == State::Unpacking) wait(); // Previous unpack may still be reading the receive buffer.
         state_ = State::Communicating;
         mpi::guarded([&](){
-            // Post receives first so peers can start sending while we pack our own values.
+            // Post receives first so neighbors can start sending while we pack.
             for (std::size_t p = 0; p < peers_.size(); ++p) {
                 const auto& peer = peers_[p];
                 if (peer.recv_values == 0) continue;
@@ -308,11 +317,11 @@ public:
                 if (unit_stride_) pack<true>(); else pack<false>();
                 if constexpr (!host_memory)
                     if (transfer_ == Transfer::HostStaged) Kokkos::deep_copy(exec_, send_host_, send_);
-                // MPI reads the packed pointer on its own, so finish packing and staging before sending.
+                // MPI reads the send buffer directly, so packing and staging must finish first.
                 exec_.fence("KRONA halo: send buffer ready for MPI");
             }
 
-            // MPI addresses the start of each peer's packed message in scalar entries.
+            // Offset into the packed send buffer is measured in scalar values.
             for (std::size_t p = 0; p < peers_.size(); ++p) {
                 const auto& peer = peers_[p];
                 if (peer.send_values == 0) continue;
@@ -323,20 +332,21 @@ public:
         });
     }
 
-    /// @brief Waits for both MPI sends and receives, then queues writes to the ghost cells.
-    /// Subsequent kernels on execution_space() see updated ghosts in order.
-    /// Call wait() before reading the ghosts on the host or using them on another instance.
+    /// @brief Waits for all MPI sends and receives to finish, then queues unpacking into ghost cells.
+    /// @details Blocks for MPI, then launches receive staging (if used) and the unpack kernel on execution_space().
+    /// Later kernels queued on the same instance see the updated ghosts automatically.
+    /// Call wait() before reading ghosts on the host or from another execution-space instance.
     void finish_async() {
         mpi::require(state_ == State::Communicating, "Halo: no active MPI exchange");
         mpi::guarded([&](){
-            // MPI must release the receive buffer before staging or unpacking reads it.
+            // Wait until MPI is done writing into the receive buffer before staging or unpacking.
             if (!requests_.empty())
                 mpi::check(MPI_Waitall(static_cast<int>(requests_.size()), requests_.data(),
                            MPI_STATUSES_IGNORE), "MPI_Waitall");
 
             if (recv_.extent(0) != 0) {
                 state_ = State::Unpacking;
-                // Queue any upload before the scatter so the kernel reads the received values.
+                // Queue the host-to-device copy before unpacking so the kernel reads the new values.
                 if constexpr (!host_memory)
                     if (transfer_ == Transfer::HostStaged) Kokkos::deep_copy(exec_, recv_, recv_host_);
                 if (unit_stride_) unpack<true>(); else unpack<false>();
@@ -344,8 +354,8 @@ public:
         });
     }
 
-    /// @brief Completes this exchange's MPI requests and ghost writes.
-    /// The execution-space fence runs when there is an unpack to finish.
+    /// @brief Finishes any active MPI requests and waits for ghost unpacking to complete.
+    /// @details Does nothing if the exchanger is already idle; only fences execution_space() when unpacking ran.
     void wait() {
         if (state_ == State::Communicating) finish_async();
         if (state_ == State::Unpacking) {
@@ -354,40 +364,55 @@ public:
         }
     }
 
-    /// @brief Runs a complete exchange and returns with the received ghost values ready.
+    /// @brief Runs a blocking exchange (start() followed by wait()).
     void exchange() { start(); wait(); }
 
-    /// @brief Returns the number of registered scalar components. A vector with x, y and z adds three.
+    /// @brief Returns how many scalar components are registered (a 3D vector counts as 3).
+    /// @return Total number of registered scalar components.
     [[nodiscard]] std::size_t component_count() const noexcept { return registered_.size(); }
-    /// @brief Returns the instance on which to queue work that depends on this exchanger.
+
+    /// @brief Returns the execution-space instance used by this exchanger.
+    /// @return Const reference to the instance; queue dependent kernels here after finish_async().
     [[nodiscard]] const Exec& execution_space() const noexcept { return exec_; }
-    /// @brief Reports whether the exchanger still tracks a round as communicating or unpacking.
-    /// finish_async() advances an active MPI exchange. wait() clears any pending state.
+
+    /// @brief Reports whether an exchange round is still communicating or unpacking.
+    /// @return True if state is not Idle.
+    /// @details Checks local bookkeeping only; does not poll MPI or test device completion.
+    /// Call finish_async() to complete MPI, or wait() to return to Idle.
     [[nodiscard]] bool pending() const noexcept { return state_ != State::Idle; }
 
 private:
-    Exec exec_;
-    mpi::CommView comm_;
-    int tag_;
-    Transfer transfer_;
-    MPI_Datatype datatype_ = MPI_DATATYPE_NULL;
-    LocalIndex n_own_, n_cells_;
-    map_type send_map_, recv_map_;
-    std::vector<Peer> peers_;
-    std::vector<component_type> registered_;
-    std::vector<MPI_Request> requests_;
-    components_type components_;
-    segments_type send_segments_, recv_segments_;
-    peers_type send_peers_, recv_peers_;
-    buffer_type send_, recv_;
-    host_buffer_type send_host_, recv_host_;
-    bool prepared_ = false, unit_stride_ = true;
-    State state_ = State::Idle;
+    // Execution, communicator, and transfer settings.
+    Exec exec_;                                   ///< Execution space for setup, pack/unpack kernels, and staging.
+    mpi::CommView comm_;                          ///< Borrowed MPI communicator matching the neighbor ranks.
+    int tag_;                                     ///< MPI tag shared across all ranks in this exchange group.
+    Transfer transfer_;                           ///< Whether MPI uses host staging or device buffers directly.
+    MPI_Datatype datatype_ = MPI_DATATYPE_NULL;   ///< Cached MPI datatype for T.
 
-    /// @brief Builds the segment table and its slot-to-peer lookup for one direction.
-    /// @param segments Output table with the start and length of each peer's map slice.
-    /// @param lookup Output table giving the peer index for every slot in that map.
-    /// @param sending True for the send map or false for the receive map.
+    // Borrowed mesh sizes and local cell maps.
+    LocalIndex n_own_, n_cells_;                  ///< Number of owned cells and total cells (owned + ghost).
+    map_type send_map_, recv_map_;                ///< Borrowed maps of owned cells to send and ghost slots to fill.
+
+    // Host-side neighbor info and MPI requests.
+    std::vector<Peer> peers_;                     ///< Neighbor ranks, map slices, and scalar message counts.
+    std::vector<component_type> registered_;      ///< Components registered before prepare() uploads them.
+    std::vector<MPI_Request> requests_;           ///< Active MPI_Irecv and MPI_Isend handles.
+
+    // Device-accessible lookup tables and packed buffers.
+    components_type components_;                  ///< Component descriptors uploaded for TransferKernel.
+    segments_type send_segments_, recv_segments_; ///< Per-neighbor map slices for packing and unpacking.
+    peers_type send_peers_, recv_peers_;          ///< Maps each buffer slot to its neighbor index.
+    buffer_type send_, recv_;                     ///< Packed send and receive buffers in Exec::memory_space.
+    host_buffer_type send_host_, recv_host_;      ///< Host staging buffers (used when HostStaged runs on a device space).
+
+    // State flags.
+    bool prepared_ = false, unit_stride_ = true;  ///< True after prepare(); true if every component has stride 1.
+    State state_ = State::Idle;                   ///< Current phase of the exchange round.
+
+    /// @brief Builds the per-neighbor segment table and slot-to-neighbor lookup for one direction.
+    /// @param segments Output view storing each neighbor's offset and cell count.
+    /// @param lookup Output view mapping each slot in the map to its neighbor index.
+    /// @param sending True to build the send tables; false for the receive tables.
     void make_segments(segments_type& segments, peers_type& lookup, bool sending) {
         segments = segments_type(Kokkos::view_alloc(exec_, Kokkos::WithoutInitializing,
                                  "halo/segments"), peers_.size());
@@ -396,7 +421,7 @@ private:
         auto segment_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, segments);
         auto lookup_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, lookup);
 
-        // Give the kernel a direct peer lookup for each slot, regardless of the peer's cell count.
+        // Map each slot straight to its neighbor index so the kernel can compute its buffer offset in O(1).
         for (std::size_t p = 0; p < peers_.size(); ++p) {
             const auto segment = sending ? peers_[p].send : peers_[p].recv;
             segment_host(p) = segment;
@@ -404,36 +429,49 @@ private:
                 lookup_host(i) = static_cast<int>(p);
         }
 
-        // Finish reading the host mirrors before they go out of scope.
+        // Wait for the uploads before the temporary host mirrors go out of scope.
         execution::complete(exec_, [&] {
             Kokkos::deep_copy(exec_, segments, segment_host);
             Kokkos::deep_copy(exec_, lookup, lookup_host);
         });
     }
 
+    /// @brief Returns the send buffer pointer to pass to MPI_Isend.
+    /// @return Device buffer pointer for host memory or DeviceDirect; host staging pointer otherwise.
     T* send_pointer() const noexcept {
         if constexpr (host_memory) return send_.data();
         else return transfer_ == Transfer::DeviceDirect ? send_.data() : send_host_.data();
     }
+
+    /// @brief Returns the receive buffer pointer to pass to MPI_Irecv.
+    /// @return Device buffer pointer for host memory or DeviceDirect; host staging pointer otherwise.
     T* recv_pointer() const noexcept {
         if constexpr (host_memory) return recv_.data();
         else return transfer_ == Transfer::DeviceDirect ? recv_.data() : recv_host_.data();
-    }   
+    }
 
+    /// @brief Registers every component in a pack using its compile-time index sequence.
+    /// @tparam Pack Homogeneous ComponentPack of mutable `T` values.
+    /// @tparam I Component indices `0, 1, ..., Pack::components - 1`.
+    /// @param pack Pack whose components are registered in order.
     template<class Pack, std::size_t... I>
     void add_pack_impl(const Pack& pack, std::index_sequence<I...>) {
         (add_component(pack.template component<I>()), ...);
     }
 
+    /// @brief Launches the kernel that packs owned cell values into `send_`.
+    /// @tparam UnitStride True when every registered component has stride 1.
     template<bool UnitStride>
     void pack() {
         const auto width = registered_.size();
         using Kernel = detail::TransferKernel<true, UnitStride, components_type, map_type, peers_type, segments_type, buffer_type>;
-        // Keep consecutive map slots in the inner dimension, with one component per tile.
+        // Walk consecutive slots in the inner dimension, with one component per tile.
         Kokkos::parallel_for("halo/pack", policy_type(exec_, {0, 0}, {width, send_map_.extent(0)}, {1, 128}),
             Kernel{components_, send_map_, send_peers_, send_segments_, send_, width});
     }
 
+    /// @brief Launches the kernel that writes received values from `recv_` into ghost cells.
+    /// @tparam UnitStride True when every registered component has stride 1.
     template<bool UnitStride>
     void unpack() {
         const auto width = registered_.size();

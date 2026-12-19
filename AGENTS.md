@@ -131,21 +131,18 @@ The maintainer works on `main` in parallel, so branches go stale quickly.
 
 ### Required Builds
 
-For every code change, configure and build **both** execution spaces:
-
-1. `SERIAL` in `build/serial-fp64`.
-2. `CUDA` in `build/cuda-fp64`.
+By default, always build `SERIAL` with `nvcc_wrapper` (against `<deps-install>/trilinos-17.2.1`). Build `CUDA` (`build/cuda-fp64`) **only when explicitly requested**.
 
 `FP64` is the baseline profile. Check `MIXED` or `FP32` only when the change affects mixed-precision types or conversions.
 
-**GPU-less sandbox.** Kokkos built with CUDA aborts in `Kokkos::initialize()` without a GPU, even for `SERIAL`. In such an environment:
-
-- Build and run `SERIAL` against the CPU-only Trilinos prefix (`<deps-install>/trilinos-17.2.1-cpu`), without `nvcc_wrapper`.
-- Only **compile** `CUDA` (all targets, including tests) against the CUDA-enabled prefix (`<deps-install>/trilinos-17.2.1`) with `OMPI_CXX=<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper`, and state clearly that CUDA runtime tests were not executed.
-- With a GPU available, `nvcc_wrapper` can also build `SERIAL`, and CTest must run on the `CUDA` build.
+- **With a GPU available:** build and run CTest on `SERIAL` with `nvcc_wrapper` (`build/serial-fp64`). Do the same for `CUDA` (`build/cuda-fp64`) only when explicitly requested.
+- **Without a GPU (GPU-less sandbox):** Kokkos built with CUDA aborts in `Kokkos::initialize()` without a GPU, even for `SERIAL`. In this environment:
+  - Still **compile** `SERIAL` (all targets, including tests) with `OMPI_CXX=<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper` against `<deps-install>/trilinos-17.2.1`.
+  - Also build and run CTest on a separate CPU-only `SERIAL` build against `<deps-install>/trilinos-17.2.1-cpu`, without `nvcc_wrapper`.
+  - If `CUDA` is explicitly requested, only **compile** it (all targets, including tests) with `nvcc_wrapper` against `<deps-install>/trilinos-17.2.1`, and state clearly that CUDA runtime tests were not executed.
 
 ```bash
-# SERIAL (CPU-only Trilinos prefix, no nvcc_wrapper)
+# SERIAL (CPU-only Trilinos prefix, no nvcc_wrapper — runnable in a GPU-less sandbox)
 cmake -S . -B build/serial-fp64 -G Ninja \
     -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx \
     -DCMAKE_BUILD_TYPE=Release \
@@ -156,16 +153,16 @@ cmake -S . -B build/serial-fp64 -G Ninja \
     -DBUILD_TESTING=ON
 cmake --build build/serial-fp64 --parallel 3
 
-# CUDA: same command, with these differences
-#   build directory build/cuda-fp64, -DKRONA_EXECUTION_SPACE=CUDA
+# nvcc_wrapper builds (SERIAL always; CUDA only when explicitly requested):
 #   prefix <deps-install>/trilinos-17.2.1 instead of the -cpu one
 #   OMPI_CXX="<deps-install>/trilinos-17.2.1/bin/nvcc_wrapper" before cmake (configure AND build)
 #   add -DCMAKE_CXX_SCAN_FOR_MODULES=OFF (CMake >= 3.28 with GCC >= 14 under nvcc_wrapper)
+#   for CUDA: build/cuda-fp64 and -DKRONA_EXECUTION_SPACE=CUDA
 ```
 
 ### Tests and Examples
 
-- Run the full suite with `ctest --test-dir <build-dir> --output-on-failure`: always on `SERIAL`, and on `CUDA` whenever a GPU is available.
+- Run the full suite with `ctest --test-dir <build-dir> --output-on-failure`: always on `SERIAL` (CPU-only build when there is no GPU), and on `CUDA` when explicitly requested and a GPU is available.
 - Zero failing tests. `Skipped` is acceptable only when CTest preconditions skip a test (disabled optional backend, missing hardware).
 - Before and after changing a solver, transport, numerics, or performance-critical module, run the relevant cases from `examples/mesh/generation/` and `examples/transport/` (`flow/` or `scalar/`) to check residual convergence, output correctness, and runtime (on GPU if available, otherwise on `SERIAL`, up to 4 ranks).
 - Check zero warnings in non-test targets, for example with `-DKRONA_WARNINGS_AS_ERRORS=ON` and `BUILD_TESTING=OFF`, or by inspecting the build output.

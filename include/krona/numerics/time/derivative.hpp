@@ -10,20 +10,23 @@
 namespace krona::numerics::time {
 
 /// @brief Weights for approximating dq/dt at the new time from q^(n+1), q^n and older values.
-/// To evaluate the derivative, multiply each time level by its weight and sum the products.
-/// The weights include the inverse time step and have units of inverse time.
-/// Custom weights should be finite, sum to zero to preserve constants and have a positive current weight.
 /// @tparam Real Floating-point type used to store the weights.
 /// @tparam History Number of old time levels required by the formula, at least one.
+/// @details To evaluate the derivative, multiply each time level by its weight and sum the products.
+/// The weights include the inverse time step and have units of inverse time.
+/// Custom weights should be finite, sum to zero to preserve constants and have a positive current weight.
 template<class Real, std::size_t History>
 struct Derivative {
     static_assert(std::is_floating_point_v<Real> && History > 0);
     static constexpr std::size_t history_size = History; ///< Number of old values required.
-    Kokkos::Array<Real, History+1> weights; ///< Weight for the current unknown, then for old values newest first.
+    Kokkos::Array<Real, History+1> weights;              ///< Weight for the current unknown, then for old values newest first.
 };
- 
+
 namespace detail {
+
 /// @brief Requires a finite, positive interval between neighbouring time levels.
+/// @tparam Real Floating-point type of the time step.
+/// @param dt Time step to validate on the host.
 template<class Real>
 void require_step(Real dt) {
     static_assert(std::is_floating_point_v<Real>);
@@ -32,6 +35,10 @@ void require_step(Real dt) {
 }
 
 /// @brief Checks that the computed weights are finite and the current weight is positive.
+/// @tparam Real Floating-point type stored in the derivative weights.
+/// @tparam N Number of old time levels required by the formula.
+/// @param derivative Computed weights to validate before returning.
+/// @return The validated Derivative object.
 template<class Real, std::size_t N>
 Derivative<Real, N> checked(Derivative<Real, N> derivative) {
     for (const auto weight : derivative.weights) {
@@ -42,6 +49,7 @@ Derivative<Real, N> checked(Derivative<Real, N> derivative) {
         "Time derivative: nonpositive current coefficient");
     return derivative;
 }
+
 } // namespace detail
 
 /// @brief First-order backward derivative using the current unknown and one old value.
@@ -59,7 +67,7 @@ struct BackwardEuler {
 };
 
 /// @brief Second-order backward derivative using the current unknown and two old values.
-/// The caller supplies both history levels. Backward Euler can be used for the first step.
+/// @details The caller supplies both history levels. Backward Euler can be used for the first step.
 struct Bdf2 {
     /// @brief Computes BDF2 weights on the host when the last two intervals have the same length.
     /// @tparam Real Floating-point type of the time step and weights.

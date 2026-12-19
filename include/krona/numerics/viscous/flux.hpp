@@ -8,6 +8,12 @@ namespace krona::numerics::viscous {
 namespace detail {
 
 /// @brief Constructs the caller's five-component flux in the constitutive arithmetic type.
+/// @tparam Flux Five-component aggregate exposing mass, momentum (x, y, z) and energy of type R.
+/// @tparam R Floating-point scalar type matching Flux.
+/// @param momentum Momentum flux components.
+/// @param energy Energy flux component.
+/// @param mass Mass flux component (defaults to 0).
+/// @return Constructed Flux object.
 template<class Flux, class R>
 KOKKOS_INLINE_FUNCTION Flux make_flux(Traction<R> momentum, R energy, R mass = R{0}) {
     static_assert(std::is_same_v<std::remove_cvref_t<decltype(Flux{}.mass)>, R> &&
@@ -19,6 +25,11 @@ KOKKOS_INLINE_FUNCTION Flux make_flux(Traction<R> momentum, R energy, R mass = R
     return Flux{mass, {momentum.x, momentum.y, momentum.z}, energy};
 }
 
+/// @brief Builds a failed Flux Result populated with quiet NaNs.
+/// @tparam Flux Five-component flux aggregate matching R.
+/// @tparam R Floating-point scalar type.
+/// @param status Failure status to record.
+/// @return Result<Flux> holding NaNs and status.
 template<class Flux, class R>
 KOKKOS_INLINE_FUNCTION Result<Flux> fail_flux(Status status) {
     const R n = Kokkos::quiet_NaN_v<R>;
@@ -29,8 +40,11 @@ KOKKOS_INLINE_FUNCTION Result<Flux> fail_flux(Status status) {
 
 /// @brief Returns (0,-tau*n,q*n-u*(tau*n)) per unit area for the outward flux balance.
 /// @tparam Flux Five-component aggregate chosen by the caller.
+/// @tparam R Floating-point scalar type matching Flux and SurfaceTransport.
+/// @tparam V Vector-like velocity type exposing x, y and z members.
 /// @param surface Traction and outward heat flux from the same evaluation point.
 /// @param velocity Face velocity used in the stress work.
+/// @return Result containing the outward viscous flux density or a failure status.
 template<class Flux, class R, class V>
 KOKKOS_INLINE_FUNCTION Result<Flux> outward_flux(Result<SurfaceTransport<R>> surface, const V& velocity) {
     if (!surface.valid()) return detail::fail_flux<Flux, R>(surface.status);
@@ -46,6 +60,12 @@ KOKKOS_INLINE_FUNCTION Result<Flux> outward_flux(Result<SurfaceTransport<R>> sur
 }
 
 /// @brief Returns the viscous flux for a right-hand-side divergence.
+/// @tparam Flux Five-component aggregate chosen by the caller.
+/// @tparam R Floating-point scalar type matching Flux and SurfaceTransport.
+/// @tparam V Vector-like velocity type exposing x, y and z members.
+/// @param surface Traction and outward heat flux from the same evaluation point.
+/// @param velocity Face velocity used in the stress work.
+/// @return Result containing the negated outward viscous flux density or a failure status.
 template<class Flux, class R, class V>
 KOKKOS_INLINE_FUNCTION Result<Flux> rhs_flux(Result<SurfaceTransport<R>> surface, const V& velocity) {
     auto result = outward_flux<Flux>(surface, velocity);
@@ -59,6 +79,13 @@ KOKKOS_INLINE_FUNCTION Result<Flux> rhs_flux(Result<SurfaceTransport<R>> surface
 }
 
 /// @brief Integrates the outward flux density using the supplied positive face area.
+/// @tparam Flux Five-component aggregate chosen by the caller.
+/// @tparam R Floating-point scalar type matching Flux and SurfaceTransport.
+/// @tparam V Vector-like velocity type exposing x, y and z members.
+/// @param surface Traction and outward heat flux from the same evaluation point.
+/// @param velocity Face velocity used in the stress work.
+/// @param area Finite positive face area.
+/// @return Result containing the area-integrated outward viscous flux or a failure status.
 template<class Flux, class R, class V>
 KOKKOS_INLINE_FUNCTION Result<Flux> integrated_outward_flux(Result<SurfaceTransport<R>> surface, const V& velocity,
                                                             std::type_identity_t<R> area) {

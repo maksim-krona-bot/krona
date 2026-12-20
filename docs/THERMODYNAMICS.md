@@ -1,8 +1,8 @@
 # Thermodynamics
 
-`krona::thermodynamics` provides local material closures and conversions between thermodynamic variables. The current module is header-only: `state.hpp`, `ideal_gas.hpp`, and `constant_density.hpp`.
+`krona::thermodynamics` provides local material models and conversions between thermodynamic variables. It is header-only (`state.hpp`, `ideal_gas.hpp`, `constant_density.hpp`); link `krona::thermodynamics` in CMake.
 
-It does not store fields, include velocity in the thermodynamic state, compute transport coefficients, or perform mesh traversal. Call a model directly on the host or inside your own Kokkos kernel.
+The module does not store fields, include velocity in the state, compute transport coefficients, or loop over the mesh. Call a model directly on the host or inside a Kokkos kernel.
 
 ```cpp
 #include <krona/thermodynamics/ideal_gas.hpp>
@@ -13,42 +13,42 @@ namespace thermo = krona::thermodynamics;
 ## Contents
 
 - [1. Available models](#1-available-models)
-- [2. Thermodynamic state](#2-thermodynamic-state)
+- [2. State types](#2-state-types)
 - [3. IdealGas](#3-idealgas)
 - [4. Constant-density materials](#4-constant-density-materials)
-- [5. Requirements for a custom EOS](#5-requirements-for-a-custom-eos)
+- [5. Custom EOS requirements](#5-custom-eos-requirements)
 
 ## 1. Available models
 
-| Model | Purpose | Default parameters |
+| Model | Purpose | Defaults |
 |---|---|---|
-| `IdealGas<Real>` | Single calorically perfect gas, with constant heat capacities and acoustic state conversions | `gamma = 1.4`, `gas_constant = 287.05`, `reference_temperature = 1`, `reference_pressure = 1` |
+| `IdealGas<Real>` | Calorically perfect gas with constant specific heats | `gamma = 1.4`, `gas_constant = 287.05`, `reference_temperature = 1`, `reference_pressure = 1` |
 | `ConstantDensity<Real>` | Nonthermal incompressible material | `rho = 1000` |
-| `ThermalConstantDensity<Real>` | Incompressible material with constant density and specific heat | `rho = 1000`, `specific_heat = 4200`, `reference_temperature = 273` |
+| `ThermalConstantDensity<Real>` | Incompressible material with constant specific heat | `rho = 1000`, `specific_heat = 4200`, `reference_temperature = 273` |
 
-Use the constant-density models when the flow model prescribes density. Use an acoustic EOS when a consumer needs sound speed or inversion from density and specific internal energy.
+`Real` defaults to `ComputeReal` and stores the model parameters. Evaluation methods deduce their scalar type `S` from their arguments and return results in `S`; pass both arguments with the same type. `IdealGas::cv()` and `cp()` return `Real` and are cast to `S` inside state conversions.
 
-`Real` defaults to `ComputeReal` and stores the model parameters. Evaluation methods deduce a separate scalar type `S` from their arguments and return results in `S`. Pass both arguments with the same floating-point type. `IdealGas::cv()` and `cp()` compute their results in `Real`; the state conversions then cast the heat capacities to `S` before using them.
+Set parameters and call `validate()` on the host before using a model in kernels. Use one consistent unit system everywhere — the module does no unit conversion.
 
-## 2. Thermodynamic state
+## 2. State types
 
-`State<S>` is a value object containing:
+`State<S>` holds the full thermodynamic state:
 
 | Member | Meaning | SI units |
 |---|---|---|
-| `pressure` | Static thermodynamic pressure | Pa |
+| `pressure` | Static pressure | Pa |
 | `temperature` | Absolute temperature | K |
 | `density` | Mass density | kg/m³ |
-| `internal_energy` | Specific internal energy `e`, excluding kinetic energy | J/kg |
-| `enthalpy` | Specific static enthalpy `h = e + p/rho` | J/kg |
-| `entropy` | Specific entropy with the EOS's reference convention | J/(kg·K) |
-| `sound_speed` | Adiabatic acoustic speed | m/s |
+| `internal_energy` | Specific internal energy `e` (no kinetic energy) | J/kg |
+| `enthalpy` | Specific static enthalpy `h = e + p / rho` | J/kg |
+| `entropy` | Specific entropy relative to the model's reference | J/(kg·K) |
+| `sound_speed` | Adiabatic sound speed | m/s |
 
-The implementation performs no unit conversion. Use one consistent unit system for inputs and parameters. `State` does not store heat capacities, velocity, specific total energy, or energy per unit volume. Its default-initialized zeros are not a valid ideal-gas state.
+`AcousticState<S>` keeps the five fields needed by fluxes and primitive recovery (`pressure`, `temperature`, `density`, `internal_energy`, `sound_speed`) and skips `enthalpy` and `entropy`.
+
+`State` and `AcousticState` do not store velocity, heat capacities, or total energy. Their default-initialized zeros are not a valid ideal-gas state.
 
 ## 3. IdealGas
-
-Set parameters, call `validate()` on the host, then reuse the model:
 
 ```cpp
 thermo::IdealGas<double> gas;
@@ -59,131 +59,115 @@ gas.reference_pressure = 101325.0;
 gas.validate();
 
 const auto q = gas.from_pT(101325.0, 300.0);
-const auto restored = gas.from_rhoe(q.density, q.internal_energy);
-const auto isentropic = gas.from_ps(90000.0, q.entropy);
+const auto from_re = gas.from_rhoe(q.density, q.internal_energy);
+const auto from_ps = gas.from_ps(90000.0, q.entropy);
 const auto from_hs = gas.from_hs(q.enthalpy, q.entropy);
 ```
 
-The model uses
+Relations used:
 
 $$c_v=\frac{R}{\gamma-1},\qquad c_p=\gamma c_v,\qquad \rho=\frac{p}{RT},\qquad e=c_vT,\qquad h=c_pT,$$
 $$s=c_p\ln\frac{T}{T_{\rm ref}}-R\ln\frac{p}{p_{\rm ref}}, \qquad a=\sqrt{\gamma RT}.$$
 
-The reference parameters set the entropy zero: `s(T_ref, p_ref) = 0`. They do not shift the energy reference; this model always uses `e = cv*T` and `h = cp*T`.
+The reference parameters only set `s(T_ref, p_ref) = 0`. Energy always uses absolute `T` (`e = cv * T`, `h = cp * T`).
 
-| Method | Inputs and result |
+| Method | Behavior |
 |---|---|
-| `validate()` | Host parameter check: all finite, `gamma > 1`, `R > 0`, and both reference values positive. Does not evaluate a field. |
-| `cv()`, `cp()` | Constant specific heat capacities. |
-| `from_pT(p, T)` | Returns all seven state members from pressure and temperature. |
-| `from_rhoe(rho, e)` | Uses `T = e/cv` and `p = rho*R*T`, then evaluates the full state through `from_pT`. The returned density and internal energy are reconstructed from that pair and can differ from the inputs by rounding. |
-| `from_ps(p, s)` | Inverts the entropy relation at the specified pressure and returns the state. |
-| `from_hs(h, s)` | Uses `T = h/cp`, inverts pressure from entropy, and returns the state. |
-| `rhoe_derivatives(rho, e)` | Returns pressure/temperature derivatives in `(rho,e)` coordinates; does not evaluate or validate a complete state. |
+| `validate()` | Host check: all parameters finite, `gamma > 1`, `R > 0`, and both reference values positive. |
+| `cv()`, `cp()` | Constant specific heats in `Real`. |
+| `from_pT(p, T)` | Returns `State<S>`. Calls `Kokkos::abort` if `p` or `T` is nonpositive or nonfinite. |
+| `from_rhoe(rho, e)` | Computes `T = e / cv` and `p = rho * R * T`, then calls `from_pT`. Recomputed `rho` and `e` may differ slightly by rounding. Aborts on bad input. |
+| `from_ps(p, s)` | Inverts entropy at fixed `p`, then calls `from_pT`. Aborts if `p` or recovered `T` is invalid. |
+| `from_hs(h, s)` | Sets `T = h / cp`, inverts `p` from entropy, then calls `from_pT`. Aborts if recovered `p` or `T` is invalid. |
+| `rhoe_derivatives(rho, e)` | Returns `RhoEDerivatives<S>` without checking inputs. |
 
-`RhoEDerivatives<S>` has these members:
+`RhoEDerivatives<S>` holds the partial derivatives in `(rho, e)` coordinates:
 
-| Member | Fixed variable | Ideal-gas value |
+| Member | Meaning | Ideal-gas value |
 |---|---|---|
-| `dp_drho_e` | Specific internal energy | `(gamma - 1)*e` |
-| `dp_de_rho` | Density | `(gamma - 1)*rho` |
-| `dT_drho_e` | Specific internal energy | `0` |
-| `dT_de_rho` | Density | `1/cv` |
+| `dp_drho_e` | `∂p/∂rho` at constant `e` | `(gamma - 1) * e` |
+| `dp_de_rho` | `∂p/∂e` at constant `rho` | `(gamma - 1) * rho` |
+| `dT_drho_e` | `∂T/∂rho` at constant `e` | `0` |
+| `dT_de_rho` | `∂T/∂e` at constant `rho` | `1 / cv` |
 
-### Acoustic evaluation
+### Non-aborting acoustic evaluation
 
-`AcousticState<S>` contains pressure, temperature, density, specific internal
-energy and sound speed. The ideal gas provides three device-callable ways
-to fill it:
+These `[[nodiscard]]` methods skip enthalpy and entropy (no logarithms) and return `bool`:
 
-| Method | Independent inputs |
+| Method | Inputs |
 |---|---|
 | `try_acoustic_from_pT(p, T, state)` | Pressure and temperature |
-| `try_acoustic_from_rhoe(rho, e, state)` | Mass density and specific internal energy |
-| `try_acoustic_from_rhop(rho, p, state)` | Mass density and pressure |
+| `try_acoustic_from_rhoe(rho, e, state)` | Density and specific internal energy |
+| `try_acoustic_from_rhop(rho, p, state)` | Density and pressure |
 
-Use a validated gas model. The methods return true when all five output
-properties are finite and positive. On failure they return false and leave
-the output unchanged, so the caller can reject the state or select a fallback.
-The acoustic methods skip entropy and enthalpy. Use the full state when an
-algorithm needs either property. Acoustic evaluation is an optional capability
-outside the existing `AcousticEOS` concept.
+Each returns `true` only when the inputs and all five output fields are finite and positive. On failure it returns `false` and leaves `state` unchanged.
 
-For the velocity and energy conversion that precedes evaluation from
-`(rho,e)`, see [FLOW](FLOW.md).
+For splitting conservative variables `(rho, rho*u, rho*E)` into `(rho, u, e)` before calling `from_rhoe()` or `try_acoustic_from_rhoe()`, see [FLOW](FLOW.md).
 
-### Evaluation in a kernel
-
-This example takes existing rank-one `pressure` and `temperature` views, with at least `count` current entries in memory accessible to `Exec`. `gas` is already validated. The application allocates the output explicitly:
+### Kernel example
 
 ```cpp
 using Exec = krona::execution::ExecutionSpace;
 using Space = typename Exec::memory_space;
+using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
+
 Exec exec{};
 Kokkos::View<double*, Space> density("density", count);
-using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
 
 Kokkos::parallel_for("thermodynamics/density", Policy(exec, 0, count),
     KOKKOS_LAMBDA(std::size_t i) {
-        const auto q = gas.from_pT(pressure(i), temperature(i));
-        density(i) = q.density;
+        thermo::AcousticState<double> q;
+        if (gas.try_acoustic_from_pT(pressure(i), temperature(i), q))
+            density(i) = q.density;
     });
 exec.fence("density ready");
 ```
 
-`from_pT()` returns the complete state, including entropy and its logarithms. If that state is needed by several operations, evaluate it once in the kernel and reuse the local result.
+If several values from one state are needed in a kernel, evaluate it once and reuse the local result.
 
 ## 4. Constant-density materials
 
 ```cpp
 thermo::ConstantDensity<double> liquid{1000.0};
 liquid.validate();
-const double rho = liquid.density(0.0); // Argument is ignored.
+const double rho = liquid.density(0.0); // Temperature is ignored.
 
-thermo::ThermalConstantDensity<double> thermal_liquid{1000.0, 4200.0, 273.0};
-thermal_liquid.validate();
-const double thermal_rho = thermal_liquid.density(300.0);
-const double e = thermal_liquid.internal_energy(300.0);     // 113400 J/kg.
-const double h = thermal_liquid.enthalpy(100000.0, 300.0);  // 113500 J/kg.
+thermo::ThermalConstantDensity<double> thermal{1000.0, 4200.0, 273.0};
+thermal.validate();
+const double thermal_rho = thermal.density(300.0);        // 1000.0
+const double e = thermal.internal_energy(300.0);          // 113400 J/kg
+const double h = thermal.enthalpy(100000.0, 300.0);       // 113500 J/kg
 ```
 
-For `ThermalConstantDensity`, with `C = specific_heat`:
+`ThermalConstantDensity` uses constant `rho`, `e = specific_heat * (T - reference_temperature)`, and `h = e + p / rho`. Since `e(T_ref) = 0`, negative `e` below `T_ref` is valid. Neither model provides entropy, sound speed, or inverse conversions.
 
-$$\rho=\text{constant},\qquad e=C(T-T_{\rm ref}),\qquad h=e+p/\rho.$$
+`validate()` checks that all parameters are finite and positive. Evaluation methods do not check their inputs, and `density(T)` ignores `T`.
 
-`e(T_ref) = 0`, so a negative internal energy below the reference temperature is not itself an error. Entropy, sound speed and temperature inversions are not supplied.
+## 5. Custom EOS requirements
 
-Both models validate finite positive density. The thermal model also requires finite positive specific heat and reference temperature. Their device-callable evaluation methods perform no input-domain checks; callers must supply physically admissible values. In particular, `density(T)` simply returns the parameter regardless of its argument.
+There is no base class or runtime registration. Pass a device-copyable type with `const` evaluation methods directly to consumers as a template parameter.
 
-## 5. Requirements for a custom EOS
+### AcousticEOS concept
 
-There is no base class, virtual dispatch, or runtime registration. Supply a device-copyable model with `const` evaluation methods, and pass it as the consumer's template argument/value. Different consumers require different capabilities.
-
-### Basic acoustic interface
-
-`AcousticEOS<EOS, S>` checks exactly two expressions:
+`AcousticEOS<EOS, S>` checks only two signatures and their exact return type:
 
 ```cpp
 static_assert(thermo::AcousticEOS<thermo::IdealGas<double>, double>);
-// eos.from_pT(S pressure, S temperature) -> thermo::State<S>
-// eos.from_rhoe(S density, S specific_internal_energy) -> thermo::State<S>
+// eos.from_pT(S p, S T)       -> thermo::State<S>
+// eos.from_rhoe(S rho, S e)   -> thermo::State<S>
 ```
 
-The return type must be exactly `State<S>` to satisfy this concept. The concept does not check physical validity, invertibility, device accessibility, or `validate()`. Existing adapters often use structural calls without constraining their templates with this concept.
+It does **not** check `validate()`, device accessibility, physical validity, or optional methods like `try_acoustic_*()`, `from_ps()`, `from_hs()`, or `rhoe_derivatives()`.
 
-For the standard interface:
+For a custom EOS to work with the rest of KRONA:
 
-- Return a consistent state: both conversions must describe the same material, with `h = e + p/rho` and an appropriate adiabatic sound speed. Define the energy and entropy references explicitly.
-- Implement host `void validate() const` for model parameters: the physical-boundary and Euler wrappers call it.
-- Mark methods used inside kernels `KOKKOS_INLINE_FUNCTION`. Supporting multiple evaluation scalar types normally means templating them on `S`.
-- Keep any table buffers accessible from the kernel's execution space and alive until completion. The model must not rely on host-only pointers, containers or virtual calls inside device evaluation.
-- Define the admissible input region and failure policy. Do not silently substitute another material or return an unrelated state after a failed inversion. Device evaluation cannot propagate a C++ exception to the host; use the project's appropriate device failure/status strategy.
+- Keep `from_pT` and `from_rhoe` consistent with `h = e + p / rho`, an adiabatic sound speed, and one explicit energy/entropy reference.
+- Provide host `void validate() const`.
+- Mark device-called methods `KOKKOS_INLINE_FUNCTION` and template them on scalar type `S` if mixed precision is needed.
+- Keep any table data in memory accessible to the execution space, with no host pointers or virtual calls in device code.
+- Handle invalid inputs explicitly without throwing C++ exceptions on the device or silently substituting another state.
 
-The current compressible Euler/physical-boundary paths assume finite positive pressure, temperature, density and sound speed. An EOS admitting negative pressures is not automatically usable throughout those paths. A different internal-energy zero can be supported, but the selected numerical algorithms must allow it.
-
-### Example: an explicit energy reference
-
-This adapter keeps ideal-gas pressure/temperature relations but shifts both specific energies by a constant. It demonstrates a custom type satisfying the basic interface; it does not add characteristic or derivative capabilities.
+### Minimal shifted-energy example
 
 ```cpp
 struct ShiftedIdealGas {
@@ -193,10 +177,10 @@ struct ShiftedIdealGas {
     void validate() const {
         gas.validate();
         krona::mpi::require(std::isfinite(energy_shift),
-                            "ShiftedIdealGas: nonfinite energy reference");
+                            "ShiftedIdealGas: nonfinite energy shift");
     }
 
-    template<class S>
+    template <class S>
     KOKKOS_INLINE_FUNCTION thermo::State<S> from_pT(S p, S T) const {
         auto q = gas.from_pT(p, T);
         q.internal_energy += static_cast<S>(energy_shift);
@@ -204,7 +188,7 @@ struct ShiftedIdealGas {
         return q;
     }
 
-    template<class S>
+    template <class S>
     KOKKOS_INLINE_FUNCTION thermo::State<S> from_rhoe(S rho, S e) const {
         const auto q = gas.from_rhoe(rho, e - static_cast<S>(energy_shift));
         return from_pT(q.pressure, q.temperature);
@@ -214,33 +198,23 @@ struct ShiftedIdealGas {
 static_assert(thermo::AcousticEOS<ShiftedIdealGas, double>);
 ```
 
-For conservative variables, always remove kinetic energy before calling `from_rhoe()`:
+Always convert between conservative energy and `e` using the same reference (`e = (rho * E) / rho - |u|^2 / 2`). Negative `e` is allowed by `AcousticEOS` itself, though unshifted `IdealGas` rejects `e <= 0`.
 
-$$
-e=\frac{\rho E}{\rho}-\frac{|u|^2}{2}.
-$$
+### What each consumer requires
 
-Here `rho*E` is total energy per unit volume from the flow state. The EOS takes `e` per unit mass. Likewise, when constructing a conservative flow state from a thermodynamic state, add the kinetic energy per unit mass to `State::internal_energy` before multiplying by density.
-
-The conservative energy must use the same reference as the EOS. Do not assume every EOS requires `e > 0`: that is a restriction of the supplied unshifted `IdealGas`, not part of `AcousticEOS`.
-
-### Capabilities required by consumers
-
-| Consumer / capability | Requirements |
+| Consumer | Requirements |
 |---|---|
-| Direct acoustic-state evaluation | `from_pT()` and/or `from_rhoe()` for the operation being performed. |
-| `boundary::physical::Compressible<EOS>` | `validate()`, `from_pT()` and `from_rhoe()`. The default is `NoCharacteristics`; pressure-outlet and total-condition-inlet assignment require a compatible characteristic policy. |
-| Custom boundary characteristic policy | Host `validate(const EOS&)`; device-callable `inlet(eos, context, inside, TotalConditionsInlet<S>)` and `outlet(eos, context, inside, pressure)`, returning `flow::Primitive<S, true>`. Implement the physically appropriate closure for that EOS. |
-| Supplied `PerfectGasCharacteristics` | Compatible `IdealGas<Real>`. Uses `gamma`, `gas_constant`, `from_pT`, `from_ps`, and `from_hs`; validation accepts the concrete ideal-gas type. Adding similarly named members does not make an arbitrary EOS compatible. |
-| `boundary::physical::Incompressible<Material, Thermal>` | Host `validate()` and device-callable `density(S)`. Thermal mode passes temperature; nonthermal mode passes zero. The wrapper does not require the acoustic API or the thermal material's energy helpers. |
-| `numerics::riemann` state adapters | Generic `from_pT()` uses the EOS's `(p,T)` conversion; generic `from_conservative()` uses `(rho,e)`. They consume density, pressure, specific internal energy and sound speed from the result. |
-| Supplied Riemann `Roe` | A calorically perfect-gas state satisfying its specified `gamma` and unshifted energy relation. It checks compatibility; passing a generic EOS state does not generalize this solver. |
-| `transport::euler::Thermodynamics<EOS, Domain>` | Host `validate()` and `(p,T)` evaluation. Provide a domain predicate if positive finite `p,T` alone do not characterize the EOS domain; it runs before EOS evaluation. |
-| Heat capacities / transport properties | `cp()` is not part of `AcousticEOS`. Pass the required heat-capacity law/value to the transport-property model explicitly. |
-| Derivative-based algorithms | Add `rhoe_derivatives()` only when needed. The provided derivative struct is available, but this capability is not required by `AcousticEOS`. |
+| `boundary::physical::Compressible<EOS, Policy>` | Host `validate()`, `from_pT()`, `from_rhoe()`. Pressure outlets, total-condition inlets, and far-field faces also need a characteristic policy. |
+| `boundary::physical::PerfectGasCharacteristics` | `IdealGas<Real>` for `validate()` and `far_field()` (which calls `try_acoustic_from_pT`). `inlet()` and `outlet()` are templated on `EOS` and use `gamma`, `gas_constant`, `from_pT`, `from_ps`, and `from_hs`. |
+| Custom characteristic policy | Host `validate(const EOS&)`, plus the device-callable `inlet`, `outlet`, and/or `far_field` methods your boundary conditions use, returning `flow::Primitive<S, true>`. |
+| `boundary::physical::Incompressible<Material, Thermal>` | Host `validate()` and `density(S)` (receives `T` if `Thermal` is true, `0` otherwise). |
+| `numerics::riemann` state adapters | Generic `from_pT()` and `from_conservative()` call `eos.from_pT` / `eos.from_rhoe`. `IdealGas` has specialized overloads that skip entropy and return marker states instead of aborting. |
+| `numerics::riemann::Roe` | Unshifted calorically perfect gas matching its `gamma`. Incompatible with `ShiftedIdealGas`. |
+| `transport::euler::Thermodynamics<EOS, Domain>` | Host `validate()` and `from_pT()`. Supply a `Domain` guard if finite positive `p, T` are not sufficient. |
+| `transport::euler::RusanovWallPressure` | `Thermodynamics<IdealGas<Parameter>, Domain>`. |
+| `transport::viscous` linearization | Uses `try_acoustic_from_pT` when available (else `from_pT`) and `rhoe_derivatives` via `flow::primitive_from_conservative_jacobian`. |
+| `flow` state Jacobians | `rhoe_derivatives(rho, e)`. See [FLOW](FLOW.md). |
+| `solvers::flow::Solver` | Calorically perfect EOS with `validate()`, `try_acoustic_from_pT()`, `try_acoustic_from_rhoe()`, `rhoe_derivatives()`, and constant `cv()`. |
+| Transport properties | `cp()` is not part of `AcousticEOS`; pass heat capacity to the transport-property model explicitly. |
 
-For a custom characteristic policy, `context` is `boundary::FaceContext<S>`, and `inside` and both results are `flow::Primitive<S, true>`. The EOS is passed as `const EOS&`. Additional EOS inversions are required only if that policy's implementation uses them.
-
-`IdealGas` has specialized Riemann adapters that avoid entropy/logarithm evaluation. They return invalid-state markers for rejected inputs rather than calling the full EOS's aborting conversion. Generic adapters retain the custom EOS's own domain/error behaviour. The `ShiftedIdealGas` example takes the generic path and is incompatible with the supplied `Roe` energy relation.
-
-When adding an EOS, verify conversion round trips, `h = e + p/rho`, sound speed, and any supplied derivatives over its intended domain. Check that every selected consumer supports its energy reference and other physical assumptions; passing `AcousticEOS` establishes only the two C++ signatures.
+The current compressible Euler and physical-boundary paths assume finite positive pressure, temperature, density, and sound speed. When adding a custom EOS, test conversion round trips, `h = e + p / rho`, sound speed, and any derivatives over its valid domain, and verify every consumer you pair with it supports its energy reference.

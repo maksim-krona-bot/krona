@@ -15,14 +15,24 @@ namespace krona::numerics::reconstruction {
 namespace detail {
 
 /// @brief Accesses stored gradients or Hessians by cell and variable.
+/// @tparam Field Const FieldView type holding nine derivative components per variable.
+/// @tparam Components Number of reconstructed variables.
+/// @tparam Hessian True to read the six symmetric Hessian components, false for the three gradient components.
 template <class Field, std::size_t Components, bool Hessian>
 struct DerivativeFieldView {
     using memory_space = typename Field::memory_space;
     using Real = std::remove_const_t<typename Field::value_type>;
     static constexpr std::size_t components = Components;
-    Kokkos::Array<Field, Components> fields;
+    Kokkos::Array<Field, Components> fields; ///< Per-variable nine-component derivative field views.
 
+    /// @brief Returns the number of local cells covered by the stored derivative fields.
+    /// @return Extent of the first variable's field view.
     KOKKOS_INLINE_FUNCTION std::size_t size() const { return fields[0].size(); }
+
+    /// @brief Reads either the gradient vector or symmetric Hessian tensor for one cell and variable.
+    /// @param cell Local cell index.
+    /// @param component Zero-based variable index in [0, Components).
+    /// @return SymmetricTensor<Real> when Hessian is true, otherwise Vector<Real>.
     KOKKOS_INLINE_FUNCTION auto operator()(std::size_t cell, std::size_t component) const {
         const auto& field = fields[component];
         if constexpr (Hessian)
@@ -46,12 +56,21 @@ class QuadraticCoefficients {
     using Gradients = detail::DerivativeFieldView<typename Field::const_view_type, Components, false>;
     using Hessians = detail::DerivativeFieldView<typename Field::const_view_type, Components, true>;
     using Variables = std::make_index_sequence<Components>;
-    std::array<Field, Components> fields_;
+    std::array<Field, Components> fields_; ///< Owned nine-component derivative storage per variable.
 
+    /// @brief Allocates one nine-component field per variable index in C.
+    /// @tparam C Zero-based variable indices covering [0, Components).
+    /// @param exec Execution-space instance used for field allocation.
+    /// @param cells Local cell count (including any ghost cells).
     template <std::size_t... C>
     QuadraticCoefficients(const Exec& exec, std::size_t cells, std::index_sequence<C...>)
         : fields_{Field("polynomial/derivatives_" + std::to_string(C), cells, fields::FieldLocation::Cell, exec)...} {}
 
+    /// @brief Collects unmanaged views over all variable fields in order.
+    /// @tparam Fields Array of FieldStorage objects (const or mutable).
+    /// @tparam C Zero-based variable indices covering [0, Components).
+    /// @param storage Source array of owned derivative fields.
+    /// @return Kokkos::Array of borrowed field views.
     template <class Fields, std::size_t... C>
     static auto make_views(Fields& storage, std::index_sequence<C...>) {
         return Kokkos::Array<decltype(storage[0].view()), Components>{storage[C].view()...};
@@ -59,25 +78,40 @@ class QuadraticCoefficients {
 
 public:
     /// @brief Allocates derivatives for each local cell and variable, including any ghost cells.
+    /// @param exec Execution-space instance used for allocation.
+    /// @param cells Local cell count (owned plus any ghost cells).
     QuadraticCoefficients(const Exec& exec, std::size_t cells)
         : QuadraticCoefficients(exec, cells, Variables{}) {}
 
+    /// @brief Returns the number of local cells allocated per variable.
+    /// @return Extent of the stored derivative fields.
     std::size_t size() const { return fields_[0].size(); }
 
-    /// @brief Borrows one field per variable in input order for fitting or halo exchange.
+    /// @brief Borrows one writable field per variable in input order for fitting or halo exchange.
+    /// @return Array of writable nine-component field views.
     /// @details The nine components are gx, gy, gz, Hxx, Hyy, Hzz, Hxy, Hxz, Hyz.
     /// Keep this object alive until kernels and exchanges using the views finish.
     auto field_views() & { return make_views(fields_, Variables{}); }
+
+    /// @brief Borrows one read-only field per variable in input order.
+    /// @return Array of const nine-component field views.
     auto field_views() const & { return make_views(fields_, Variables{}); }
     auto field_views() const && = delete;
 
+    /// @brief Returns a read-only view over the stored gradient vectors.
+    /// @return DerivativeFieldView reading components (0, 1, 2) per variable.
     Gradients gradients() const & { return {field_views()}; }
     Gradients gradients() const && = delete;
+
+    /// @brief Returns a read-only view over the stored symmetric Hessian tensors.
+    /// @return DerivativeFieldView reading components (3..8) per variable.
     Hessians hessians() const & { return {field_views()}; }
     Hessians hessians() const && = delete;
 
     /// @brief Binds fitted coefficients to the existing mean-preserving evaluation formula.
+    /// @tparam Moments Cell second-moment provider type.
     /// @param moments Cell moment provider from the same geometry snapshot used to fit.
+    /// @return Quadratic formula borrowing this object's derivative fields and moments.
     /// @details The formula borrows the coefficient fields.
     template <class Moments>
     auto formula(Moments moments) const & {
@@ -94,12 +128,18 @@ public:
 namespace detail {
 
 /// @brief Applies stored geometry to the cell-average differences for one owned cell.
+/// @tparam Arithmetic Floating-point accumulation type for dot products.
+/// @tparam Stencil QuadraticStencilView providing CSR offsets, sample indices and weights.
+/// @tparam Values Readable cell-average field or pack.
+/// @tparam Fields Array of writable nine-component derivative field views.
 template <class Arithmetic, class Stencil, class Values, class Fields>
 struct FitCellPolynomial {
-    Stencil stencil;
-    Values values;
-    Fields derivatives;
+    Stencil stencil;    ///< Precomputed CSR stencil offsets, samples and fitting weights.
+    Values values;      ///< Input cell-average provider covering owned and imported cells.
+    Fields derivatives; ///< Destination nine-component derivative fields per variable.
 
+    /// @brief Computes and writes the 9 fitted derivatives for one owned cell.
+    /// @param cell Local owned cell index.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const {
         const auto begin = stencil.offsets(cell);
         const auto end = stencil.offsets(cell + 1);

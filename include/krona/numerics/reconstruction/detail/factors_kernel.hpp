@@ -9,6 +9,12 @@ namespace krona::numerics::reconstruction::detail {
 
 // Runtime access to a heterogeneous fields::pack returns a value. Store through
 // the typed component instead, so each destination keeps its own scalar type.
+/// @brief Returns a writable reference to component C of the limiter output field or pack.
+/// @tparam C Zero-based output component index.
+/// @tparam Output Writable field view or component pack.
+/// @param output Destination factor storage.
+/// @param cell Local owned cell index.
+/// @return Reference to the factor slot at (cell, C).
 template <std::size_t C, class Output>
 KOKKOS_INLINE_FUNCTION decltype(auto) factor_destination(const Output& output, std::size_t cell) {
     if constexpr (requires { output.template get<C>(cell); })
@@ -17,6 +23,13 @@ KOKKOS_INLINE_FUNCTION decltype(auto) factor_destination(const Output& output, s
         return output(cell, C);
 }
 
+/// @brief Converts and writes one limiter factor into component C.
+/// @tparam C Zero-based output component index.
+/// @tparam Output Writable field view or component pack.
+/// @tparam R Floating-point type of the computed factor.
+/// @param output Destination factor storage.
+/// @param cell Local owned cell index.
+/// @param factor Computed factor in [0, 1].
 template <std::size_t C, class Output, class R>
 KOKKOS_INLINE_FUNCTION void store_factor(const Output& output, std::size_t cell, R factor) {
     using Reference = decltype(factor_destination<C>(output, cell));
@@ -26,12 +39,27 @@ KOKKOS_INLINE_FUNCTION void store_factor(const Output& output, std::size_t cell,
     factor_destination<C>(output, cell) = static_cast<T>(factor);
 }
 
+/// @brief Writes one shared limiter factor into every output component in C.
+/// @tparam Output Writable field view or component pack.
+/// @tparam R Floating-point type of the shared factor.
+/// @tparam C Zero-based output component indices.
+/// @param output Destination factor storage.
+/// @param cell Local owned cell index.
+/// @param factor Shared minimum factor in [0, 1].
 template <class Output, class R, std::size_t... C>
 KOKKOS_INLINE_FUNCTION void store_shared(const Output& output, std::size_t cell, R factor,
                                          std::index_sequence<C...>) {
     (store_factor<C>(output, cell, factor), ...);
 }
 
+/// @brief Writes each component's independent limiter factor into output.
+/// @tparam Output Writable field view or component pack.
+/// @tparam R Floating-point type of the factors.
+/// @tparam N Number of reconstructed components.
+/// @tparam C Zero-based component indices covering [0, N).
+/// @param output Destination factor storage.
+/// @param cell Local owned cell index.
+/// @param factors Per-component limiter factors in [0, 1].
 template <class Output, class R, std::size_t N, std::size_t... C>
 KOKKOS_INLINE_FUNCTION void store_factors(const Output& output, std::size_t cell,
                                           const Kokkos::Array<R, N>& factors, std::index_sequence<C...>) {
@@ -40,16 +68,26 @@ KOKKOS_INLINE_FUNCTION void store_factors(const Output& output, std::size_t cell
 
 // Load the same evaluation geometry and formula the flux will use. Keep the component
 // loop inside this call, so a face point is assembled only once per base cell.
+/// @brief Visitor that evaluates a check point's increments and tightens the cell's running factors.
+/// @tparam Real Floating-point type used for bounds and factors.
+/// @tparam N Number of reconstructed variables.
+/// @tparam Values Cell-value provider.
+/// @tparam Limiter Limiter functor taking LimiterContext<Real>.
 template <class Real, std::size_t N, class Values, class Limiter>
 struct LimitPoint {
-    std::size_t cell;
-    const Values& values;
-    const Limiter& limiter;
-    const Kokkos::Array<Real, N>& base;
-    const Kokkos::Array<Real, N>& minimum;
-    const Kokkos::Array<Real, N>& maximum;
-    Kokkos::Array<Real, N>& factors;
+    std::size_t cell;                       ///< Owned cell whose limiter factors are updated.
+    const Values& values;                   ///< Cell-value provider read by the reconstruction formula.
+    const Limiter& limiter;                 ///< Limiter policy mapping bounds and increment to [0, 1].
+    const Kokkos::Array<Real, N>& base;     ///< Base cell values for each component.
+    const Kokkos::Array<Real, N>& minimum;  ///< Sampled lower bounds for each component.
+    const Kokkos::Array<Real, N>& maximum;  ///< Sampled upper bounds for each component.
+    Kokkos::Array<Real, N>& factors;        ///< Running minimum limiter factors updated in place.
 
+    /// @brief Evaluates formula at side and lowers factors[c] for every component c.
+    /// @tparam Formula Unlimited reconstruction scheme type.
+    /// @tparam Side Side descriptor bound to cell.
+    /// @param formula Unlimited reconstruction scheme instance.
+    /// @param side Side descriptor for the check point.
     template <class Formula, class Side>
     KOKKOS_INLINE_FUNCTION void operator()(const Formula& formula, const Side& side) const {
         KOKKOS_ASSERT(side.cell == cell);
@@ -66,7 +104,7 @@ struct LimitPoint {
 /// @brief Computes and stores the reconstruction limiter factors for one cell per call.
 /// @tparam Real Floating-point type used to compute bounds and factors.
 /// @tparam Values Readable values for every base cell and sampled entry.
-/// @tparam Stencil Owned rows that supply bounds and the independent list of check points (e.g MeshCellStencil from mesh/cell_stencil.hhpp)
+/// @tparam Stencil Owned rows that supply bounds and the independent list of check points (e.g MeshCellStencil from mesh/cell_stencil.hpp).
 /// @tparam Checks Maps each check point to the unlimited formula and side descriptor.
 /// @tparam Output Writable field or pack where the factors are stored by cell and component.
 /// @tparam Limiter Rule, such as BarthJespersen, that uses the bounds and a proposed correction
@@ -75,11 +113,11 @@ struct LimitPoint {
 /// smallest factor across components and writes it to every output component.
 template <class Real, class Values, class Stencil, class Checks, class Output, class Limiter, class Coupling>
 struct PrepareFactors {
-    Values values;
-    Stencil stencil;
-    Checks checks;
-    Output output;
-    Limiter limiter;
+    Values values;    ///< Cell and sample value provider.
+    Stencil stencil;  ///< Per-cell sample and check-point lists.
+    Checks checks;    ///< Maps each check point to the unlimited formula and side.
+    Output output;    ///< Destination storage for computed limiter factors.
+    Limiter limiter;  ///< Limiter policy evaluated at each check point.
 
     /// @brief Finds the cell's bounds, tests the reconstruction at each point and writes the factors.
     /// @param cell Local index of the owned cell whose factors are being computed.

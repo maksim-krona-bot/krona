@@ -16,8 +16,8 @@ namespace krona::numerics::reconstruction {
 /// @details second is the volume average of r*r^T, using displacement r from centroid.
 /// Local array indices may refer to owned or imported cells in the same index space as the values.
 struct CellVolumeMoments {
-    Vector<double> centroid{};
-    SymmetricTensor<double> second{};
+    Vector<double> centroid{};        ///< Volume centroid of the cell.
+    SymmetricTensor<double> second{}; ///< Volume-averaged central second moments r*r^T.
 };
 
 /// @brief Face-neighbour rows for a prefix of the supplied cell indices.
@@ -25,8 +25,8 @@ struct CellVolumeMoments {
 /// Cells beyond the prefix can be samples. The search stops at those cells.
 /// Physical boundary faces have no entry.
 struct CellAdjacency {
-    std::span<const std::size_t> offsets;
-    std::span<const LocalIndex> neighbours;
+    std::span<const std::size_t> offsets;   ///< CSR row offsets indexed by cell ID.
+    std::span<const LocalIndex> neighbours; ///< Adjacent cell indices across interior faces.
 };
 
 /// @brief Limits the geometry search and controls the numerical rank test.
@@ -38,6 +38,14 @@ struct QuadraticStencilOptions {
 namespace detail {
 
 /// @brief Fits cell-average differences against the linear and mean-free quadratic basis.
+/// @tparam Cells Indexed geometry provider returning CellVolumeMoments.
+/// @param geometry Cell geometry for base and sample cells.
+/// @param base Moments of the owned cell being fitted.
+/// @param samples Local cell indices used as fitting samples.
+/// @param width Number of fitted basis terms (3 for linear, 9 for quadratic).
+/// @param tolerance Relative QR pivot threshold.
+/// @param rows Reusable workspace for scaled basis rows.
+/// @param weights Reusable output buffer receiving fitting weights on success.
 /// @details Reuses the row and weight buffers across attempts. A failed fit leaves weights empty.
 template <class Cells>
 inline void stencil_weights(const Cells& geometry, const CellVolumeMoments& base,
@@ -94,12 +102,14 @@ inline void stencil_weights(const Cells& geometry, const CellVolumeMoments& base
 } // namespace detail
 
 /// @brief Builds least-squares weights for a mean-preserving polynomial in each owned cell.
+/// @tparam Cells Indexed geometry provider with size() and operator[] yielding CellVolumeMoments.
 /// @param geometry Indexed cell geometry with size() and operator[] yielding CellVolumeMoments
 /// in the same order as the input values.
 /// @param adjacency Face-neighbour rows covering the owned prefix and any imported cells to traverse.
 /// Every neighbour index refers to a cell in geometry.
 /// @param owned Number of leading cells for which to prepare coefficients.
 /// @param options Maximum face-neighbour rings and relative QR rank tolerance.
+/// @return Host QuadraticStencil containing CSR sample indices, weights and chosen degree per owned cell.
 /// @details Tries successive rings in the supplied graph until a quadratic fit has full rank. If the search
 /// is exhausted, tries a linear fit and finally uses the base average. Boundary cells can use
 /// one-sided sets of real cells. All returned order decisions are available in degree.
@@ -148,7 +158,7 @@ template <class Cells>
             const auto end = queue.size();
             for (; start < end; ++start) {
                 const auto source = static_cast<std::size_t>(queue[start]);
-                
+
                 // Keep samples without neighbour rows in the fit and end the search there.
                 if (source >= row_count) continue;
 

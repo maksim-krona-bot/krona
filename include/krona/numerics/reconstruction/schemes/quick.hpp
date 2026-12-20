@@ -9,21 +9,22 @@ namespace krona::numerics::reconstruction {
 /// @tparam Real Scalar type in which the weights are stored.
 template <class Real = ComputeReal>
 struct ThreePointStencil {
-    std::size_t cell = 0;
-    Kokkos::Array<std::size_t, 3> samples{}; // Upstream, centre, downstream.
-    Kokkos::Array<Real, 3> weights{};
-    bool valid = false;
+    std::size_t cell = 0;                    ///< Local index of the base (centre) cell.
+    Kokkos::Array<std::size_t, 3> samples{}; ///< Upstream, centre, and downstream sample indices.
+    Kokkos::Array<Real, 3> weights{};        ///< Prepared interpolation weights matching samples.
+    bool valid = false;                      ///< True when the three-point fit succeeded.
 };
 
 /// @brief Quadratic fit to projected cell averages. Variances are <(s-<s>)^2> in the same coordinate.
-/// Exact for polynomials in this one coordinate; a full 3-D quadratic requires Quadratic and tensor moments.
 /// @tparam R Arithmetic type of the projected coordinates and fit.
 /// @param samples Neighbour, base cell, and third sample indices, in matching input order.
 /// @param centres Centroids projected onto one common coordinate.
 /// @param variances Central second moments along that coordinate, in units of length squared.
 /// @param target Coordinate where the polynomial is evaluated.
 /// @param tolerance Relative threshold for rejecting a nearly singular fit.
-/// @details A failed fit returns valid=false and NaN weights.
+/// @return ThreePointStencil containing weights and valid flag.
+/// @details Exact for polynomials in this one coordinate; a full 3-D quadratic requires Quadratic and tensor moments.
+/// A failed fit returns valid=false and NaN weights.
 template <class R>
 KOKKOS_INLINE_FUNCTION auto cell_average_quick_stencil(Kokkos::Array<std::size_t, 3> samples,
                                                        Kokkos::Array<R, 3> centres,
@@ -60,6 +61,11 @@ KOKKOS_INLINE_FUNCTION auto cell_average_quick_stencil(Kokkos::Array<std::size_t
 }
 
 /// @brief Explicit point-value interpretation; on a uniform midpoint stencil gives (-1,6,3)/8.
+/// @tparam R Arithmetic type of the projected coordinates and fit.
+/// @param samples Upstream, centre and downstream sample indices.
+/// @param centres Centroids projected onto one common coordinate.
+/// @param target Coordinate where the polynomial is evaluated.
+/// @return ThreePointStencil computed with zero variances.
 template <class R>
 KOKKOS_INLINE_FUNCTION auto point_quick_stencil(Kokkos::Array<std::size_t, 3> samples,
                                                 Kokkos::Array<R, 3> centres, R target) {
@@ -68,6 +74,14 @@ KOKKOS_INLINE_FUNCTION auto point_quick_stencil(Kokkos::Array<std::size_t, 3> sa
 
 /// @brief Uses the prepared QUICK weights to evaluate a cell-relative increment.
 struct Quick {
+    /// @brief Evaluates the QUICK increment relative to the base cell value.
+    /// @tparam R Floating-point arithmetic type.
+    /// @tparam S ThreePointStencil descriptor exposing valid, cell, samples and weights.
+    /// @tparam Values Cell-value provider.
+    /// @param side Prepared three-point stencil.
+    /// @param values Cell-value provider.
+    /// @param c Zero-based variable index.
+    /// @return Reconstruction increment relative to values(side.cell, c).
     template <class R, class S, class Values>
     KOKKOS_INLINE_FUNCTION R increment(const S& side, const Values& values, std::size_t c) const {
         KOKKOS_ASSERT(side.valid);

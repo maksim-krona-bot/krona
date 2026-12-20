@@ -10,6 +10,10 @@ namespace tvd {
 
 /// @brief Limits the line slope by the smaller of the two adjacent slopes.
 struct Minmod {
+    /// @brief Evaluates the minmod limiter function.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param r Upstream-to-downwind slope ratio.
+    /// @return Limiter factor in [0, 1].
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(R r) const {
         return Kokkos::max(R{0}, Kokkos::min(R{1}, r));
@@ -18,6 +22,10 @@ struct Minmod {
 
 /// @brief Uses the more compressive of the two minmod combinations.
 struct Superbee {
+    /// @brief Evaluates the Superbee limiter function.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param r Upstream-to-downwind slope ratio.
+    /// @return Limiter factor in [0, 2].
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(R r) const {
         return Kokkos::max(R{0}, Kokkos::max(Kokkos::min(R{2} * r, R{1}), Kokkos::min(r, R{2})));
@@ -26,6 +34,10 @@ struct Superbee {
 
 /// @brief Limits the centered slope using both one-sided slopes.
 struct MonotonizedCentral {
+    /// @brief Evaluates the monotonized central (MC) limiter function.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param r Upstream-to-downwind slope ratio.
+    /// @return Limiter factor in [0, 2].
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(R r) const {
         return Kokkos::max(R{0}, Kokkos::min(R{2}, Kokkos::min(R{2} * r, (R{1} + r) / R{2})));
@@ -34,6 +46,10 @@ struct MonotonizedCentral {
 
 /// @brief Uses the harmonic mean of positive one-sided slopes.
 struct VanLeer {
+    /// @brief Evaluates the van Leer limiter function.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param r Upstream-to-downwind slope ratio.
+    /// @return Limiter factor in [0, 2).
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(R r) const {
         if (!(r > R{0}))
@@ -44,6 +60,10 @@ struct VanLeer {
 
 /// @brief Blends positive one-sided slopes with a smooth ratio law.
 struct VanAlbada {
+    /// @brief Evaluates the van Albada limiter function.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param r Upstream-to-downwind slope ratio.
+    /// @return Smooth limiter factor.
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(R r) const {
         if (!(r > R{0}))
@@ -58,6 +78,10 @@ struct VanAlbada {
 
 /// @brief Limits the biased third-order ratio law on a uniform line.
 struct Koren {
+    /// @brief Evaluates the Koren limiter function.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param r Upstream-to-downwind slope ratio.
+    /// @return Limiter factor in [0, 2].
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(R r) const {
         return Kokkos::max(R{0}, Kokkos::min(R{2}, Kokkos::min(R{2} * r, (R{1} + R{2} * r) / R{3})));
@@ -68,6 +92,10 @@ struct Koren {
 
 /// @brief Scales an increment to stay within the sampled bounds at the requested point.
 struct BarthJespersen {
+    /// @brief Evaluates the Barth-Jespersen slope limiter factor at one check point.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param c Cell value, sampled bounds and unlimited increment.
+    /// @return Limiter factor in [0, 1].
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(const LimiterContext<R>& c) const {
         if (c.increment == R{0})
@@ -79,6 +107,9 @@ struct BarthJespersen {
 
 /// @brief Uses zero regularization in the Venkatakrishnan formula.
 struct ZeroRegularization {
+    /// @brief Always returns zero regularization scale.
+    /// @tparam R Floating-point arithmetic type.
+    /// @return Zero of type R.
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(const LimiterContext<R>&) const {
         return R{0};
@@ -89,8 +120,11 @@ struct ZeroRegularization {
 /// @tparam Real Type storing epsilon, in the reconstructed variable's units.
 template <class Real = ComputeReal>
 struct ConstantRegularization {
-    Real epsilon = 0;
+    Real epsilon = 0; ///< Constant nonnegative smoothing scale in variable units.
 
+    /// @brief Returns the configured constant smoothing scale converted to R.
+    /// @tparam R Floating-point arithmetic type.
+    /// @return epsilon cast to R.
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(const LimiterContext<R>&) const {
         return static_cast<R>(epsilon);
@@ -99,12 +133,16 @@ struct ConstantRegularization {
 
 /// @brief Smoothly reduces the increment near a sampled bound.
 /// @tparam Regularization Policy returning a nonnegative smoothing scale for the current point.
-/// Even at epsilon=0 it may reduce an already bounded increment (allowed/increment=1 gives 3/4).
+/// @details Even at epsilon=0 it may reduce an already bounded increment (allowed/increment=1 gives 3/4).
 /// A custom regularization(context) can supply cell/component-dependent epsilon without new arrays.
 template <class Regularization = ZeroRegularization>
 struct Venkatakrishnan {
-    Regularization regularization{};
+    Regularization regularization{}; ///< Policy returning the smoothing scale epsilon for each check point.
 
+    /// @brief Evaluates the Venkatakrishnan smooth limiter factor at one check point.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param c Cell value, sampled bounds and unlimited increment.
+    /// @return Smooth limiter factor in [0, 1].
     template <class R>
     KOKKOS_INLINE_FUNCTION R operator()(const LimiterContext<R>& c) const {
         if (c.increment == R{0})

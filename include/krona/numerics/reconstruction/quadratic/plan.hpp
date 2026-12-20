@@ -18,9 +18,9 @@ namespace krona::numerics::reconstruction {
 template <class Space, class WeightReal = GeometryReal>
 struct QuadraticStencilView {
     using memory_space = Space;
-    Kokkos::View<const std::size_t*, Space> offsets;
-    Kokkos::View<const LocalIndex*, Space> samples;
-    Kokkos::View<const Kokkos::Array<WeightReal, 9>*, Space> weights;
+    Kokkos::View<const std::size_t*, Space> offsets;                ///< CSR row offsets indexed by owned cell ID.
+    Kokkos::View<const LocalIndex*, Space> samples;                 ///< Local cell indices of weighted stencil samples.
+    Kokkos::View<const Kokkos::Array<WeightReal, 9>*, Space> weights; ///< Nine fitting weights per stencil sample.
 };
 
 /// @brief Stores prepared sample indices and weights for use by the reconstruction kernels.
@@ -34,11 +34,21 @@ class QuadraticPlan {
 
     using Space = typename Exec::memory_space;
     using WeightRow = Kokkos::Array<WeightReal, 9>;
-    Kokkos::View<std::size_t*, Space> offsets_;
-    Kokkos::View<LocalIndex*, Space> samples_;
-    Kokkos::View<WeightRow*, Space> weights_;
-    std::size_t value_entries_ = 0;
+    Kokkos::View<std::size_t*, Space> offsets_; ///< Device CSR row offsets indexed by owned cell ID.
+    Kokkos::View<LocalIndex*, Space> samples_;  ///< Device sample cell indices.
+    Kokkos::View<WeightRow*, Space> weights_;   ///< Device fitting weights converted to WeightReal.
+    std::size_t value_entries_ = 0;             ///< Minimum cell-average field length referenced by samples_.
 
+    /// @brief Allocates a device view and fills an independent host mirror from input.
+    /// @tparam View Destination Kokkos view type.
+    /// @tparam Input Contiguous host sequence matching view's length.
+    /// @tparam Convert Optional element conversion functor.
+    /// @param view Output device view allocated with exec.
+    /// @param input Source host sequence.
+    /// @param exec Execution-space instance used for allocation.
+    /// @param label Kokkos allocation label.
+    /// @param convert Element converter applied while populating the mirror.
+    /// @return Populated host mirror ready for deep_copy into view.
     template <class View, class Input, class Convert = std::identity>
     static auto setup(View& view, const Input& input, const Exec& exec, const char* label, Convert convert = {}) {
         view = View(Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, std::string(label)), input.size());
@@ -48,6 +58,9 @@ class QuadraticPlan {
         return mirror;
     }
 
+    /// @brief Converts one row of double fitting weights into WeightReal with overflow checks.
+    /// @param weights Host row of nine double weights.
+    /// @return Converted WeightRow.
     static WeightRow convert_weights(const Kokkos::Array<double, 9>& weights) {
         if constexpr (std::is_same_v<WeightReal, double>) {
             return weights;
@@ -64,6 +77,8 @@ class QuadraticPlan {
 
 public:
     /// @brief Validates and uploads weights from build_quadratic_stencil.
+    /// @param stencil Host quadratic stencil built for the mesh.
+    /// @param exec Execution-space instance used for allocations and upload copies.
     QuadraticPlan(const QuadraticStencil& stencil, const Exec& exec)
         : value_entries_(stencil.owned_cells()) {
         mpi::require_csr<decltype(stencil.offsets), decltype(stencil.samples), true>(
@@ -87,9 +102,16 @@ public:
         });
     }
 
+    /// @brief Returns the number of owned cells covered by this plan.
+    /// @return Number of CSR rows.
     std::size_t owned_cells() const { return offsets_.extent(0) - 1; }
+
+    /// @brief Returns the minimum input cell-average extent referenced by this plan.
+    /// @return One past the largest sample index (or owned_cells()).
     std::size_t required_value_entries() const { return value_entries_; }
 
+    /// @brief Returns a non-owning device view of the uploaded stencil arrays.
+    /// @return QuadraticStencilView borrowing this plan's allocations.
     QuadraticStencilView<Space, WeightReal> view() const { return {offsets_, samples_, weights_}; }
 };
 

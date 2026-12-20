@@ -7,8 +7,8 @@ namespace krona::numerics::reconstruction {
 
 /// @brief Selects owned cells in [begin, end). The default end includes all owned cells.
 struct CellRange {
-    std::size_t begin = 0;
-    std::size_t end = std::numeric_limits<std::size_t>::max();
+    std::size_t begin = 0;                                     ///< First owned cell index in the interval.
+    std::size_t end = std::numeric_limits<std::size_t>::max(); ///< One past the last owned cell (max selects all).
 };
 
 /// @brief Stores one factor per reconstructed variable.

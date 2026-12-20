@@ -19,14 +19,20 @@ struct GradientPack {
     using memory_space = typename X::memory_space;
     static_assert(std::is_same_v<memory_space, typename Y::memory_space> && std::is_same_v<memory_space, typename Z::memory_space>);
     
-    X x;
-    Y y;
-    Z z;
+    X x; ///< Provider of x derivatives in variable order.
+    Y y; ///< Provider of y derivatives in variable order.
+    Z z; ///< Provider of z derivatives in variable order.
 
+    /// @brief Returns the minimum cell extent across the three axis providers.
+    /// @return Accessible cell count shared by x, y and z.
     KOKKOS_INLINE_FUNCTION std::size_t size() const {
         return Kokkos::min(x.size(), Kokkos::min(y.size(), z.size()));
     }
 
+    /// @brief Reads the gradient vector of variable c at the given cell.
+    /// @param cell Zero-based local cell index.
+    /// @param c Zero-based variable index.
+    /// @return Cartesian gradient vector {dx, dy, dz} in value_type.
     KOKKOS_INLINE_FUNCTION auto operator()(std::size_t cell, std::size_t c) const {
         return Vector<value_type>{x(cell, c), y(cell, c), z(cell, c)};
     }
@@ -36,6 +42,10 @@ struct GradientPack {
 /// @tparam X Provider of x derivatives.
 /// @tparam Y Provider of y derivatives.
 /// @tparam Z Provider of z derivatives.
+/// @param x Pack of x derivatives.
+/// @param y Pack of y derivatives.
+/// @param z Pack of z derivatives.
+/// @return GradientPack combining x, y and z.
 template <class X, class Y, class Z>
 KOKKOS_INLINE_FUNCTION auto gradients(X x, Y y, Z z) {
     return GradientPack<X, Y, Z>{x, y, z};
@@ -43,6 +53,12 @@ KOKKOS_INLINE_FUNCTION auto gradients(X x, Y y, Z z) {
 
 namespace detail {
 
+/// @brief Extracts one Cartesian axis from interleaved 3*c+axis gradient components.
+/// @tparam Axis Axis index in {0, 1, 2}.
+/// @tparam Pack Component pack containing 3*N derivative components.
+/// @tparam C Zero-based variable indices covering [0, N).
+/// @param packed Source interleaved gradient pack.
+/// @return Pack containing component 3*c + Axis for every variable c.
 template <std::size_t Axis, class Pack, std::size_t... C>
 auto gradient_axis(Pack packed, std::index_sequence<C...>) {
     return fields::pack(packed.template component<3 * C + Axis>()...);
@@ -52,7 +68,9 @@ auto gradient_axis(Pack packed, std::index_sequence<C...>) {
 
 /// @brief Adapts interleaved 3*c+axis components without copying values.
 /// @tparam Field FieldView or component pack with triples of derivatives.
-/// For two variables use the order qx, qy, qz, Tx, Ty, Tz.
+/// @param field Interleaved gradient field or pack.
+/// @return GradientPack grouping the x, y and z axis packs.
+/// @details For two variables use the order qx, qy, qz, Tx, Ty, Tz.
 template <class Field>
 auto gradient_pack(Field field) {
     static_assert(Field::components > 0 && Field::components % 3 == 0,

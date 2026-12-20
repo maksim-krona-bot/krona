@@ -11,13 +11,13 @@
 namespace krona::numerics::riemann {
 
 /// @brief Computes a face-integrated flux from an oriented area vector.
-/// The vector length gives the area. Only the flux is scaled by that area.
 /// @tparam Solver Callable such as Hllc<> that returns a flux per unit area.
 /// @tparam R Scalar type of the states, geometry and result.
 /// @param solver Solver to apply to the normalized face direction.
 /// @param left State on the side the area vector points away from.
 /// @param right State on the side the area vector points towards.
 /// @param area_vector Face area times the unit normal from left to right.
+/// @return Result with area-integrated flux; max_signal_speed stays in velocity units.
 template<class Solver,class R>
 KOKKOS_INLINE_FUNCTION Result<R> integrated_flux(const Solver& solver,State<R> left,State<R> right,Vector<R> area_vector) {
     const R area=Kokkos::sqrt(area_vector.norm2());
@@ -32,7 +32,6 @@ KOKKOS_INLINE_FUNCTION Result<R> integrated_flux(const Solver& solver,State<R> l
 }
 
 /// @brief Computes a face-integrated flux when the unit normal and area are already available.
-/// The flux is multiplied by the area. The signal speed remains in velocity units.
 /// @tparam Solver Callable such as Hllc<> that returns a flux per unit area.
 /// @tparam R Scalar type of the states, geometry and result.
 /// @param solver Solver to apply to the supplied unit normal.
@@ -40,6 +39,7 @@ KOKKOS_INLINE_FUNCTION Result<R> integrated_flux(const Solver& solver,State<R> l
 /// @param right State on the side the normal points towards.
 /// @param normal Unit normal pointing from left to right.
 /// @param area Positive face area.
+/// @return Result with area-integrated flux; max_signal_speed stays in velocity units.
 template<class Solver, class R>
 KOKKOS_INLINE_FUNCTION Result<R> integrated_flux(
     const Solver& solver, State<R> left, State<R> right, Vector<R> normal, R area) {

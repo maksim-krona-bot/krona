@@ -1,5 +1,5 @@
 #pragma once
- 
+
 #include <krona/numerics/riemann/types.hpp>
 #include <krona/thermodynamics/ideal_gas.hpp>
 #include <Kokkos_NumericTraits.hpp>
@@ -11,32 +11,34 @@ namespace krona::numerics::riemann {
 /// @tparam R Scalar type of the velocity and the returned state.
 /// @param q Thermodynamic state with specific internal energy e (J/kg).
 /// @param velocity Fluid velocity in mesh coordinates.
+/// @return Prepared Riemann State<R>.
 template<class ThermodynamicState,class R>
 KOKKOS_INLINE_FUNCTION State<R> from_thermodynamics(const ThermodynamicState& q,Vector<R> velocity) {
     return {static_cast<R>(q.density),velocity,static_cast<R>(q.pressure),
         static_cast<R>(q.internal_energy),static_cast<R>(q.sound_speed)};
 }
- 
+
 /// @brief Builds a Riemann state by asking the EOS for the state at a given pressure and temperature.
-/// Invalid thermodynamic inputs are handled by the supplied EOS.
 /// @tparam EOS Equation of state with from_pT(pressure, temperature).
 /// @tparam R Scalar type of the inputs and returned state.
 /// @param eos Equation of state for this fluid.
 /// @param pressure Absolute static pressure.
 /// @param temperature Absolute temperature.
 /// @param velocity Fluid velocity in mesh coordinates.
+/// @return Prepared Riemann State<R>.
+/// @details Invalid thermodynamic inputs are handled by the supplied EOS.
 template<class EOS,class R>
 KOKKOS_INLINE_FUNCTION State<R> from_pT(const EOS& eos,R pressure,R temperature,Vector<R> velocity)
 { return from_thermodynamics(eos.from_pT(pressure,temperature),velocity); }
 
 /// @brief Computes specific internal energy and sound speed from density and pressure for an ideal gas.
-/// If gamma, density or pressure fails the input checks, the solver receives NaNs for e and a.
 /// @tparam Parameter Scalar type of the gas constants.
 /// @tparam R Scalar type of the face data and the returned state.
 /// @param gas Ideal-gas EOS with a constant ratio of specific heats.
 /// @param density Mass per unit volume.
 /// @param velocity Fluid velocity in mesh coordinates.
 /// @param pressure Absolute static pressure.
+/// @return Prepared Riemann State<R>, with NaNs for e and a on invalid inputs.
 template<class Parameter,class R>
 KOKKOS_INLINE_FUNCTION State<R> ideal_gas_from_rhop(const thermodynamics::IdealGas<Parameter>& gas,
                                                     R density,Vector<R> velocity,R pressure) {
@@ -54,6 +56,7 @@ KOKKOS_INLINE_FUNCTION State<R> ideal_gas_from_rhop(const thermodynamics::IdealG
 /// @param pressure Absolute static pressure.
 /// @param temperature Absolute temperature.
 /// @param velocity Fluid velocity in mesh coordinates.
+/// @return Prepared Riemann State<R>, or an invalid marker state on bad inputs.
 template<class Parameter,class R>
 KOKKOS_INLINE_FUNCTION State<R> from_pT(const thermodynamics::IdealGas<Parameter>& gas,
                                          R pressure,R temperature,Vector<R> velocity) {
@@ -65,11 +68,12 @@ KOKKOS_INLINE_FUNCTION State<R> from_pT(const thermodynamics::IdealGas<Parameter
 }
 
 /// @brief Recovers velocity and specific internal energy, then asks the EOS for the remaining quantities.
-/// Bad conservative data return a zero-initialized state that solvers reject. The EOS handles its own domain.
 /// @tparam EOS Equation of state with from_rhoe(density, specific_internal_energy).
 /// @tparam R Scalar type of the densities and the returned state.
 /// @param eos Equation of state using the same energy reference as u.
 /// @param u Density, momentum density and total energy density.
+/// @return Prepared Riemann State<R>, or a zero-initialized state on invalid conservative data.
+/// @details The EOS handles its own domain validation.
 template<class EOS,class R>
 KOKKOS_INLINE_FUNCTION State<R> from_conservative(const EOS& eos,flow::Conservative<R> u) {
     flow::InternalEnergyState<R> state;
@@ -78,11 +82,11 @@ KOKKOS_INLINE_FUNCTION State<R> from_conservative(const EOS& eos,flow::Conservat
 }
 
 /// @brief Recovers the ideal-gas face state from conservative densities without computing entropy.
-/// If velocity or specific internal energy cannot be recovered, returns a zero-initialized state.
 /// @tparam Parameter Scalar type of the gas constants.
 /// @tparam R Scalar type of the densities and the returned state.
 /// @param gas Ideal-gas EOS providing the ratio of specific heats.
 /// @param u Density, momentum density and total energy density for this gas.
+/// @return Prepared Riemann State<R>, or a zero-initialized state on invalid conservative data.
 template<class Parameter,class R>
 KOKKOS_INLINE_FUNCTION State<R> from_conservative(const thermodynamics::IdealGas<Parameter>& gas,flow::Conservative<R> u) {
     flow::InternalEnergyState<R> state;

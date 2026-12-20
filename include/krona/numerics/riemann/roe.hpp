@@ -1,4 +1,5 @@
-#pragma once 
+#pragma once
+
 #include <krona/numerics/riemann/hll.hpp>
 #include <krona/mpi/error.hpp>
 #include <cmath>
@@ -6,8 +7,8 @@
 namespace krona::numerics::riemann {
 
 /// @brief Five-wave Roe solver for a gas with constant gamma and p = (gamma - 1) rho e.
-/// The waves are two acoustic waves, one contact wave and two tangential shear waves.
 /// @tparam Parameter Scalar type used to store gamma. Flux arithmetic uses the state scalar type.
+/// @details The waves are two acoustic waves, one contact wave and two tangential shear waves.
 template<class Parameter=ComputeReal>
 struct Roe {
     Parameter gamma;        ///< Ratio of specific heats shared by both states.
@@ -29,6 +30,7 @@ struct Roe {
     /// @param l Prepared Euler state on the left side, consistent with gamma.
     /// @param r Prepared Euler state on the right side, consistent with gamma.
     /// @param n Unit normal pointing from left to right.
+    /// @return Result containing the Roe (or fallback HLL) flux density and CFL speed, or a failure status.
     template<class R>
     KOKKOS_INLINE_FUNCTION Result<R> operator()(State<R> l,State<R> r,Vector<R> n) const {
         const auto status=detail::input_status(l,r,n);
@@ -71,19 +73,38 @@ struct Roe {
     }
 private:
     /// @brief Compares values using a relative tolerance that accounts for both scalar types.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param x,y Finite values to compare.
+    /// @return True if x and y agree within the combined rounding tolerance.
     template<class R> KOKKOS_INLINE_FUNCTION static bool close(R x,R y) {
         return Kokkos::isfinite(x)&&Kokkos::isfinite(y)&&Kokkos::abs(x-y)<=
             R{128}*(Kokkos::epsilon_v<R>+static_cast<R>(Kokkos::epsilon_v<Parameter>))*
             Kokkos::max(Kokkos::abs(x),Kokkos::abs(y));
     }
+
     /// @brief Checks the pressure and sound speed relations needed by the Roe linearization.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param s Candidate Euler state.
+    /// @param g Ratio of specific heats converted to R.
+    /// @return True if pressure and sound speed match ideal-gas relations for g.
     template<class R> KOKKOS_INLINE_FUNCTION static bool compatible(State<R> s,R g) {
         return Kokkos::isfinite(g)&&g>R{1}&&close(s.pressure,(g-R{1})*s.density*s.internal_energy)&&
             close(s.sound_speed*s.sound_speed,g*s.pressure/s.density);
     }
+
     /// @brief Checks finite densities, positive mass density and positive internal energy density.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param q Intermediate conservative state to validate.
+    /// @return True if q is finite with positive density and internal energy.
     template<class R> KOKKOS_INLINE_FUNCTION static bool positive(flow::Conservative<R> q)
     { return detail::finite(q)&&q.density>R{0}&&q.total_energy_density-R{0.5}*q.momentum.norm2()/q.density>R{0}; }
+
+    /// @brief Computes |lambda| with optional Harten-type entropy smoothing near a sonic wave.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param lambda Roe-averaged acoustic eigenvalue.
+    /// @param left Left-state characteristic speed.
+    /// @param right Right-state characteristic speed.
+    /// @return Smoothed wave speed magnitude.
     template<class R> KOKKOS_INLINE_FUNCTION R acoustic(R lambda,R left,R right) const {
         const R value=Kokkos::abs(lambda);
         if(!entropy_fix) return value;
@@ -91,6 +112,13 @@ private:
         const R width=Kokkos::max(R{0},Kokkos::max(lambda-left,right-lambda));
         return value<width?R{0.5}*(value*(value/width)+width):value;
     }
+
+    /// @brief Invokes HLL fallback with Davis wave speeds when Roe rejects its fan or flux.
+    /// @tparam R Floating-point arithmetic type.
+    /// @param l Left Riemann state.
+    /// @param r Right Riemann state.
+    /// @param n Unit normal from left to right.
+    /// @return Fallback HLL result or Status::InvalidFan when fallback is disabled.
     template<class R> KOKKOS_INLINE_FUNCTION Result<R> fail(State<R> l,State<R> r,Vector<R> n) const
     { return detail::hll_fallback(l,r,n,DavisSpeeds{},fallback); }
 };

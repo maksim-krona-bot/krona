@@ -7,12 +7,13 @@
 namespace krona::numerics::riemann {
 
 /// @brief Differentiates physical_flux() at one state with respect to the five conservative densities.
-/// Rows are the mass, three momentum and energy fluxes per unit area. Columns are the corresponding densities.
 /// @tparam R Scalar type of the state, normal and matrix entries.
 /// @tparam EOS Equation of state with rhoe_derivatives(density, specific_internal_energy).
 /// @param state Admissible state at which to evaluate the derivatives.
 /// @param normal Fixed unit normal pointing from left to right.
 /// @param eos Supplies the pressure derivatives through the state conversion.
+/// @return 5x5 Jacobian matrix of flux densities with respect to conservative densities.
+/// @details Rows are the mass, three momentum and energy fluxes per unit area. Columns are the corresponding densities.
 template<class R, class EOS>
 KOKKOS_INLINE_FUNCTION math::Matrix5<R> physical_flux_jacobian(State<R> state, Vector<R> normal, const EOS& eos) {
     const flow::InternalEnergyState<R> local{state.density, state.velocity, state.internal_energy};

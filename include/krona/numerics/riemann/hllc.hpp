@@ -1,12 +1,12 @@
 #pragma once
- 
+
 #include <krona/numerics/riemann/hll.hpp>
 
 namespace krona::numerics::riemann {
 
 /// @brief HLLC resolves a contact wave between the two outer waves of HLL.
-/// Across the contact, pressure and normal velocity agree while density and tangential velocity can jump.
 /// @tparam Speeds Callable that takes both states and the unit normal and returns signed outer wave bounds.
+/// @details Across the contact, pressure and normal velocity agree while density and tangential velocity can jump.
 template<class Speeds=DavisSpeeds>
 struct Hllc {
     Speeds speeds{};    ///< Estimates the lower and upper outer wave speeds.
@@ -17,6 +17,7 @@ struct Hllc {
     /// @param l Prepared Euler state on the left side.
     /// @param r Prepared Euler state on the right side.
     /// @param n Unit normal pointing from left to right.
+    /// @return Result containing the HLLC (or fallback HLL) flux density and CFL speed, or a failure status.
     template<class R>
     KOKKOS_INLINE_FUNCTION Result<R> operator()(State<R> l,State<R> r,Vector<R> n) const {
         const auto status=detail::input_status(l,r,n);

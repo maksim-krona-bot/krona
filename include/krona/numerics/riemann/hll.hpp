@@ -1,5 +1,5 @@
 #pragma once
- 
+
 #include <krona/numerics/riemann/detail/validation.hpp>
 
 namespace krona::numerics::riemann {
@@ -7,6 +7,11 @@ namespace krona::numerics::riemann {
 namespace detail {
 
 /// @brief Takes the larger of |u dot n| + a from the two states.
+/// @tparam R Floating-point scalar type.
+/// @param l Left Riemann state.
+/// @param r Right Riemann state.
+/// @param n Unit normal from left to right.
+/// @return Maximum acoustic wave speed magnitude across both sides.
 template<class R> KOKKOS_INLINE_FUNCTION R endpoint_speed(State<R> l,State<R> r,Vector<R> n)
 { return Kokkos::max(Kokkos::abs(l.velocity.dot(n))+l.sound_speed,Kokkos::abs(r.velocity.dot(n))+r.sound_speed); }
 
@@ -19,6 +24,7 @@ struct DavisSpeeds {
     /// @param l Prepared state on the left side.
     /// @param r Prepared state on the right side.
     /// @param n Unit normal pointing from left to right.
+    /// @return Signed lower and upper wave-speed bounds.
     template<class R>
     KOKKOS_INLINE_FUNCTION WaveSpeeds<R> operator()(State<R> l, State<R> r, Vector<R> n) const {
         const R ul=l.velocity.dot(n),ur=r.velocity.dot(n);
@@ -34,6 +40,7 @@ struct Rusanov {
     /// @param l Prepared state on the left side.
     /// @param r Prepared state on the right side.
     /// @param n Unit normal pointing from left to right.
+    /// @return Result containing the Rusanov flux density and CFL speed, or a failure status.
     template<class R>
     KOKKOS_INLINE_FUNCTION Result<R> operator()(State<R> l, State<R> r, Vector<R> n) const {
         const auto status=detail::input_status(l,r,n);
@@ -56,6 +63,7 @@ struct Hll {
     /// @param l Prepared state on the left side.
     /// @param r Prepared state on the right side.
     /// @param n Unit normal pointing from left to right.
+    /// @return Result containing the HLL flux density and CFL speed, or a failure status.
     template<class R>
     KOKKOS_INLINE_FUNCTION Result<R> operator()(State<R> l,State<R> r,Vector<R> n) const {
         const auto status=detail::input_status(l,r,n);
@@ -78,8 +86,16 @@ struct Hll {
 };
 
 namespace detail {
+
 /// @brief Tries HLL with the supplied speed policy and marks a successful retry as fallback.
-/// Returns InvalidFan when fallback is disabled, or the HLL failure status if the retry fails.
+/// @tparam R Floating-point scalar type of the states and result.
+/// @tparam Speeds Wave-speed estimator passed to Hll.
+/// @param l Left Riemann state.
+/// @param r Right Riemann state.
+/// @param n Unit normal from left to right.
+/// @param speeds Wave-speed estimator used by the fallback HLL solver.
+/// @param enabled When false, immediately returns Status::InvalidFan.
+/// @return HLL result marked Status::HllFallback on success, or the failure status.
 template<class R,class Speeds>
 KOKKOS_INLINE_FUNCTION Result<R> hll_fallback(State<R> l,State<R> r,Vector<R> n,const Speeds& speeds,bool enabled) {
     if(!enabled) return failure<R>(Status::InvalidFan);
@@ -87,6 +103,7 @@ KOKKOS_INLINE_FUNCTION Result<R> hll_fallback(State<R> l,State<R> r,Vector<R> n,
     if(result.valid()) result.status=Status::HllFallback;
     return result;
 }
+
 } // namespace detail
 
 } // namespace krona::numerics::riemann

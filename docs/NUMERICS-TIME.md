@@ -1,8 +1,6 @@
 # Time derivatives
 
-`numerics/time/derivative.hpp` provides coefficients for implicit time derivatives. It does not advance a solution, store time layers, or assemble a matrix.
-
-The supplied formulas are first-order Backward Euler and second-order BDF2, including unequal adjacent steps.
+`numerics/time/derivative.hpp` computes weights for implicit time derivatives using first-order Backward Euler or second-order BDF2 (equal or variable step). It does not advance solutions, store history, or assemble matrices.
 
 ```cpp
 #include <krona/numerics/time/derivative.hpp>
@@ -18,51 +16,46 @@ namespace nt = krona::numerics::time;
 
 ## 1. Coefficients and ordering
 
-`Derivative<Real, History>` owns `History + 1` scalar weights:
+`Derivative<Real, History>` stores `History + 1` weights in `weights`:
 
-$$\left.\frac{dq}{dt}\right\vert{}_{n+1}\approx w_0q^{n+1}+w_1q^n+w_2q^{n-1}+\cdots.$$
+$$\left.\frac{dq}{dt}\right|_{n+1} \approx w_0 q^{n+1} + w_1 q^n + w_2 q^{n-1} + \cdots$$
 
-- `weights[0]` multiplies the current unknown, `q^(n+1)`.
-- Remaining weights multiply history values, **newest first**.
-- `history_size` counts old layers only, excluding the current unknown.
-- Weights already contain the inverse time step and have units `1/time`. Do not divide the result by `dt` again.
+- `weights[0]` multiplies the new unknown `q^(n+1)`; remaining entries multiply old values, **newest first**.
+- `history_size` counts old layers only (excluding `q^(n+1)`).
+- Weights already include `1/dt` (units of `1/time`) — do not divide by `dt` again.
 
-| Call | Required old layers | Weights |
-|---|---|---|
+| Call | Old layers | Weights |
+| --- | --- | --- |
 | `BackwardEuler{}.coefficients(dt)` | `q^n` | `{1/dt, -1/dt}` |
-| `Bdf2{}.coefficients(dt)` | `q^n`, `q^(n-1)` | `{3/(2*dt), -2/dt, 1/(2*dt)}`; assumes equal adjacent steps |
-| `Bdf2{}.coefficients(dt, previous_dt)` | `q^n`, `q^(n-1)` | BDF2 weights for unequal adjacent steps |
+| `Bdf2{}.coefficients(dt)` | `q^n`, `q^(n-1)` | `{3/(2*dt), -2/dt, 1/(2*dt)}` (equal steps) |
+| `Bdf2{}.coefficients(dt, previous_dt)` | `q^n`, `q^(n-1)` | `{(1+f)/dt, -(1/dt + 1/previous_dt), f/previous_dt}` with `f = dt / (dt + previous_dt)` |
 
-`dt = t^(n+1) - t^n`; `previous_dt = t^n - t^(n-1)`. The returned scalar type is deduced from the floating-point step arguments; both arguments of variable-step BDF2 must have the same type.
+Here `dt = t^(n+1) - t^n` and `previous_dt = t^n - t^(n-1)`. Variable-step BDF2 computes `f` via the ratio `r = dt / previous_dt` to avoid forming `dt + previous_dt` directly. Both arguments must share the same floating-point type, which sets `Real`.
 
 ## 2. Example
 
-The application supplies the current value and history; this example applies variable-step BDF2 to `q(t) = t*t` at times `-0.2`, `0`, and `0.1`:
+Variable-step BDF2 on `q(t) = t*t` at `t = -0.2, 0, 0.1` (exact for quadratics):
 
 ```cpp
 const double dt = 0.1, previous_dt = 0.2;
-const auto derivative = nt::Bdf2{}.coefficients(dt, previous_dt);
+const auto d = nt::Bdf2{}.coefficients(dt, previous_dt);
 
-const double q_np1 = 0.01;
-const double q_n = 0.0;
-const double q_nm1 = 0.04;
-
-const double dq_dt = derivative.weights[0]*q_np1
-                   + derivative.weights[1]*q_n
-                   + derivative.weights[2]*q_nm1;
-// dq_dt ~= 0.2.
+const double dq_dt = d.weights[0]*0.01   // q^(n+1)
+                   + d.weights[1]*0.0    // q^n
+                   + d.weights[2]*0.04;  // q^(n-1)
+// dq_dt ~= 0.2
 ```
 
-For field evaluation, compute the coefficients once on the host and capture the returned `Derivative` by value in your kernel. Recompute them when the relevant step sizes change. The transient transport module can also consume this coefficient object when assembling its time term.
+Compute the weights once on the host whenever step sizes change, and capture `Derivative` by value in kernels (or pass it to `krona::transport::transient`).
 
-BDF2 requires two valid history layers. Startup and history rotation are the application's responsibility; Backward Euler can be used for the first step. No automatic method selection, error estimate, step acceptance, or step-ratio restriction is implemented.
+Startup and history rotation are up to the caller (use Backward Euler for the first step). There is no automatic scheme selection, error estimator, step acceptance, or step-ratio limit.
 
 ## 3. Custom coefficients and validation
 
-A custom formula can directly construct `Derivative<Real, History>` with explicit weights. `Real` must be floating-point and `History > 0`. For the current implicit-consumer convention, supply finite weights with `weights[0] > 0`. Preserve constants by ensuring `sum(weights) = 0` up to floating-point error, and ensure that the coefficients have the intended derivative accuracy on the actual time levels.
+You can construct `Derivative<Real, History>` directly (`Real` floating-point, `History > 0`). For implicit consumers, keep weights finite with `weights[0] > 0` and `sum(weights) = 0` so constants are preserved.
 
-Direct aggregate construction performs no runtime validation. The supplied factories check finite positive steps, finite coefficients and a positive current coefficient; variable-step BDF2 also checks that `dt/previous_dt` is finite and positive. They do not explicitly check the weight sum.
+Direct construction skips runtime checks. The factories check finite positive step sizes, finite resulting weights, and `weights[0] > 0` (variable-step BDF2 also checks `dt / previous_dt` is finite and positive). They do not check the weight sum explicitly.
 
 ## 4. Execution and ownership
 
-Coefficient factories are synchronous host calculations. They allocate no dynamic storage, launch no kernels, perform no MPI communication and issue no fence. The returned object owns its small `Kokkos::Array` of weights and borrows no field buffers. Any asynchronous execution and buffer-lifetime requirements belong to the kernel/operator that consumes it.
+The factories run synchronously on the host with no dynamic allocation, kernels, MPI calls, or fences. `Derivative` owns a small `Kokkos::Array<Real, History + 1>` and borrows no field buffers.

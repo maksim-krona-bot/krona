@@ -48,7 +48,7 @@ Let $g$ be the **base cell's gradient** (not averaged with the neighbor), $d$ th
 
 - **Skew term:** `LinearSkewCorrection` (default) adds $g \cdot (s - t d)$ to shift from the line onto the evaluation point. `NoSkewCorrection` returns `0`.
 - **`MusclKappa`:** $t[(1-\kappa)(g \cdot d) + \kappa J] + \text{skew}$.
-- **`Tvd`:** $t\\psi(r)\J + \min(1, \psi(r))\\text{skew}$, with `DarwishMoukalled` ratio $r = 2(g \cdot d)/J - 1$. If $J = 0$, only the unscaled skew term is returned.
+- **`Tvd`:** $t\psi(r)J + \min(1, \psi(r))\text{skew}$, with `DarwishMoukalled` ratio $r = 2(g \cdot d)/J - 1$. If $J = 0$, only the unscaled skew term is returned.
 
 Available slope limiters in `krona::numerics::reconstruction::tvd`:
 

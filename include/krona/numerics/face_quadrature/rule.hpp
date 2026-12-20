@@ -22,11 +22,20 @@ struct Point {
 /// @tparam Geometry Face geometry, such as MeshView::geometry.
 template<class Geometry>
 struct CentroidRule {
-    Geometry geometry;
+    Geometry geometry; ///< Borrowed mesh face geometry supplying normals and areas.
 
+    /// @brief Returns the number of local faces covered by the rule.
+    /// @return Extent of the face_area array.
     KOKKOS_INLINE_FUNCTION std::size_t size() const { return geometry.face_area.extent(0); }
+
+    /// @brief Returns the number of quadrature points on a face (always 1).
+    /// @return Always 1 for the centroid rule.
     KOKKOS_INLINE_FUNCTION std::size_t point_count(std::size_t) const { return 1; }
 
+    /// @brief Returns the single centroid quadrature point for one face.
+    /// @param face Zero-based local face index in [0, size()).
+    /// @param slot Quadrature slot index (must be 0).
+    /// @return Point with zero offset, owner unit normal, and face area weight.
     KOKKOS_INLINE_FUNCTION Point point(std::size_t face, std::size_t slot) const {
         KOKKOS_ASSERT(face < size() && slot == 0);
         (void)slot;

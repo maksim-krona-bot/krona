@@ -50,7 +50,7 @@ The built-in `make_reconstruction` adapter accepts the point offset and slot. A 
 | `FixedValueInflow` | Default: samples the provider in a scalar `FixedValue`. |
 | `NoReconstruction` | Default: first-order donor-cell values. |
 | `Reconstruction` / `make_reconstruction` | Binds face traces and a value pack, then selects the transported component. |
-| `AssemblyStatus<Exec>` | Collects device diagnostics for one additive assembly batch. |
+| `AssemblyStatus<Exec>` | Checks the scalar diagnostic group. A [shared status](DIAGNOSTICS.md) that includes this group also works. |
 
 The `krona::transport_scalar_convection` target needs mesh-device, scalar-boundary, reconstruction, fields and MPI support; it does not depend on Trilinos. The `assembly.hpp` helper accepts caller-supplied matrix, vector and assembly plan objects. Link `krona::linalg` explicitly when using KRONA matrices or solving the assembled system. Convection and diffusion keep separate plans: convection does not need diffusion distances or interpolation metrics.
 
@@ -338,6 +338,6 @@ The first two contribution methods default to `NoReconstruction{}`, `FixedValueI
 
 Use `begin_async()` once per local batch and `check()` once after all contributions. An error detected by any rank aborts the MPI job through `mpi::require`. The status and operators must use the same execution instance. Complete producers on other instances before submission and keep borrowed storage valid until consumers finish. The status destructor waits if a batch remains pending. Call `check()` explicitly to validate the batch.
 
-Invalid host contracts use `mpi::require`/`mpi::guarded`. Device diagnostics reject nonfinite mass fluxes, used inflow values, increments and invalid additions. A nonzero flux used in matrix assembly must also stay finite and nonzero when converted to the matrix scalar type. Zero flux skips scalar/reconstruction/inflow evaluation. Failed batches are not rolled back. `has_local_diffusion_anchor` is a diffusion report; convection does not set it.
+Invalid host contracts use `mpi::require`/`mpi::guarded`. Device diagnostics reject nonfinite mass fluxes, used inflow values, increments and invalid additions. A nonzero flux used in matrix assembly must also stay finite and nonzero when converted to the matrix scalar type. Zero flux skips scalar/reconstruction/inflow evaluation. Failed batches are not rolled back. `scalar::has_local_diffusion_anchor(report)` reads a flag set by diffusion boundary contributions.
 
 Plans/operators allocate no field, graph, matrix or face-work buffers. Row kernels capture only the arrays they use. `SystemView` borrows existing equation storage; `FaceAssemblyPlan` separately owns its shared graph/entry maps. `AssemblyStatus` allocates small diagnostic buffers. `FaceMassFlux` stores its view by value (managed views retain storage); reconstruction packs and `PatchValues` borrow their backing buffers. Custom providers follow the ownership of their members.

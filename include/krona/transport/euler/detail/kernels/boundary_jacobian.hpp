@@ -38,7 +38,7 @@ struct BoundaryJacobianFaces {
 
         const auto current = physics.base(cell);
         if (!state_valid(current.state)) {
-            flag(physics.flags, BadState);
+            physics.flags.set(BadState);
             return;
         }
 
@@ -58,7 +58,7 @@ struct BoundaryJacobianFaces {
 
         const auto entry = target.entries.diagonal(cell);
         if (!derivative.valid || entry >= target.blocks.extent(0)) {
-            flag(physics.flags, BadJacobian);
+            physics.flags.set(BadJacobian);
             return;
         }
         
@@ -68,7 +68,7 @@ struct BoundaryJacobianFaces {
             for (std::size_t column = 0; column < 5; ++column) {
                 const A contribution = area * static_cast<A>(derivative.block(row, column));
                 if (!transport::detail::atomic_add(&target.blocks(entry, row, column), contribution))
-                    flag(physics.flags, BadJacobian);
+                    physics.flags.set(BadJacobian);
             }
     }
 };

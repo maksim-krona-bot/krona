@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/transport/scalar/detail/checked_add.hpp>
 #include <krona/transport/scalar/diffusion/detail/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>
@@ -30,7 +31,7 @@ struct ResidualRows {
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const std::size_t i = static_cast<std::size_t>(cell);
         const Real own = static_cast<Real>(field(i));
-        if (!Kokkos::isfinite(own)) { flag(flags, BadSystem); return; }
+        if (!Kokkos::isfinite(own)) { flags.set(BadSystem); return; }
         Real residual = 0;
         for (auto k = data.offsets(i); k < data.offsets(i+1); ++k) {
             const auto face = data.faces(k);

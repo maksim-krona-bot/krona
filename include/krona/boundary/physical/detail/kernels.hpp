@@ -1,8 +1,10 @@
 #pragma once
 
+#include <krona/boundary/physical/diagnostic_group.hpp>
 #include <krona/boundary/physical/evaluate.hpp>
 #include <krona/boundary/physical/fields.hpp>
 #include <krona/boundary/physical/inviscid/evaluate.hpp>
+#include <krona/diagnostics/device_errors.hpp>
 
 namespace krona::boundary::physical::detail {
 
@@ -13,21 +15,26 @@ namespace krona::boundary::physical::detail {
 /// @tparam Sink Consumes the selected state and can report output errors.
 /// @tparam Law Supplies the flux-to-gradient conversion for thermal walls.
 /// @tparam Correction Groups the tangential increments used by the condition.
-/// @tparam Flags Device view belonging to the current status batch.
+/// @tparam Flags Device-callable writer with set(Error).
 template<bool Exterior, class Model, class Reader, class Sink, class Law, class Correction, class Flags>
 struct Evaluate {
-    Model model;
-    Reader reader;
-    Sink sink;
-    Law law;
-    Correction correction;
-    Flags flags;
+    Model model;                ///< Model or per-face model provider.
+    Reader reader;              ///< Supplies the interior state for this face.
+    Sink sink;                  ///< Receives successful results.
+    Law law;                    ///< Converts heat flux to a temperature derivative.
+    Correction correction;      ///< Provides tangential increments for the closure.
+    Flags flags;                ///< Records errors for the host check.
 
     /// @brief Evaluates the condition using the model selected for this face.
+    /// @tparam Real Floating-point type of the face context.
+    /// @tparam Condition Concrete condition for this patch.
+    /// @tparam State Interior primitive state supplied by the reader.
+    /// @tparam Errors Records failures for this face.
     /// @param c Face context used by model and parameter providers.
     /// @param condition Condition assigned to the face's patch.
     /// @param inside Interior trace supplied by the reader.
     /// @param errors Error handler for this face.
+    /// @return The physical face value or exterior state.
     template<class Real, class Condition, class State, class Errors>
     KOKKOS_INLINE_FUNCTION auto evaluate_local(const FaceContext<Real>& c, const Condition& condition,
                                                const State& inside, const Errors& errors) const {
@@ -49,16 +56,17 @@ struct Evaluate {
     }
 
     /// @brief Runs the reader, closure and sink for one face, with local failure tracking.
+    /// @tparam Real Floating-point type of the face context.
+    /// @tparam Condition Concrete condition for this patch.
     /// @param c Face geometry and time.
     /// @param condition Concrete condition selected during host dispatch.
     template<class Real, class Condition>
     KOKKOS_INLINE_FUNCTION void operator()(const FaceContext<Real>& c, const Condition& condition) const {
         bool failed = false;
-        const DeviceErrors<Flags> errors{flags, &failed};
+        const diagnostics::DeviceErrors errors{flags, failed};
         const auto inside = reader(c, condition);
         const auto result = evaluate_local(c, condition, inside, errors);
-        if (!failed)
-            sink(c, result, errors);
+        if (!failed) sink(c, result, errors);
     }
 };
 
@@ -66,7 +74,7 @@ struct Evaluate {
 /// @tparam Sink Device callable accepting (context, state).
 template<class Sink> 
 struct CheckedSink {
-    Sink sink;
+    Sink sink;  ///< Callback receiving valid states.
     template<class Context, class Result, class Errors>
     KOKKOS_INLINE_FUNCTION void operator()(const Context& c, const Result& result, const Errors&) const {
         sink(c, result);
@@ -76,7 +84,7 @@ struct CheckedSink {
 /// @tparam Fields Writable primitive-field binding.
 template<class Fields> 
 struct Fill {
-    Fields fields;
+    Fields fields;  ///< Writable primitive boundary slots.
     template<class Real, class State, class Errors>
     KOKKOS_INLINE_FUNCTION void operator()(const FaceContext<Real>& c, const State& face,
                                            const Errors& errors) const {

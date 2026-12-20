@@ -1,7 +1,8 @@
 #pragma once
 
 #include <krona/boundary/physical/conditions.hpp>
-#include <krona/boundary/physical/status.hpp>
+#include <krona/boundary/physical/diagnostic_group.hpp>
+#include <krona/diagnostics/abort_errors.hpp>
 #include <krona/flow/primitive.hpp>
 #include <krona/thermodynamics/ideal_gas.hpp>
 
@@ -75,7 +76,7 @@ struct PerfectGasCharacteristics {
     /// @param inside State adjacent to the boundary.
     /// @param pressure Target absolute pressure in the subsonic branch.
     /// @param errors Receives any characteristic error.
-    template<class EOS,class Real,class Errors=detail::AbortErrors>
+    template<class EOS, class Real, class Errors=diagnostics::AbortErrors>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> outlet(const EOS& eos,
                                                              const FaceContext<Real>& c, flow::Primitive<Real,true> inside,
                                                              Real pressure, const Errors& errors={}) const {
@@ -112,7 +113,7 @@ struct PerfectGasCharacteristics {
     /// @param inside Adjacent state that supplies the outgoing characteristic.
     /// @param specified Stagnation conditions, inward unit direction and sonic fallback option.
     /// @param errors Receives any characteristic error.
-    template<class EOS,class Real,class Errors=detail::AbortErrors>
+    template<class EOS, class Real, class Errors=diagnostics::AbortErrors>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> inlet(const EOS& eos,
                                                             const FaceContext<Real>& c, flow::Primitive<Real,true> inside,
                                                             TotalConditionsInlet<Real> specified, const Errors& errors={}) const {

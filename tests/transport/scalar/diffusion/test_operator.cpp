@@ -411,7 +411,7 @@ void split_ranges(const Exec& exec)
             op.add_jacobian_async(matrix, boundary, status, law, correction, time);
         }
         const auto report = status.check();
-        check(report.has_local_diffusion_anchor == full_report.has_local_diffusion_anchor,
+        check(ts::has_local_diffusion_anchor(report) == ts::has_local_diffusion_anchor(full_report),
               "matrix-only diffusion preserves boundary anchoring");
         compare(split.view().values, full.view().values, "matrix-only diffusion coefficients");
         compare(split.view().rhs, full_residual, "matrix-only diffusion preserves the correction RHS");

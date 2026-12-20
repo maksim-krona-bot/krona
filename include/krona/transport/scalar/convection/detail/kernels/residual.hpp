@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/transport/scalar/detail/checked_add.hpp>
 #include <krona/boundary/geometry_view.hpp>
 #include <krona/transport/scalar/convection/detail/integration.hpp>
 #include <krona/transport/scalar/convection/detail/stencil_data.hpp>

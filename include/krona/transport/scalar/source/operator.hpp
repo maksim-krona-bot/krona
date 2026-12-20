@@ -31,14 +31,15 @@ public:
     /// Keep the mesh, output and provider data available until the batch completes.
     /// @tparam Output Writable rank-one floating-point view indexed by local cell ID.
     /// @tparam Source Device-callable provider of source density. Defaults to a constant zero source.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param output RHS or residual with space for every owned cell. Existing entries are incremented.
     /// @param status Open diagnostic batch on the same execution instance.
     /// @param source Source density to evaluate in each owned cell.
-    template<class Output, class Source = UniformSource<Real>>
-    void add_async(Output output, AssemblyStatus<Exec>& status, Source source = {}) const {
+    template<class Output, class Source = UniformSource<Real>, class Status>
+    void add_async(Output output, Status& status, Source source = {}) const {
         detail::validate_output<Exec>(output, owned_);
         detail::validate_source<Exec>(source, owned_);
-        const auto flags = status.device_flags(exec_);
+        const auto flags = status.template device_flags<DiagnosticGroup>(exec_);
         using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
         mpi::guarded([&] {
             Kokkos::parallel_for("transport/add_source", Policy(exec_, 0, owned_),
@@ -47,9 +48,9 @@ public:
     }
 
 private:
-    Volumes volumes_;
-    std::size_t owned_;
-    Exec exec_;
+    Volumes volumes_;   ///< Borrowed mesh cell volumes.
+    std::size_t owned_; ///< Number of owned cells to update.
+    Exec exec_;         ///< Execution instance used to launch the source kernel.
 };
 
 } // namespace krona::transport::scalar

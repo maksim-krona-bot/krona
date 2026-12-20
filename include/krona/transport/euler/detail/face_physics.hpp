@@ -45,7 +45,7 @@ struct Physics {
     KOKKOS_INLINE_FUNCTION auto reconstructed(const Kokkos::Array<R, 5>& values, const CellState<R>& cell) const {
         const auto result = prepare(primitive(values));
         if (state_valid(result)) return result;
-        count(flags, ReconstructionFallbacks);
+        flags.add(ReconstructionFallbacks);
         return cell.state;
     }
 
@@ -67,7 +67,7 @@ struct Physics {
     /// @brief Checks the cell states shared by every sample on an inner face.
     KOKKOS_INLINE_FUNCTION bool valid_inner_bases(const CellState<R>& left, const CellState<R>& right) const {
         if (!state_valid(left.state) || !state_valid(right.state)) {
-            flag(flags, BadState);
+            flags.set(BadState);
             return false;
         }
         return true;
@@ -111,8 +111,8 @@ struct Physics {
     }
 
     KOKKOS_INLINE_FUNCTION void check_flux(const numerics::riemann::Result<R>& result) const {
-        if (!result.valid()) flag(flags, BadFlux);
-        else if (result.used_fallback()) count(flags, RiemannFallbacks);
+        if (!result.valid()) flags.set(BadFlux);
+        else if (result.used_fallback()) flags.add(RiemannFallbacks);
     }
 
     /// @brief Builds the exterior primitive state for the boundary Riemann problem.
@@ -151,7 +151,7 @@ struct Physics {
             if (state_valid(candidate)) return {q, candidate};
 
             // Reject the whole reconstructed state if any of its values are unusable.
-            count(flags, ReconstructionFallbacks);
+            flags.add(ReconstructionFallbacks);
         }
 
         // First order and rejected reconstructions both use the cell-centre state.
@@ -188,7 +188,7 @@ struct Physics {
         const auto outside = exterior(c, condition, model, closure, trace.primitive, face);
         const auto right = prepare(outside);
         if (!state_valid(right)) {
-            flag(flags, BadBoundary);
+            flags.set(BadBoundary);
             return ri::Result<R>{{}, R{0}, ri::Status::InvalidState};
         }
         const auto result = solver(trace.state, right, ri::Vector<R>{c.nx, c.ny, c.nz});

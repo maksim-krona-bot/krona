@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/transport/scalar/detail/checked_add.hpp>
 #include <krona/transport/scalar/diffusion/detail/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>

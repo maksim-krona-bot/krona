@@ -23,7 +23,7 @@
 | `Manager<Exec, Real, ExtraConditions...>` | Borrows the layout; owns one condition per labelled patch and an optional unlabelled-face condition. Never binds or owns a field. |
 | `FixedValue`, `NormalGradient`, `FixedFlux` | Describe the mathematical condition. Their parameter can be a number or a provider evaluated at the current face/time. |
 | `Relation<Real>` | Affine face value and outward normal derivative, without a transport coefficient or face area. |
-| `Status<Exec>` | Owns small device/host diagnostic buffers, reusable across managers and submissions on the same execution instance. |
+| `Status<Exec>` | Alias for a [diagnostic status](DIAGNOSTICS.md) with only the scalar boundary group. |
 
 Keep the layout and mesh allocations alive while managers use them. Keep fields, provider buffers, coefficient/gradient buffers and callback outputs alive until their kernels finish. Providers returned by `profile::patch_values()` borrow storage and retain no allocation ownership.
 
@@ -322,6 +322,6 @@ Pass the host mesh used to build the layout and identical configurations on all 
 
 Host contract violations terminate through `mpi::require`; unexpected host exceptions are handled by `mpi::guarded`. Standard fill/evaluation kernels record nonfinite results in the status and skip the affected write/sink call. No rollback is performed; a failed batch must not be consumed.
 
-Use one status for several submissions/managers on the same execution instance, then check once. Queue dependent producers/consumers on that instance or synchronize explicitly across instances. A fence alone completes kernels but does not inspect recorded errors. Synchronous backends may execute immediately; `_async` methods provide no portable completion guarantee.
+The manager accepts any status with `boundary::scalar::DiagnosticGroup`. Use one status for several submissions on the same execution instance, then check once. Queue dependent producers/consumers on that instance or synchronize explicitly across instances. A fence alone completes kernels but does not inspect recorded errors. Synchronous backends may execute immediately; `_async` methods provide no portable completion guarantee.
 
 Layout/manager destruction does not fence. Status destruction drains a still-pending batch to protect its buffers, but does not replace `check()` or protect buffers already destroyed by the caller. Check before releasing any referenced storage or finalizing Kokkos. Custom `for_each_*` kernels own their numerical error handling.

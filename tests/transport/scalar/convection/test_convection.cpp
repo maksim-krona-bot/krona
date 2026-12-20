@@ -679,7 +679,7 @@ void frozen_system(const Exec& exec)
     convection.add_system_async(target,boundary,status,VelocityFlux{});
     source.add_async(target.rhs,status,ts::UniformSource<Real>{1});
     const auto report = status.check();
-    const bool has_anchor = mpi::allreduce<mpi::Reduction::logical_or>(comm, report.has_local_diffusion_anchor);
+    const bool has_anchor = mpi::allreduce<mpi::Reduction::logical_or>(comm, ts::has_local_diffusion_anchor(report));
     check(has_anchor, "Convection lost the preceding diffusion anchor");
     matrix.commit(); rhs.commit();
     const auto revision=matrix.revision();

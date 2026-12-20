@@ -4,6 +4,7 @@
 #include <krona/boundary/physical/models.hpp>
 #include <krona/boundary/physical/profiles.hpp>
 #include <krona/boundary/physical/relations.hpp>
+#include <krona/diagnostics/abort_errors.hpp>
 
 #include <type_traits>
 
@@ -74,7 +75,7 @@ inline constexpr bool has_prepared_exterior = detail::has_prepared_exterior<cond
 /// @param errors Error handler. The default aborts from the kernel.
 /// @return Exterior state paired with the interior trace. Discard it if the handler reports a failure.
 template<class Condition, class Real, class Model, class Law = scalar::NoFluxLaw,
-         class Correction = Corrections<>, class Errors = detail::AbortErrors>
+         class Correction = Corrections<>, class Errors = diagnostics::AbortErrors>
 KOKKOS_INLINE_FUNCTION auto evaluate_exterior(const Condition& condition, const FaceContext<Real>& c,
                                               flow::Primitive<Real, Model::thermal> inside, const Model& model,
                                               const Law& law = {}, const Correction& correction = {},

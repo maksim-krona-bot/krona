@@ -4,11 +4,11 @@
 #include <krona/transport/scalar/diffusion/detail/correction.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
+#include <krona/transport/scalar/detail/checked_add.hpp>
 #include <krona/transport/scalar/status.hpp>
 
 namespace krona::transport::scalar::diffusion::detail {
 
-using scalar::detail::flag;
 using scalar::detail::add_checked;
 using scalar::detail::atomic_add_checked;
 using scalar::detail::BadDiffusion;
@@ -52,30 +52,30 @@ KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const StencilData<Space>
     using Coefficient = std::remove_cvref_t<decltype(law.coefficient)>;
     if constexpr (needs_geometric_weight<Coefficient>) {
         if (!(c.owner_weight >= Real{0} && c.owner_weight <= Real{1})) {
-            flag(flags, BadDiffusion);
+            flags.set(BadDiffusion);
             return {};
         }
     }
     const Real coefficient = static_cast<Real>(law.coefficient(c));
     const Real a = coefficient * metrics.area_over_distance;
     if (!Kokkos::isfinite(coefficient) || !(coefficient > Real{0}) || !Kokkos::isfinite(a) || !(a > Real{0})) {
-        flag(flags, BadDiffusion); return {};
+        flags.set(BadDiffusion); return {};
     }
     Real constant = 0;
     if constexpr (corrected<Correction>) {
         if (!(c.owner_weight >= Real{0} && c.owner_weight <= Real{1})) {
-            flag(flags, BadCorrection);
+            flags.set(BadCorrection);
             return {};
         }
         const auto& t = metrics.nonorthogonal;
         if (!math::isfinite(t)) {
-            flag(flags, BadCorrection);
+            flags.set(BadCorrection);
             return {};
         }
         const Real increment = static_cast<Real>(correction.interior(metrics.context, t.x, t.y, t.z));
         constant = -coefficient*increment;
         if (!Kokkos::isfinite(increment) || !Kokkos::isfinite(constant)) {
-            flag(flags, BadCorrection); return {};
+            flags.set(BadCorrection); return {};
         }
     }
     return {a, constant};
@@ -102,28 +102,28 @@ KOKKOS_INLINE_FUNCTION AffineFlux<Real> boundary_flux(const boundary::FaceContex
                                                       const Correction& correction, Flags flags) {
     const Real coefficient = static_cast<Real>(law.coefficient(c));
     if (!Kokkos::isfinite(coefficient) || !(coefficient > Real{0})) {
-        flag(flags, BadDiffusion); return {};
+        flags.set(BadDiffusion); return {};
     }
     const Real increment = static_cast<Real>(correction(c));
-    if (!Kokkos::isfinite(increment)) { flag(flags, BadCorrection); return {}; }
+    if (!Kokkos::isfinite(increment)) { flags.set(BadCorrection); return {}; }
     const auto sampled = IsotropicDiffusion{UniformCoefficient<Real>{coefficient}};
     const auto relation = boundary::scalar::make_relation(condition, c, increment, sampled);
     const Real owner = sampled.outward_flux(c, relation.gradient_owner);
     Real constant = sampled.outward_flux(c, relation.gradient_constant);
     if (!Kokkos::isfinite(owner) || owner < Real{0} || !Kokkos::isfinite(constant)) {
-        flag(flags, BadBoundary); return {};
+        flags.set(BadBoundary); return {};
     }
     if constexpr (CorrectionOnly) {
         const auto base = boundary::scalar::make_relation(condition, c, Real{0}, sampled);
         if (!Kokkos::isfinite(base.gradient_constant) || relation.gradient_owner != base.gradient_owner) {
-            flag(flags, BadCorrection); return {};
+            flags.set(BadCorrection); return {};
         }
         constant = sampled.outward_flux(c, relation.gradient_constant-base.gradient_constant);
     }
     const Real a = CorrectionOnly ? Real{0} : c.area*owner;
     const Real b = c.area*constant;
-    if (!Kokkos::isfinite(a) || !Kokkos::isfinite(b)) { flag(flags, BadSystem); return {}; }
-    if constexpr (!CorrectionOnly) { if (owner > Real{0}) flag(flags, HasAnchor); }
+    if (!Kokkos::isfinite(a) || !Kokkos::isfinite(b)) { flags.set(BadSystem); return {}; }
+    if constexpr (!CorrectionOnly) { if (owner > Real{0}) flags.set(HasAnchor); }
     return {a, b};
 }
 

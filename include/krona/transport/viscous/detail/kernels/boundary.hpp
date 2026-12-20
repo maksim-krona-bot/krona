@@ -51,7 +51,7 @@ private:
         BoundaryFace<R> face;
         if (!positive(area) ||
             !prepare_boundary(context, condition, local, state, gradients, properties, bulk, face)) {
-            flag(flags, Error::BoundaryFace);
+            flags.set(Error::BoundaryFace);
             return;
         }
         
@@ -60,7 +60,7 @@ private:
                                           condition, local, properties);
             const auto entry = target.entries.diagonal(owner);
             if (!result.valid || entry >= target.blocks.extent(0)) {
-                flag(flags, Error::Jacobian);
+                flags.set(Error::Jacobian);
                 return;
             }
 
@@ -68,17 +68,17 @@ private:
             for (std::size_t row = 1; row < 5; ++row)
                 for (std::size_t column = 0; column < 5; ++column)
                     if (!transport::detail::atomic_add(&target.blocks(entry, row, column),
-                            area * static_cast<A>(result.block(row, column)))) flag(flags, Error::Jacobian);
+                            area * static_cast<A>(result.block(row, column)))) flags.set(Error::Jacobian);
         } else {
             const auto result = outward_flux(face.data);
             if (!result.valid()) {
-                flag(flags, Error::BoundaryFace);
+                flags.set(Error::BoundaryFace);
                 return;
             }
             Kokkos::Array<A, 5> contribution{};
             transport::detail::accumulate_flux(contribution, result.value, -area);
             for (std::size_t c = 1; c < contribution.size(); ++c)
-                if (!transport::detail::atomic_add(&target(owner, c), contribution[c])) flag(flags, Error::Residual);
+                if (!transport::detail::atomic_add(&target(owner, c), contribution[c])) flags.set(Error::Residual);
         }
     }
 };

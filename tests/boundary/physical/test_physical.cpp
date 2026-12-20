@@ -424,7 +424,8 @@ allow_subsonic = true
 
     constexpr int cases = 5;
     Kokkos::View<int*[2], Memory> results("outlet_states", cases);
-    Kokkos::View<int**, Memory> flags("outlet_errors", cases, static_cast<int>(ph::Error::Count));
+    using Group = ph::DiagnosticGroup;
+    Kokkos::View<Group::value_type*[Group::size], Kokkos::LayoutRight, Memory> flags("outlet_errors", cases);
     const auto model = gas_model();
     Kokkos::parallel_for("test/supersonic_outlet", Kokkos::RangePolicy<Exec>(exec, 0, cases),
         KOKKOS_LAMBDA(int i) {
@@ -436,7 +437,8 @@ allow_subsonic = true
             inside.velocity.x = speeds[i];
             const auto outlet = i < 2 ? strict : relaxed;
             bool failed = false;
-            const ph::DeviceErrors errors{Kokkos::subview(flags, i, Kokkos::ALL()), &failed};
+            const krona::diagnostics::DeviceFlags<Group> case_flags{&flags(i, 0)};
+            const krona::diagnostics::DeviceErrors errors{case_flags, failed};
             const auto check_state = [&](const auto& state) {
                 if (failed) return 1;
                 const bool copied = state.pressure == inside.pressure && state.temperature == inside.temperature &&
@@ -457,7 +459,7 @@ allow_subsonic = true
         const int rejected = i == 1 || i == 4;
         equal(states(i, 0), rejected, "Physical face respects the outlet policy and copies accepted states");
         equal(states(i, 1), rejected, "Inviscid exterior respects the outlet policy and copies accepted states");
-        equal(diagnostics(i, static_cast<int>(ph::Error::Characteristics)), rejected,
+        equal(diagnostics(i, static_cast<std::size_t>(ph::Error::Characteristics)), rejected,
               "Rejected outlet flow reports a characteristic error");
     }
 }

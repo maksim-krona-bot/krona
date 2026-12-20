@@ -1,7 +1,7 @@
 #pragma once
 
 #include <krona/boundary/scalar/conditions.hpp>
-#include <krona/boundary/scalar/status.hpp>
+#include <krona/boundary/scalar/diagnostic_group.hpp>
 
 namespace krona::boundary::scalar::detail {
 
@@ -10,13 +10,13 @@ namespace krona::boundary::scalar::detail {
 /// @tparam ComponentView Writable rank-one view containing cells followed by boundary face values.
 /// @tparam Law Converts prescribed flux density to an outward normal derivative when needed.
 /// @tparam Correction Returns the explicit tangential correction for a face.
-/// @tparam Flags Device view that records invalid relations and results for the current status batch.
+/// @tparam Flags Device-callable writer with set(Error).
 template<class Real, class ComponentView, class Law, class Correction, class Flags>
 struct FillBoundary {
-    ComponentView field;
-    Law law;
-    Correction correction;
-    Flags flags;
+    ComponentView field;       ///< Scalar values and writable boundary slots.
+    Law law;                   ///< Converts prescribed flux to a normal derivative.
+    Correction correction;     ///< Computes the tangential increment.
+    Flags flags;               ///< Records invalid relations and results.
 
     /// @brief Writes the value for one face after checking it in both arithmetic and storage precision.
     /// @tparam Condition Concrete type assigned to this patch.
@@ -32,13 +32,13 @@ struct FillBoundary {
         } else {
             const auto increment = static_cast<Real>(correction(c));
             const auto relation = make_relation(condition, c, increment, law);
-            if (!Kokkos::isfinite(increment) || !finite(relation)) { flag(flags, BadRelation); return; }
+            if (!Kokkos::isfinite(increment) || !finite(relation)) { flags.set(BadRelation); return; }
             // Read the owner only when its value contributes to the face value.
             const Real owner = relation.value_owner == Real{0} ? Real{0} : static_cast<Real>(field(static_cast<std::size_t>(c.owner)));
             next = relation.face_value(owner);
         }
         const Value stored = static_cast<Value>(next);
-        if (!Kokkos::isfinite(next) || !Kokkos::isfinite(stored)) { flag(flags, BadOutput); return; }
+        if (!Kokkos::isfinite(next) || !Kokkos::isfinite(stored)) { flags.set(BadOutput); return; }
         field(c.extended_index) = stored;
     }
 };
@@ -48,13 +48,13 @@ struct FillBoundary {
 /// @tparam Sink Device-callable consumer of (context, relation).
 /// @tparam Law Converts prescribed flux density to an outward normal derivative when needed.
 /// @tparam Correction Returns the explicit tangential correction for a face.
-/// @tparam Flags Device view that records invalid relations for the current status batch.
+/// @tparam Flags Device-callable writer with set(Error).
 template<class Real, class Sink, class Law, class Correction, class Flags>
 struct EvaluateBoundary {
-    Sink sink;
-    Law law;
-    Correction correction;
-    Flags flags;
+    Sink sink;                  ///< Consumes a valid relation at each face.
+    Law law;                    ///< Converts prescribed flux to a normal derivative.
+    Correction correction;      ///< Computes the tangential increment.
+    Flags flags;                ///< Records invalid relations.
 
     /// @brief Passes this face to the sink when its correction and relation coefficients are finite.
     /// @tparam Condition Concrete type assigned to this patch.
@@ -65,7 +65,7 @@ struct EvaluateBoundary {
         // Even a prescribed face value needs the correction when returning its derivative.
         const Real increment = static_cast<Real>(correction(c));
         const auto relation = make_relation(condition, c, increment, law);
-        if (!Kokkos::isfinite(increment) || !finite(relation)) { flag(flags, BadRelation); return; }
+        if (!Kokkos::isfinite(increment) || !finite(relation)) { flags.set(BadRelation); return; }
         sink(c, relation);
     }
 };

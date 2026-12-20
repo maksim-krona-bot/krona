@@ -17,7 +17,7 @@ template<class Exec = execution::ExecutionSpace, class Real = ComputeReal, int C
 class TransientOperator {
     static_assert(std::is_floating_point_v<Real> && Components > 0);
     using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>; ///< Owned-cell iteration policy.
-    using Flags = typename AssemblyStatus<Exec>::flags_type;                  ///< Writable diagnostics passed to kernels.
+    using Flags = diagnostics::DeviceFlags<DiagnosticGroup>;                  ///< Writable diagnostics passed to kernels.
 
 public:
     using execution_space = Exec;                     ///< Execution space used for submissions.
@@ -34,7 +34,7 @@ public:
     /// The device-callable provider returns the positive coefficient for a cell, e.g. V/dtau.
     /// The target carries writable scalar entries or BSR blocks and their diagonal entry map.
     /// @tparam Target Scalar or block matrix view with an owned-cell diagonal map.
-    /// @tparam Status Standalone transient status or combined scalar assembly status.
+    /// @tparam Status Assembly status that includes the transient diagnostic group.
     /// @tparam Coefficient Device-callable provider returning one positive coefficient per owned cell.
     /// @param target Initialized matrix coefficients to increment.
     /// @param status Open diagnostic batch on the operator's execution instance.
@@ -42,13 +42,13 @@ public:
     template<class Target, class Status, class Coefficient>
     void add_jacobian_async(Target target, Status& status, Coefficient coefficient) const {
         mpi::guarded([&] {
-            launch_jacobian(target, device_flags(status), coefficient);
+            launch_jacobian(target, status.template device_flags<DiagnosticGroup>(exec_), coefficient);
         });
     }
 
     /// @brief Adds only the physical-time diagonal w[0]*m; no state, history or RHS is needed.
     /// @tparam Target Scalar or block matrix view with an owned-cell diagonal map.
-    /// @tparam Status Standalone transient status or combined scalar assembly status.
+    /// @tparam Status Assembly status that includes the transient diagnostic group.
     /// @tparam Weight Floating-point type of the derivative weights.
     /// @tparam N Number of accepted levels in the derivative formula.
     /// @tparam Mass Device-callable provider of the multiplier at the new time.
@@ -62,7 +62,7 @@ public:
         mpi::guarded([&] {
             const Real weight = checked_weight(derivative.weights[0], true);
             detail::validate_mass<Exec>(mass, owned_);
-            const auto flags = device_flags(status);
+            const auto flags = status.template device_flags<DiagnosticGroup>(exec_);
             launch_jacobian(target, flags, detail::PhysicalDiagonal<Real, Mass, Flags>{weight, mass, flags});
         });
     }
@@ -70,7 +70,7 @@ public:
     /// @brief Adds w[0]*m to the matrix and the known accepted terms to a separate RHS view or pack.
     /// @tparam Target Scalar or block matrix view with an owned-cell diagonal map.
     /// @tparam Rhs Writable scalar view, field view or component pack for the owned RHS.
-    /// @tparam Status Standalone transient status or combined scalar assembly status.
+    /// @tparam Status Assembly status that includes the transient diagnostic group.
     /// @tparam Weight Floating-point type of the derivative weights.
     /// @tparam N Number of accepted levels in the derivative formula.
     /// @tparam Mass Device-callable provider of the multiplier at the new time.
@@ -91,7 +91,7 @@ public:
             mpi::require(output.size() == owned_, "Transient: incompatible RHS size");
             auto values = detail::matrix_values(target);
             auto entries = target.entries.diagonal;
-            const auto flags = device_flags(status);
+            const auto flags = status.template device_flags<DiagnosticGroup>(exec_);
             Kokkos::parallel_for("transient/add_system", Policy(exec_, 0, owned_),
                 detail::AddRows<Real, decltype(values), decltype(entries), decltype(output), decltype(weights),
                                 Mass, History, Flags>{values, entries, output, weights, mass, history, flags});
@@ -100,7 +100,7 @@ public:
 
     /// @brief Convenience overload for scalar assembly slices carrying their RHS.
     /// @tparam Target Scalar system view with matrix coefficients, RHS and a diagonal map.
-    /// @tparam Status Standalone transient status or combined scalar assembly status.
+    /// @tparam Status Assembly status that includes the transient diagnostic group.
     /// @tparam Weight Floating-point type of the derivative weights.
     /// @tparam N Number of accepted levels in the derivative formula.
     /// @tparam Mass Device-callable provider of the multiplier at the new time.
@@ -119,7 +119,7 @@ public:
     /// @brief Adds the negative integrated derivative to an existing residual r = b - A*q.
     /// @tparam Field Readable scalar view, field view or pack of candidate values.
     /// @tparam Output Writable scalar view, field view or pack of residual values.
-    /// @tparam Status Standalone transient status or combined scalar assembly status.
+    /// @tparam Status Assembly status that includes the transient diagnostic group.
     /// @tparam Weight Floating-point type of the derivative weights.
     /// @tparam N Number of accepted levels in the derivative formula.
     /// @tparam Mass Device-callable provider of the multiplier at the new time.
@@ -139,7 +139,7 @@ public:
             auto weights = validate(derivative, mass, history, residual);
             transport::detail::validate_pack<Exec, Components, false>(input, owned_);
             if (owned_ != 0) transport::detail::reject_exact_alias(input, residual);
-            const auto flags = device_flags(status);
+            const auto flags = status.template device_flags<DiagnosticGroup>(exec_);
             Kokkos::parallel_for("transient/add_residual", Policy(exec_, 0, owned_),
                 detail::ResidualRows<Real, decltype(input), decltype(residual), decltype(weights), Mass, History,
                                      Flags>{input, residual, weights, mass, history, flags});
@@ -169,17 +169,6 @@ private:
         Kokkos::parallel_for("transient/add_jacobian", Policy(exec_, 0, owned_),
             detail::AddJacobianRows<Real, Components, decltype(values), decltype(entries), Coefficient,
                                     Flags>{values, entries, coefficient, flags});
-    }
-
-    /// @brief Borrows diagnostics from an open batch with the common temporal slot layout.
-    /// @tparam Status Standalone transient status or a combined scalar status.
-    /// @param status Diagnostic batch on this operator's execution instance.
-    /// @return Device view sharing the batch diagnostics.
-    template<class Status>
-    [[nodiscard]] Flags device_flags(const Status& status) const {
-        static_assert(std::is_same_v<typename Status::temporal_diagnostics, detail::Diagnostic>,
-                      "Transient: status must reserve the temporal diagnostic slots");
-        return status.device_flags(exec_);
     }
 
     /// @brief Converts a derivative weight to the operator's computation precision.

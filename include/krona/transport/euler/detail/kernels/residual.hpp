@@ -34,7 +34,7 @@ struct InnerResidualRows {
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const {
         const auto current = physics.base(cell);
         if (!state_valid(current.state)) {
-            flag(physics.flags, BadState);
+            physics.flags.set(BadState);
             return;
         }
 
@@ -67,7 +67,7 @@ struct InnerResidualRows {
                 }
             }
         }
-        if (!transport::detail::add_row(output, cell, sum)) flag(physics.flags, BadOutput);
+        if (!transport::detail::add_row(output, cell, sum)) physics.flags.set(BadOutput);
     }
 };
 
@@ -101,7 +101,7 @@ struct BoundaryResidualFaces {
 
         const auto current = physics.base(cell);
         if (!state_valid(current.state)) {
-            flag(physics.flags, BadState);
+            physics.flags.set(BadState);
             return;
         }
 
@@ -124,7 +124,7 @@ struct BoundaryResidualFaces {
         }
         // Two faces can share an owner and write the same residual component.
         for (std::size_t k = 0; k < contribution.size(); ++k)
-            if (!transport::detail::atomic_add(&output(cell, k), contribution[k])) flag(physics.flags, BadOutput);
+            if (!transport::detail::atomic_add(&output(cell, k), contribution[k])) physics.flags.set(BadOutput);
     }
 };
 

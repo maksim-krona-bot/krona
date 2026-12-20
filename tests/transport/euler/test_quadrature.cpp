@@ -109,7 +109,7 @@ void quadrature(const Exec& exec) {
     status.begin_async();
     op.add_residual_async(fields.reconstruction(grid), fields.output(), uniform_boundary, status,
                           eu::EvaluatedExterior<>{}, R{0}, {}, rule);
-    equal(status.check().reconstruction_fallbacks, 0ULL, "uniform quadrature fallback count");
+    equal(eu::assembly_report(status.check()).reconstruction_fallbacks, 0ULL, "uniform quadrature fallback count");
     const auto uniform = fields.snapshot();
     for (std::size_t i = 0; i < uniform.extent(0); ++i)
         for (std::size_t c = 0; c < 5; ++c)
@@ -161,7 +161,7 @@ void quadrature(const Exec& exec) {
     const auto bad = eu::Reconstruction{krona::test::mesh_traces(stencil, TransversePressure{true}),
                                         fields.cell_primitives(grid)};
     op.add_inner_residual_async(bad, fields.output(), status, {0, 1}, {}, rule);
-    equal(status.check().reconstruction_fallbacks, 8ULL, "inadmissible traces fall back per point");
+    equal(eu::assembly_report(status.check()).reconstruction_fallbacks, 8ULL, "inadmissible traces fall back per point");
 }
 
 } // namespace

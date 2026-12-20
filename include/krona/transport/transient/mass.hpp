@@ -100,7 +100,7 @@ template<class Real, class Mass, class Flags>
 KOKKOS_INLINE_FUNCTION Real read_mass(const Mass& mass, std::size_t cell, Flags flags) {
     const Real value = mass_value<Real>(mass, cell);
     if (!Kokkos::isfinite(value) || !(value > Real{0})) {
-        flag(flags, Diagnostic::BadMass);
+        flags.set(Diagnostic::BadMass);
         return Real{0};
     }
     return value;

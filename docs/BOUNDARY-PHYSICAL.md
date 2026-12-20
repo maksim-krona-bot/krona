@@ -27,7 +27,7 @@
 | `PrimitiveViews` (`fields.hpp`) | Binds existing pressure, three velocity components and optional temperature. No field-value copy or allocation. |
 | `evaluate_face()` (`evaluate.hpp`) | Computes one physical face value from the supplied interior state and corrections. |
 | `evaluate_exterior()` (`inviscid/evaluate.hpp`) | Computes one exterior state from the interior trace for the numerical flux. |
-| `Status<Exec>` | Owns reusable device flags and a host mirror for explicitly checked submissions. |
+| `Status<Exec>` | Alias for a [diagnostic status](DIAGNOSTICS.md) with only the physical boundary group. |
 
 The boundary evaluators use [`flow::Primitive<Real, Thermal>`](FLOW.md). Set `Thermal` to `Model::thermal` to match the model. `boundary::physical::Vector<Real>` and `Matrix<Real>` name the common `math::Vector3` and `math::Matrix3` types.
 
@@ -300,13 +300,13 @@ This kernel uses the same status buffer for checked direct evaluation:
 template<class Reader>
 struct BoundaryKernel {
     Model model; Reader reader;
-    typename ph::Status<Exec>::flags_type flags;
+    krona::diagnostics::DeviceFlags<ph::DiagnosticGroup> flags;
     Kokkos::View<State*, Space> exterior;
     template<class Condition>
     KOKKOS_INLINE_FUNCTION void operator()(const bc::FaceContext<Real>& c, const Condition& condition) const
     {
         bool failed = false; // Local to this executing thread.
-        const ph::DeviceErrors errors{flags, &failed};
+        const krona::diagnostics::DeviceErrors errors{flags, failed};
         const auto state = ph::evaluate_exterior(condition, c, reader(c, condition), model,
                                                  bc::scalar::NoFluxLaw{}, ph::Corrections<>{}, errors);
         if (!failed) exterior(c.boundary_index) = state;
@@ -320,7 +320,7 @@ Launch on the manager's execution instance:
 const auto reader = ph::OwnerReader{primitive};
 status.begin_async();
 boundary.for_each_face_async(BoundaryKernel<decltype(reader)>{
-    model, reader, status.device_flags(exec), exterior_state}, Real{0.5});
+    model, reader, status.device_flags<ph::DiagnosticGroup>(exec), exterior_state}, Real{0.5});
 status.check();
 ```
 
@@ -542,6 +542,6 @@ Standard checks record invalid sampled parameters, interior/returned states, BC 
 
 EOS/material/custom-policy routines retain their own domains and error handling; an internal abort cannot be intercepted by `Status`. Custom characteristic policies can accept and propagate an explicit error handler. Direct calls to `evaluate_face()` or `evaluate_exterior()` use `Kokkos::abort` on boundary errors when the caller omits a handler.
 
-Queue dependent producers, boundary work and consumers on one execution instance, or synchronize explicitly across instances/host/MPI. `_async` provides no portable completion guarantee even if a CPU backend executes immediately. Reuse one status across several managers/submissions on that instance, then check once.
+Queue dependent producers, boundary work and consumers on one execution instance, or synchronize explicitly across instances/host/MPI. `_async` provides no portable completion guarantee even if a CPU backend executes immediately. The manager accepts any status with `boundary::physical::DiagnosticGroup`. Use one status for several submissions on the same instance and call `check()` when you need to validate their results.
 
 Keep layout/mesh owners and every captured field, provider, gradient, coefficient and callback buffer alive until completion. Condition objects are copied into kernels; reassignment affects later submissions but does not synchronize their backing buffers. Layout/manager destruction does not fence. Status destruction drains a pending batch to protect its flags, but neither checks errors nor protects buffers the caller has already released. Complete and check work before freeing storage or finalizing Kokkos.

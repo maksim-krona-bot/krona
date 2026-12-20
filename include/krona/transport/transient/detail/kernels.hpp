@@ -36,7 +36,7 @@ KOKKOS_INLINE_FUNCTION void add_checked(Value& destination, Real increment, Flag
     const auto value = static_cast<Value>(increment);
     const Value result = destination + value;
     if (!Kokkos::isfinite(increment) || !Kokkos::isfinite(value) || !Kokkos::isfinite(result)) {
-        flag(flags, Diagnostic::BadSystem);
+        flags.set(Diagnostic::BadSystem);
         return;
     }
     destination = result;
@@ -61,7 +61,7 @@ KOKKOS_INLINE_FUNCTION bool add_diagonal(const Values& values, std::size_t entry
     const auto stored = static_cast<Value>(coefficient);
     if (entry >= values.extent(0) || !Kokkos::isfinite(coefficient) ||
         !Kokkos::isfinite(stored) || !(stored > Value{0})) {
-        flag(flags, Diagnostic::BadSystem);
+        flags.set(Diagnostic::BadSystem);
         return false;
     }
     if constexpr (Values::rank == 1) add_checked(values(entry), coefficient, flags);
@@ -110,7 +110,7 @@ KOKKOS_INLINE_FUNCTION void add_residual_component(const Field& field, const Out
                                                    Flags flags) {
     const Real value = static_cast<Real>(field.template get<C>(cell));
     if (!Kokkos::isfinite(value)) {
-        flag(flags, Diagnostic::BadState);
+        flags.set(Diagnostic::BadState);
         return;
     }
     const Real residual = history.template rhs<C, 1, Real>(cell, scales, flags) - diagonal * value;

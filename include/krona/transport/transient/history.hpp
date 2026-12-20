@@ -97,7 +97,7 @@ struct History {
     KOKKOS_INLINE_FUNCTION Real rhs(std::size_t cell, const Array& scales, Flags flags) const {
         const Real value = static_cast<Real>(field_value<C>(level.field, cell));
         if (!Kokkos::isfinite(value)) {
-            flag(flags, Diagnostic::BadState);
+            flags.set(Diagnostic::BadState);
             return Real{0};
         }
         return scales[J] * value + tail.template rhs<C, J + 1, Real>(cell, scales, flags);

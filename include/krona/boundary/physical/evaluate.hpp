@@ -2,6 +2,7 @@
 
 #include <krona/boundary/physical/detail/evaluation.hpp>
 #include <krona/boundary/physical/profiles.hpp>
+#include <krona/diagnostics/abort_errors.hpp>
 
 namespace krona::boundary::physical {
 
@@ -23,7 +24,7 @@ namespace krona::boundary::physical {
 /// @details Pass unit directions for numeric conditions evaluated directly. Profiled directions are
 /// normalized after sampling. EOS and material routines keep their own domain and error contracts.
 template<class Condition, class Real, class Model, class Law = scalar::NoFluxLaw,
-         class Correction = Corrections<>, class Errors = detail::AbortErrors>
+         class Correction = Corrections<>, class Errors = diagnostics::AbortErrors>
 KOKKOS_INLINE_FUNCTION auto evaluate_face(const Condition& condition, const FaceContext<Real>& c,
                                           flow::Primitive<Real, Model::thermal> inside, const Model& model,
                                           const Law& law = {}, const Correction& correction = {},

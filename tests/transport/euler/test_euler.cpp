@@ -18,7 +18,7 @@ void uniform_run(const Exec& exec,Solver solver)
     publish_boundary(boundary,fields.physical());
     const eu::EulerOperator op{grid.plan,eu::Thermodynamics{gas()},solver};eu::AssemblyStatus<Exec> status(exec);
     status.begin_async();op.add_residual_async(fields.reconstruction(grid),fields.output(),boundary,status);
-    const auto report=status.check();check(report.reconstruction_fallbacks==0,"uniform reconstruction has no fallback");
+    const auto report=eu::assembly_report(status.check());check(report.reconstruction_fallbacks==0,"uniform reconstruction has no fallback");
     const auto result=fields.snapshot();for(std::size_t i=0;i<result.extent(0);++i)for(int c=0;c<5;++c)near(result(i,c),0.,tolerance(),"uniform flow residual");
 }
 
@@ -84,7 +84,7 @@ void affine(const Exec& exec)
     const eu::EulerOperator op{grid.plan,eu::Thermodynamics{gas()}};eu::AssemblyStatus<Exec> status(exec);
     const auto reconstruction=high_order(grid,fields,rec::Linear{rec::gradient_pack(gradients.view())});
     status.begin_async();op.add_residual_async(reconstruction,fields.output(),boundary,status);
-    check(status.check().reconstruction_fallbacks==0,"affine states admissible");
+    check(eu::assembly_report(status.check()).reconstruction_fallbacks==0,"affine states admissible");
     const auto result=fields.snapshot();const eu::Thermodynamics thermodynamics{gas()};
     // This reference uses the exact affine profile. MIXED rounds stored values and gradients
     // before reconstruction. Use storage precision for these comparisons only.
@@ -131,7 +131,7 @@ void reconstruction_fallback(const Exec& exec)
     gradients.fill_async(exec,S{0});auto h=gradients.create_host_buffer();for(std::size_t i=0;i<2;++i)for(int c=0;c<15;++c)h(i,c)=0;
     h(0,0)=-10.;h(1,0)=10.;krona::execution::complete(exec,[&]{Kokkos::deep_copy(exec,gradients.view().kokkos_view(),h);});
     status.begin_async();op.add_inner_residual_async(high_order(grid,fields,rec::Linear{rec::gradient_pack(gradients.view())}),fields.output(),status);
-    const auto report=status.check();check(report.reconstruction_fallbacks==4,"two bad sides per two row evaluations");
+    const auto report=eu::assembly_report(status.check());check(report.reconstruction_fallbacks==4,"two bad sides per two row evaluations");
     const auto actual=fields.snapshot();for(std::size_t i=0;i<2;++i)for(int c=0;c<5;++c)near(actual(i,c),expected(i,c),tolerance(),"whole-side first-order fallback");
 }
 
@@ -172,7 +172,7 @@ void distributed(const Exec& exec)
     if (comm.rank() == 0) {
         eu::AssemblyStatus<Exec> local_status(exec);
         local_status.begin_async();
-        const auto report = local_status.check();
+        const auto report = eu::assembly_report(local_status.check());
         check(report.reconstruction_fallbacks == 0 && report.riemann_fallbacks == 0,
               "status check can complete on one rank");
     }
@@ -288,7 +288,7 @@ void empty(const Exec& exec)
     Boundary boundary(boundary_layout,Model{gas(),{}});open_boundaries(boundary);publish_boundary(boundary,fields.physical());
     const eu::EulerOperator op{grid.plan,eu::Thermodynamics{gas()}};eu::AssemblyStatus<Exec> status(exec);
     status.begin_async();op.add_residual_async(fields.reconstruction(grid),fields.output(),boundary,status);
-    const auto report=status.check();check(report.reconstruction_fallbacks==0&&report.riemann_fallbacks==0,"empty rank is a no-op");
+    const auto report=eu::assembly_report(status.check());check(report.reconstruction_fallbacks==0&&report.riemann_fallbacks==0,"empty rank is a no-op");
 }
 
 /// @brief Checks that prepared inlet-face values override the stored constant condition.
@@ -362,7 +362,7 @@ void eos_domain(const Exec& exec)
     h(0,0)=2.;h(1,0)=-2.;krona::execution::complete(exec,[&]{Kokkos::deep_copy(exec,gradients.view().kokkos_view(),h);});
     const eu::EulerOperator op{grid.plan,eu::Thermodynamics{RestrictedEOS{},PressureDomain{}}};status.begin_async();
     op.add_inner_residual_async(high_order(grid,fields,rec::Linear{rec::gradient_pack(gradients.view())}),fields.output(),status);
-    check(status.check().reconstruction_fallbacks==4,"EOS domain checked before calling restricted EOS");
+    check(eu::assembly_report(status.check()).reconstruction_fallbacks==4,"EOS domain checked before calling restricted EOS");
     const auto result=fields.snapshot();for(std::size_t i=0;i<2;++i)for(int c=0;c<5;++c)near(result(i,c),expected(i,c),tolerance(),"domain fallback");
 }
 

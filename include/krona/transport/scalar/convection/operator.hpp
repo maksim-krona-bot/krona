@@ -21,7 +21,7 @@ template<class Exec = execution::ExecutionSpace, class Real = ComputeReal, class
 class ConvectionOperator {
     using Space = typename Exec::memory_space;                               ///< Memory space of the borrowed mesh views.
     using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>; ///< Local cell or face iteration policy.
-    using Flags = typename AssemblyStatus<Exec>::flags_type;                 ///< Writable diagnostics passed to device functors.
+    using Flags = diagnostics::DeviceFlags<DiagnosticGroup>;                 ///< Writable diagnostics passed to device functors.
 public:
     using execution_space = Exec;                   ///< Execution space used for submissions.
     using memory_space = Space;                     ///< Memory space of the assembly views.
@@ -46,6 +46,7 @@ public:
     /// @tparam Flux Callable returning the signed mass flow rate through a face.
     /// @tparam Reconstruction Policy providing the donor-side face increment.
     /// @tparam Inflow Policy supplying the transported scalar where mass enters the domain.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized matrix and RHS with the matching face-entry map.
     /// @param boundary Conditions for the physical boundary patches.
     /// @param status Open diagnostic batch on the plan's execution instance.
@@ -54,8 +55,8 @@ public:
     /// @param inflow Values sampled only on boundary faces with inward flow.
     /// @param time Evaluation time passed to the face providers.
     template<class Target, class Boundary, class Flux, class Reconstruction = NoReconstruction,
-             class Inflow = FixedValueInflow>
-    void add_system_async(Target target, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux,
+             class Inflow = FixedValueInflow, class Status>
+    void add_system_async(Target target, const Boundary& boundary, Status& status, Flux flux,
                           Reconstruction reconstruction = {}, const Inflow& inflow = {}, Real time = 0) const {
         assemble_system<true>(target, boundary, status, flux, reconstruction, inflow, time);
     }
@@ -64,14 +65,15 @@ public:
     /// @tparam Target Writable scalar CSR or diagonal component of a block system.
     /// @tparam Flux Callable returning the signed mass rate through each selected face.
     /// @tparam Reconstruction Policy providing the donor-side face increment.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized matrix and RHS with the full face-entry map.
     /// @param status Open diagnostic batch on the plan's execution instance.
     /// @param faces Half-open local face interval. Use {} for all inner faces.
     /// @param flux Integrated mass rate in the face orientation.
     /// @param reconstruction Optional high-order increment. All inputs read by this range must be ready.
     /// @param time Evaluation time passed to the face providers.
-    template<class Target, class Flux, class Reconstruction = NoReconstruction>
-    void add_inner_system_async(Target target, AssemblyStatus<Exec>& status, FaceRange faces, Flux flux,
+    template<class Target, class Flux, class Reconstruction = NoReconstruction, class Status>
+    void add_inner_system_async(Target target, Status& status, FaceRange faces, Flux flux,
                                 Reconstruction reconstruction = {}, Real time = 0) const {
         assemble_inner_system<true>(target, status, faces, flux, reconstruction, time);
     }
@@ -82,6 +84,7 @@ public:
     /// @tparam Flux Callable returning the signed mass rate through each boundary face.
     /// @tparam Reconstruction Policy providing the cell-side increment at outflow.
     /// @tparam Inflow Policy supplying the transported scalar at inflow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized matrix and RHS with the matching face-entry map.
     /// @param boundary Conditions for the physical boundary patches.
     /// @param status Open diagnostic batch on the plan's execution instance.
@@ -90,8 +93,8 @@ public:
     /// @param inflow Values sampled on faces with inward flow.
     /// @param time Evaluation time passed to the face providers.
     template<class Target, class Boundary, class Flux, class Reconstruction = NoReconstruction,
-             class Inflow = FixedValueInflow>
-    void add_boundary_system_async(Target target, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux,
+             class Inflow = FixedValueInflow, class Status>
+    void add_boundary_system_async(Target target, const Boundary& boundary, Status& status, Flux flux,
                                    Reconstruction reconstruction = {}, const Inflow& inflow = {}, Real time = 0) const {
         assemble_boundary_system<true>(target, boundary, status, flux, reconstruction, inflow, time);
     }
@@ -100,26 +103,28 @@ public:
     /// @tparam Target Writable scalar matrix slice with its row and face entry maps.
     /// @tparam Boundary Scalar boundary manager for the same local mesh.
     /// @tparam Flux Device-callable provider of signed integrated face mass flow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized matrix coefficients to increment, with their matching entry maps.
     /// @param boundary Conditions for the local physical boundary patches.
     /// @param status Open assembly batch on the plan's execution instance.
     /// @param flux Signed mass flow rate along the owner-outward normal.
     /// @param time Physical evaluation time passed to the providers.
-    template<class Target, class Boundary, class Flux>
-    void add_jacobian_async(Target target, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux, Real time = 0) const {
+    template<class Target, class Boundary, class Flux, class Status>
+    void add_jacobian_async(Target target, const Boundary& boundary, Status& status, Flux flux, Real time = 0) const {
         assemble_system<false>(target, boundary, status, flux, NoReconstruction{}, FixedValueInflow{}, time);
     }
 
     /// @brief Adds only matrix coefficients from a selected inner-face range.
     /// @tparam Target Writable scalar matrix slice with its row and face entry maps.
     /// @tparam Flux Device-callable provider of signed integrated face mass flow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized matrix coefficients to increment, with their matching entry maps.
     /// @param status Open assembly batch on the plan's execution instance.
     /// @param faces Half-open local inner-face interval. An end of -1 selects through the last inner face at public entry points.
     /// @param flux Signed mass flow rate along the owner-outward normal.
     /// @param time Physical evaluation time passed to the providers.
-    template<class Target, class Flux>
-    void add_inner_jacobian_async(Target target, AssemblyStatus<Exec>& status, FaceRange faces, Flux flux, Real time = 0) const {
+    template<class Target, class Flux, class Status>
+    void add_inner_jacobian_async(Target target, Status& status, FaceRange faces, Flux flux, Real time = 0) const {
         assemble_inner_system<false>(target, status, faces, flux, NoReconstruction{}, time);
     }
 
@@ -127,13 +132,14 @@ public:
     /// @tparam Target Writable scalar matrix slice with its row and face entry maps.
     /// @tparam Boundary Scalar boundary manager for the same local mesh.
     /// @tparam Flux Device-callable provider of signed integrated face mass flow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized matrix coefficients to increment, with their matching entry maps.
     /// @param boundary Conditions for the local physical boundary patches.
     /// @param status Open assembly batch on the plan's execution instance.
     /// @param flux Signed mass flow rate along the owner-outward normal.
     /// @param time Physical evaluation time passed to the providers.
-    template<class Target, class Boundary, class Flux>
-    void add_boundary_jacobian_async(Target target, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux, Real time = 0) const {
+    template<class Target, class Boundary, class Flux, class Status>
+    void add_boundary_jacobian_async(Target target, const Boundary& boundary, Status& status, Flux flux, Real time = 0) const {
         assemble_boundary_system<false>(target, boundary, status, flux, NoReconstruction{}, FixedValueInflow{}, time);
     }
 
@@ -144,6 +150,7 @@ public:
     /// @tparam Flux Callable returning the signed mass flow rate through a face.
     /// @tparam Reconstruction Policy providing the donor-side face increment.
     /// @tparam Inflow Policy supplying the transported scalar at inflow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param field Cell-centre values with current MPI ghosts.
     /// @param output Owned residual to increment. Keep it disjoint from the field and provider inputs.
     /// @param boundary Conditions for the physical boundary patches.
@@ -153,14 +160,14 @@ public:
     /// @param inflow Values sampled on boundary faces with inward flow.
     /// @param time Evaluation time passed to the face providers.
     template<class Field, class Output, class Boundary, class Flux, class Reconstruction = NoReconstruction,
-             class Inflow = FixedValueInflow>
-    void add_residual_async(Field field, Output output, const Boundary& boundary, AssemblyStatus<Exec>& status,
+             class Inflow = FixedValueInflow, class Status>
+    void add_residual_async(Field field, Output output, const Boundary& boundary, Status& status,
                             Flux flux, Reconstruction reconstruction = {}, const Inflow& inflow = {},
                             Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
             detail::validate_residual<Exec>(field, output, cell_count(), owned_rows());
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_residual(field, output, flags, all_inner_faces(), flux, reconstruction, time);
             submit_boundary_residual(field, output, boundary, flags, flux, reconstruction, inflow, time);
         });
@@ -171,6 +178,7 @@ public:
     /// @tparam Output Writable rank-one residual view covering the owned cells.
     /// @tparam Flux Callable returning the signed mass rate through each selected face.
     /// @tparam Reconstruction Policy providing the donor-side face increment.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param field Cell-centre values. Only the entries read in the selected range must be ready.
     /// @param output Owned residual to increment. Keep it disjoint from the field and provider inputs.
     /// @param status Open diagnostic batch on the plan's execution instance.
@@ -178,15 +186,15 @@ public:
     /// @param flux Integrated mass rate in the face orientation.
     /// @param reconstruction Optional high-order increment. Its inputs must be ready for the selected faces.
     /// @param time Evaluation time passed to the face providers.
-    template<class Field, class Output, class Flux, class Reconstruction = NoReconstruction>
-    void add_inner_residual_async(Field field, Output output, AssemblyStatus<Exec>& status, FaceRange faces,
+    template<class Field, class Output, class Flux, class Reconstruction = NoReconstruction, class Status>
+    void add_inner_residual_async(Field field, Output output, Status& status, FaceRange faces,
                                   Flux flux, Reconstruction reconstruction = {}, Real time = 0) const {
         mpi::guarded([&] {
             faces = detail::checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             detail::validate_time(time);
             detail::validate_providers(plan_, flux, reconstruction, false);
             detail::validate_residual<Exec>(field, output, cell_count(), owned_rows());
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end)
                 return;
             submit_inner_residual(field, output, flags, faces, flux, reconstruction, time);
@@ -200,6 +208,7 @@ public:
     /// @tparam Flux Callable returning the signed mass rate through each boundary face.
     /// @tparam Reconstruction Policy providing the cell-side increment at outflow.
     /// @tparam Inflow Policy supplying the transported scalar at inflow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param field Cell-centre values. The base field only needs to cover owned cells.
     /// @param output Owned residual to increment. Keep it disjoint from the field and provider inputs.
     /// @param boundary Conditions for the physical boundary patches.
@@ -209,14 +218,14 @@ public:
     /// @param inflow Values sampled on faces with inward flow.
     /// @param time Evaluation time passed to the face providers.
     template<class Field, class Output, class Boundary, class Flux, class Reconstruction = NoReconstruction,
-             class Inflow = FixedValueInflow>
-    void add_boundary_residual_async(Field field, Output output, const Boundary& boundary, AssemblyStatus<Exec>& status,
+             class Inflow = FixedValueInflow, class Status>
+    void add_boundary_residual_async(Field field, Output output, const Boundary& boundary, Status& status,
                                      Flux flux, Reconstruction reconstruction = {}, const Inflow& inflow = {},
                                      Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
             detail::validate_residual<Exec>(field, output, owned_rows(), owned_rows());
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_residual(field, output, boundary, flags, flux, reconstruction, inflow, time);
         });
     }
@@ -228,19 +237,20 @@ public:
     /// @tparam Boundary Scalar boundary manager for the same mesh.
     /// @tparam Flux Callable returning the mass rate used for the base terms.
     /// @tparam Reconstruction Policy providing the donor-side face increment.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param output Owned RHS or residual to increment.
     /// @param boundary Manager providing the physical patch ranges.
     /// @param status Open diagnostic batch on the plan's execution instance.
     /// @param flux Integrated mass rate used in the base terms.
     /// @param reconstruction High-order increment relative to the upwind value.
     /// @param time Evaluation time passed to the face providers.
-    template<class Output, class Boundary, class Flux, class Reconstruction>
-    void add_correction_async(Output output, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux,
+    template<class Output, class Boundary, class Flux, class Reconstruction, class Status>
+    void add_correction_async(Output output, const Boundary& boundary, Status& status, Flux flux,
                               Reconstruction reconstruction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
             scalar::detail::validate_output<Exec>(output, owned_rows());
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_correction(output, flags, all_inner_faces(), flux, reconstruction, time);
             submit_boundary_correction(output, boundary, flags, flux, reconstruction, time);
         });
@@ -250,21 +260,22 @@ public:
     /// @tparam Output Writable rank-one view covering the owned cells.
     /// @tparam Flux Callable returning the mass rate used for the base terms.
     /// @tparam Reconstruction Policy providing the donor-side face increment.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param output Owned RHS or residual to increment.
     /// @param status Open diagnostic batch on the plan's execution instance.
     /// @param faces Half-open local face interval. Use {} for all inner faces.
     /// @param flux Integrated mass rate used in the base terms.
     /// @param reconstruction High-order increment with current inputs for the selected faces.
     /// @param time Evaluation time passed to the face providers.
-    template<class Output, class Flux, class Reconstruction>
-    void add_inner_correction_async(Output output, AssemblyStatus<Exec>& status, FaceRange faces, Flux flux,
+    template<class Output, class Flux, class Reconstruction, class Status>
+    void add_inner_correction_async(Output output, Status& status, FaceRange faces, Flux flux,
                                     Reconstruction reconstruction, Real time = 0) const {
         mpi::guarded([&] {
             faces = detail::checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             detail::validate_time(time);
             detail::validate_providers(plan_, flux, reconstruction, false);
             scalar::detail::validate_output<Exec>(output, owned_rows());
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end)
                 return;
             submit_inner_correction(output, flags, faces, flux, reconstruction, time);
@@ -276,19 +287,20 @@ public:
     /// @tparam Boundary Scalar boundary manager for the same mesh.
     /// @tparam Flux Callable returning the mass rate used for the base terms.
     /// @tparam Reconstruction Policy providing the cell-side increment at outflow.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param output Owned RHS or residual to increment.
     /// @param boundary Manager providing the physical patch ranges.
     /// @param status Open diagnostic batch on the plan's execution instance.
     /// @param flux Integrated mass rate used in the base terms.
     /// @param reconstruction High-order increment from the adjacent cell to the face.
     /// @param time Evaluation time passed to the face providers.
-    template<class Output, class Boundary, class Flux, class Reconstruction>
-    void add_boundary_correction_async(Output output, const Boundary& boundary, AssemblyStatus<Exec>& status,
+    template<class Output, class Boundary, class Flux, class Reconstruction, class Status>
+    void add_boundary_correction_async(Output output, const Boundary& boundary, Status& status,
                                        Flux flux, Reconstruction reconstruction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
             scalar::detail::validate_output<Exec>(output, owned_rows());
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_correction(output, boundary, flags, flux, reconstruction, time);
         });
     }
@@ -307,6 +319,7 @@ private:
     /// @tparam Flux Device-callable provider of signed integrated face mass flow.
     /// @tparam Reconstruction Policy supplying the upwind face increment.
     /// @tparam Inflow Policy supplying the scalar value carried into the domain.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized coefficient storage and the matching entry maps.
     /// @param boundary Conditions for the local physical boundary patches.
     /// @param status Open assembly batch on the plan's execution instance.
@@ -315,13 +328,13 @@ private:
     /// @param inflow Prescribed inflow value provider.
     /// @param time Physical evaluation time passed to the providers.
     template<bool AddRhs, class Target, class Boundary, class Flux, class Reconstruction,
-             class Inflow>
-    void assemble_system(Target target, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux,
+             class Inflow, class Status>
+    void assemble_system(Target target, const Boundary& boundary, Status& status, Flux flux,
                           Reconstruction reconstruction, const Inflow& inflow, Real time) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time, AddRhs);
             detail::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_system<AddRhs>(target, flags, all_inner_faces(), flux, reconstruction, time);
             submit_boundary_system<AddRhs>(target, boundary, flags, flux, reconstruction, inflow, time);
         });
@@ -332,14 +345,15 @@ private:
     /// @tparam Target Writable scalar matrix or system slice with its row and face entry maps.
     /// @tparam Flux Device-callable provider of signed integrated face mass flow.
     /// @tparam Reconstruction Policy supplying the upwind face increment.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized coefficient storage and the matching entry maps.
     /// @param status Open assembly batch on the plan's execution instance.
     /// @param faces Half-open local inner-face interval. An end of -1 selects through the last inner face at public entry points.
     /// @param flux Signed mass flow rate along the owner-outward normal.
     /// @param reconstruction Upwind increment policy with current input values where used.
     /// @param time Physical evaluation time passed to the providers.
-    template<bool AddRhs, class Target, class Flux, class Reconstruction>
-    void assemble_inner_system(Target target, AssemblyStatus<Exec>& status, FaceRange faces, Flux flux,
+    template<bool AddRhs, class Target, class Flux, class Reconstruction, class Status>
+    void assemble_inner_system(Target target, Status& status, FaceRange faces, Flux flux,
                                 Reconstruction reconstruction, Real time) const {
         mpi::guarded([&] {
             const auto sizes = plan_.mesh_view().sizes;
@@ -347,7 +361,7 @@ private:
             detail::validate_time(time);
             detail::validate_providers(plan_, flux, reconstruction, false, AddRhs);
             detail::validate_system<Exec, AddRhs>(target, sizes);
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end)
                 return;
             submit_inner_system<AddRhs>(target, flags, faces, flux, reconstruction, time);
@@ -361,6 +375,7 @@ private:
     /// @tparam Flux Device-callable provider of signed integrated face mass flow.
     /// @tparam Reconstruction Policy supplying the upwind face increment.
     /// @tparam Inflow Policy supplying the scalar value carried into the domain.
+    /// @tparam Status Assembly status that includes the scalar diagnostic group.
     /// @param target Initialized coefficient storage and the matching entry maps.
     /// @param boundary Conditions for the local physical boundary patches.
     /// @param status Open assembly batch on the plan's execution instance.
@@ -369,13 +384,13 @@ private:
     /// @param inflow Prescribed inflow value provider.
     /// @param time Physical evaluation time passed to the providers.
     template<bool AddRhs, class Target, class Boundary, class Flux, class Reconstruction,
-             class Inflow>
-    void assemble_boundary_system(Target target, const Boundary& boundary, AssemblyStatus<Exec>& status, Flux flux,
+             class Inflow, class Status>
+    void assemble_boundary_system(Target target, const Boundary& boundary, Status& status, Flux flux,
                                    Reconstruction reconstruction, const Inflow& inflow, Real time) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time, AddRhs);
             detail::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
-            const auto flags = status.device_flags(execution_space_instance());
+            const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_system<AddRhs>(target, boundary, flags, flux, reconstruction, inflow, time);
         });
     }

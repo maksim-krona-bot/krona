@@ -5,7 +5,6 @@
 
 namespace krona::transport::scalar::convection::detail {
 
-using scalar::detail::flag;
 using scalar::detail::BadMassFlux;
 using scalar::detail::BadInflow;
 using scalar::detail::BadReconstruction;
@@ -23,7 +22,7 @@ template<class Real, class Flux, class Context, class Flags>
 KOKKOS_INLINE_FUNCTION Real mass_flux(const Flux& flux, const Context& c, Flags flags) {
     const Real m = static_cast<Real>(flux(c));
     if (!Kokkos::isfinite(m)) {
-        flag(flags, BadMassFlux);
+        flags.set(BadMassFlux);
         return Real{0};
     }
     return m;
@@ -39,7 +38,7 @@ template<class Value, class Real, class Flags>
 KOKKOS_INLINE_FUNCTION bool representable_flux(Real m, Flags flags) {
     const auto value = static_cast<Value>(m);
     if (!Kokkos::isfinite(value) || value == Value{0}) {
-        flag(flags, BadSystem);
+        flags.set(BadSystem);
         return false;
     }
     return true;
@@ -67,7 +66,7 @@ KOKKOS_INLINE_FUNCTION Real interior_increment(const R& reconstruction, const Co
                 return static_cast<Real>(reconstruction.template interior<Real>(point, m > Real{0}));
         }();
         if (!Kokkos::isfinite(delta)) {
-            flag(flags, BadReconstruction);
+            flags.set(BadReconstruction);
             return Real{0};
         }
         return delta;
@@ -95,7 +94,7 @@ KOKKOS_INLINE_FUNCTION Real boundary_increment(const R& reconstruction, const Co
                 return static_cast<Real>(reconstruction.template boundary<Real>(point));
         }();
         if (!Kokkos::isfinite(delta)) {
-            flag(flags, BadReconstruction);
+            flags.set(BadReconstruction);
             return Real{0};
         }
         return delta;
@@ -118,7 +117,7 @@ KOKKOS_INLINE_FUNCTION Real inflow_value(const Inflow& inflow, const Context& c,
     static_assert(!std::is_arithmetic_v<Inflow>, "Pass time after reconstruction and inflow policies");
     const Real value = static_cast<Real>(inflow(c, condition));
     if (!Kokkos::isfinite(value)) {
-        flag(flags, BadInflow);
+        flags.set(BadInflow);
         return Real{0};
     }
     return value;

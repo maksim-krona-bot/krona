@@ -6,6 +6,7 @@
 #include <krona/boundary/physical/detail/condition_cast.hpp>
 #include <krona/boundary/physical/detail/kernels.hpp>
 #include <krona/boundary/physical/detail/validation.hpp>
+#include <krona/boundary/physical/status.hpp>
 
 #include <utility>
 #include <variant>
@@ -34,6 +35,7 @@ class Manager {
     using layout_type = BoundaryLayout<Exec, Real>;
 
   private:
+    using Flags = diagnostics::DeviceFlags<DiagnosticGroup>;                        ///< Flags written by the physical boundary kernels.
     using policy_type = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>;
     using condition_type =
         detail::ConditionVariant<Real, std::monostate, std::remove_cvref_t<CustomConditions>...>;
@@ -199,18 +201,20 @@ class Manager {
     /// @tparam Reader Device callable returning the interior state from (context, condition).
     /// @tparam Law Converts a prescribed heat-flux density to a normal temperature derivative.
     /// @tparam Correction Groups the tangential increments for pressure, velocity and temperature.
+    /// @tparam Status Assembly status that includes the physical boundary diagnostic group.
     /// @param sink Runs for each face whose evaluation succeeds.
     /// @param reader Supplies the interior state, optionally reconstructed by a numerical operator.
     /// @param status Open diagnostic batch on the layout's execution instance.
     /// @param law Heat-flux conversion used by the condition.
     /// @param correction Explicit corrections used for the physical trace.
     /// @param time Time at which to evaluate the profiles.
-    template<class Sink, class Reader, class Law = scalar::NoFluxLaw, class Correction = Corrections<>>
-    void evaluate_face_async(Sink sink, Reader reader, Status<Exec>& status, Law law = {},
+    template<class Sink, class Reader, class Law = scalar::NoFluxLaw, class Correction = Corrections<>, class Status>
+    void evaluate_face_async(Sink sink, Reader reader, Status& status, Law law = {},
                              Correction correction = {}, Real time = 0) const {
         validate_inputs<Law>(correction);
         validate_reader(reader);
-        submit<false>(detail::CheckedSink<Sink>{sink}, reader, status, law, correction, time);
+        const auto flags = status.template device_flags<DiagnosticGroup>(execution_space());
+        submit<false>(detail::CheckedSink<Sink>{sink}, reader, flags, law, correction, time);
     }
 
     /// @brief Submits device kernels that evaluate inviscid exterior states.
@@ -220,38 +224,42 @@ class Manager {
     /// @tparam Reader Device callable returning the interior trace from (context, condition).
     /// @tparam Law Optional explicit law for a custom inviscid condition.
     /// @tparam Correction Optional correction for an open or custom condition.
+    /// @tparam Status Assembly status that includes the physical boundary diagnostic group.
     /// @param sink Receives the exterior state for each successful face.
     /// @param reader Supplies the interior trace to pair with the exterior state.
     /// @param status Open diagnostic batch on the layout's execution instance.
     /// @param law Law forwarded to custom exterior methods.
     /// @param correction Corrections used by open or custom conditions.
     /// @param time Time at which to sample the prescribed profiles.
-    template<class Sink, class Reader, class Law = scalar::NoFluxLaw, class Correction = Corrections<>>
-    void evaluate_exterior_async(Sink sink, Reader reader, Status<Exec>& status, Law law = {},
+    template<class Sink, class Reader, class Law = scalar::NoFluxLaw, class Correction = Corrections<>, class Status>
+    void evaluate_exterior_async(Sink sink, Reader reader, Status& status, Law law = {},
                                  Correction correction = {}, Real time = 0) const {
         require_finalized();
         validate_corrections(correction);
         validate_reader(reader);
-        submit<true>(detail::CheckedSink<Sink>{sink}, reader, status, law, correction, time);
+        const auto flags = status.template device_flags<DiagnosticGroup>(execution_space());
+        submit<true>(detail::CheckedSink<Sink>{sink}, reader, flags, law, correction, time);
     }
 
     /// @brief Queues writes of the physical trace into the boundary slots of extended primitive fields.
     /// @tparam Fields Writable binding of primitive components with the same thermal capability as Model.
     /// @tparam Law Converts a prescribed heat-flux density to a normal temperature derivative.
     /// @tparam Correction Groups the tangential increments for pressure, velocity and temperature.
+    /// @tparam Status Assembly status that includes the physical boundary diagnostic group.
     /// @param fields Supplies the owner state and receives the physical trace.
     /// @param status Open diagnostic batch on the layout's execution instance.
     /// @param law Heat-flux conversion used by the selected condition.
     /// @param correction Explicit corrections used for the physical trace.
     /// @param time Time at which to evaluate the profiles.
-    template<class Fields, class Law = scalar::NoFluxLaw, class Correction = Corrections<>>
-    void apply_async(Fields fields, Status<Exec>& status, Law law = {}, Correction correction = {},
+    template<class Fields, class Law = scalar::NoFluxLaw, class Correction = Corrections<>, class Status>
+    void apply_async(Fields fields, Status& status, Law law = {}, Correction correction = {},
                      Real time = 0) const {
         static_assert(Fields::thermal == Model::thermal,
                       "Primitive binding must match the model's thermal capability");
         mpi::guarded([&] { fields.template validate<Exec, true>(required_field_size()); });
         validate_inputs<Law>(correction);
-        submit<false>(detail::Fill<Fields>{fields}, OwnerReader{fields}, status, law, correction, time);
+        const auto flags = status.template device_flags<DiagnosticGroup>(execution_space());
+        submit<false>(detail::Fill<Fields>{fields}, OwnerReader{fields}, flags, law, correction, time);
     }
 
     /// @brief Returns the model used by direct kernel consumers such as the Euler operator.
@@ -341,14 +349,23 @@ class Manager {
                 validate_correction(correction.temperature);
         });
     }
+    /// @brief Launches one evaluator per boundary face after the inputs have been checked.
+    /// @tparam Exterior True for exterior states, false for physical face values.
+    /// @tparam Sink Device callable that consumes each successful result.
+    /// @tparam Reader Device callable that supplies the interior state.
+    /// @tparam Law Flux-to-gradient conversion used by thermal walls.
+    /// @tparam Correction Explicit increments applied by the boundary condition.
+    /// @param sink Receives successful face results.
+    /// @param reader Supplies the interior state for the current face.
+    /// @param flags Writable flags for reporting physical boundary errors.
+    /// @param law Heat-flux conversion for the current submission.
+    /// @param correction Explicit correction for the current submission.
+    /// @param time Time at which to evaluate boundary profiles.
     template<bool Exterior, class Sink, class Reader, class Law, class Correction>
-    void submit(Sink sink, Reader reader, Status<Exec>& status, Law law, Correction correction,
-                Real time) const {
-        using Flags = typename Status<Exec>::flags_type;
+    void submit(Sink sink, Reader reader, Flags flags, Law law, Correction correction, Real time) const {
         for_each_face_async(
             detail::Evaluate<Exterior, Model, Reader, Sink, Law, Correction, Flags>{
-                model_, reader, sink, law, correction, status.device_flags(execution_space())},
-            time);
+                model_, reader, sink, law, correction, flags}, time);
     }
 };
 

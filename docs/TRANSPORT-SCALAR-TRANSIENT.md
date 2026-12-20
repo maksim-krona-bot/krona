@@ -146,7 +146,7 @@ using Space = typename Exec::memory_space;
 const auto owned = static_cast<std::size_t>(m.sizes.n_own);
 tt::TransientOperator<Exec, Real> temporal(owned, exec);
 ts::SourceOperator<Exec, Real> sources(m, exec);
-ts::AssemblyStatus<Exec> status(exec);
+diagnostics::Status<Exec, ts::DiagnosticGroup, tt::DiagnosticGroup> status(exec);
 const auto mass = tt::CellMass{m.geometry.cell_volume}; // rho = 1; static volumes.
 
 Kokkos::View<StorageReal*, Space> q_new("candidate", owned);
@@ -259,7 +259,7 @@ Current/history inputs and mass-provider storage must not overlap written coeffi
 
 The standard `make_system_view(matrix, rhs, assembly, exec, component)` supports CSR and a selected diagonal BSR equation/variable slice. For BSR it targets `(block, component, component)` and RHS DOFs `cell * block_size + component`. It requires the matrix's exact shared assembly graph and the RHS's exact matrix distribution. Other block components are untouched. Initialize the whole intended equation/system and assemble other components before solving a full block system.
 
-For full BSR assembly, pass `make_block_assembly_view(matrix, assembly, exec)` and the RHS separately to `add_system_async(matrix_view, rhs, status, derivative, mass, history)`. An interleaved RHS can be represented as a `ComponentPack` of strided views. For matrix-only scalar assembly, use `scalar::make_matrix_view()`. Custom targets can supply `values` or `blocks` plus `entries.diagonal` directly. Assembly is additive and only changes diagonals/RHS, preserving off-diagonal coefficients. It does not clear targets or check solvability of the completed system. Positive temporal diagonals do not set `AssemblyReport::has_local_diffusion_anchor`; that flag describes diffusion boundary contributions only.
+For full BSR assembly, pass `make_block_assembly_view(matrix, assembly, exec)` and the RHS separately to `add_system_async(matrix_view, rhs, status, derivative, mass, history)`. An interleaved RHS can be represented as a `ComponentPack` of strided views. For matrix-only scalar assembly, use `scalar::make_matrix_view()`. Custom targets can supply `values` or `blocks` plus `entries.diagonal` directly. Assembly is additive and only changes diagonals/RHS, preserving off-diagonal coefficients. It does not clear targets or check solvability of the completed system. `scalar::has_local_diffusion_anchor(report)` describes diffusion boundary contributions. Positive temporal diagonals leave that flag clear.
 
 Coefficients are calculated in computation `Real`, then converted to the output scalar. The added temporal diagonal must remain positive/finite in coefficient storage. Nonfinite or unrepresentable contributions and accumulated targets are rejected through assembly diagnostics.
 
@@ -278,9 +278,7 @@ Coefficients are calculated in computation `Real`, then converted to the output 
 
 Use one `begin_async()` → contributions → `check()` batch on the same execution instance. Each rank checks its own flags. An error detected by any rank aborts the MPI job through `mpi::require`. All ranks, including empty ranks, call the collective solve in the same order. Host validation catches incompatible views or invalid coefficient conversion. Kernel flags report invalid masses, nonfinite time-layer values, invalid diagonal positions and nonfinite or unrepresentable additions. Flags persist across contributions, and some entries may already have been updated when an error is detected. Call `check()` explicitly to validate a batch. The destructor only waits for pending work.
 
-`transient::AssemblyStatus` owns a device flag array and host mirror. The scalar status reserves the same temporal slots at the start of its flags view. Both statuses expose `device_flags(exec)`, and the scalar solver checks temporal and spatial diagnostics in the same batch. History stores descriptors by value. Managed views retain allocations and unmanaged views and packs borrow them. Keep accepted field and multiplier data alive until all queued consumers finish.
-Use `AcceptedHistory` or preserve your own snapshots to keep the data
-from each accepted step. The caller controls acceptance and field
-publication when using the low-level operator.
+`transient::AssemblyStatus` is a [diagnostic status](DIAGNOSTICS.md) with the temporal group. The operator can also use a shared status containing `transient::DiagnosticGroup`. The scalar solver registers both groups in one status so it can check spatial and temporal contributions together. History stores descriptors by value. Managed views retain allocations and unmanaged views and packs borrow them. Keep accepted field and multiplier data alive until all queued consumers finish.
+Use `AcceptedHistory` or preserve your own snapshots to keep the data from each accepted step. The caller controls acceptance and field publication when using the low-level operator.
 
 Keep producers and consumers ordered on the operator's execution instance; synchronize other execution instances/external MPI before use. Reuse the operator across steps while the owned count and ordering stay compatible. Any mesh/history remapping, time-step acceptance, nonlinear iterations and field publication belong to the application.

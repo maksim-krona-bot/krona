@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/transport/scalar/detail/checked_add.hpp>
 #include <krona/transport/scalar/diffusion/detail/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>
@@ -37,7 +38,7 @@ struct AddRows {
             const Real a = flux.conductance;
             if (!(a > Real{0})) continue;
             if (!Kokkos::isfinite(static_cast<Value>(a)) || !(static_cast<Value>(a) > Value{0})) {
-                flag(flags, BadSystem); continue;
+                flags.set(BadSystem); continue;
             }
             const std::size_t f = static_cast<std::size_t>(face);
             const bool owner = data.face_owner(f) == cell;
@@ -80,7 +81,7 @@ struct AddBoundary {
         const auto flux = boundary_flux(c, condition, law, correction, flags);
         using Value = typename decltype(target.values)::non_const_value_type;
         if (flux.owner > Real{0} && !(static_cast<Value>(flux.owner) > Value{0})) {
-            flag(flags, BadSystem); return;
+            flags.set(BadSystem); return;
         }
         const std::size_t i = static_cast<std::size_t>(c.owner);
         atomic_add_checked(target.values, target.entries.diagonal(i), flux.owner, flags);

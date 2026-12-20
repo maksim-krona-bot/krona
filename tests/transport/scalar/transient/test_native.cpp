@@ -1,7 +1,6 @@
 #include "common/test_support.hpp"
 #include "test_helpers.hpp"
 #include <krona/transport/transient/operator.hpp>
-#include <krona/transport/scalar/status.hpp>
 #include <krona/transport/scalar/system_view.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/transport/block_assembly.hpp>
@@ -30,7 +29,7 @@ void native(const Exec& exec)
     const auto old = input<double>(exec, {2, 4});
     const auto history = tt::time_history(tt::TimeLevel{tt::UniformMass{3.0}, old});
     tt::TransientOperator<Exec, double> op(2, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     using NativeScalar = SolverReal;
 
     // Assemble into native CSR write views, then commit before inspecting coefficients.

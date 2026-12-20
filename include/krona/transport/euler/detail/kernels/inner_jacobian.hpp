@@ -32,7 +32,7 @@ struct InnerJacobianRows {
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const {
         const auto current = prepare_state(state_law, transport::detail::read_primitive<R>(values, cell));
         if (!state_valid(current)) {
-            flag(flags, BadState);
+            flags.set(BadState);
             return;
         }
 
@@ -48,7 +48,7 @@ struct InnerJacobianRows {
 
             const auto adjacent = prepare_state(state_law, transport::detail::read_primitive<R>(values, other));
             if (!state_valid(adjacent)) {
-                flag(flags, BadState);
+                flags.set(BadState);
                 continue;
             }
 
@@ -65,12 +65,12 @@ struct InnerJacobianRows {
             // Entries in this native block row are written by this thread only.
             const auto& off_diagonal = owner ? derivative.right : derivative.left;
             if (!transport::detail::add_block(target.blocks, entry, off_diagonal, outward))
-                flag(flags, BadJacobian);
+                flags.set(BadJacobian);
             transport::detail::accumulate_block(diagonal, owner ? derivative.left : derivative.right, outward);
             touched = true;
         }
         if (touched && !transport::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
-            flag(flags, BadJacobian);
+            flags.set(BadJacobian);
     }
 };
 

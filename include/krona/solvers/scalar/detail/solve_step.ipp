@@ -63,7 +63,6 @@ StepResult<Real> Solver<Exec, Real, Storage, Layout>::solve_updates(const Bounda
     const auto correction = gradients_ ? Correction{gr::cell_gradients(gradients_->view())} : Correction{};
     const auto values = fields::pack(field_);
     const auto limit = options_.reconstruction.cell_limiter;
-    boundary_status_.begin_async();
     status_.begin_async();
 
     const auto run = [&](const auto& add_convection_correction, const auto& prepare_factors) {
@@ -71,9 +70,9 @@ StepResult<Real> Solver<Exec, Real, Storage, Layout>::solve_updates(const Bounda
             field_halo_.exchange();
             const auto fill_boundary = [&](const auto& boundary_correction) {
                 if (diffusion_)
-                    boundary.apply_async(field_, boundary_status_, law, boundary_correction, time);
+                    boundary.apply_async(field_, status_, law, boundary_correction, time);
                 else
-                    boundary.apply_async(field_, boundary_status_, bc::NoFluxLaw{}, boundary_correction, time);
+                    boundary.apply_async(field_, status_, bc::NoFluxLaw{}, boundary_correction, time);
             };
 
             // Physical face slots supply gradient samples and limiter bounds.
@@ -136,7 +135,6 @@ StepResult<Real> Solver<Exec, Real, Storage, Layout>::solve_updates(const Bounda
         run([](const auto&) {}, [] {});
     }
 
-    boundary_status_.check();
     (void)status_.check();
     return result;
 }

@@ -547,7 +547,7 @@ void matrix_free_case(const Exec& exec) {
 
     // Pure Neumann residual evaluation must not fabricate a value-boundary anchor.
     const auto report=status.check();
-    check(!report.has_local_diffusion_anchor,"pure Neumann contribution acquired a value anchor");
+    check(!ts::has_local_diffusion_anchor(report),"pure Neumann contribution acquired a value anchor");
     const auto host=copy_view(residual,exec);
     for(std::size_t i=0;i<host.extent(0);++i)test::near(host(i),Real{7},Real{0},"constant field is not preserved");
 

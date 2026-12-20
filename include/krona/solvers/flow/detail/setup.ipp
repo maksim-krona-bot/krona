@@ -14,7 +14,7 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
       stencil_(mesh), cell_stencil_(mesh, connectivity), assembly_(host, comm, exec), matrix_(assembly_.pattern(), 5),
       rhs_(matrix_.distribution()), increment_(matrix_.distribution()), linear_(matrix_, options_.linear),
       residual_("flow_solver/residual", static_cast<std::size_t>(mesh.sizes.n_own), fields::FieldLocation::OwnCell, exec),
-      status_(exec), temporal_status_(exec), temporal_(static_cast<std::size_t>(mesh.sizes.n_own), exec),
+      status_(exec), temporal_(static_cast<std::size_t>(mesh.sizes.n_own), exec),
       gradients_(gradients), field_halo_(mesh, halo_plan, comm, options_.field_tag, exec) {
     const std::size_t owned = static_cast<std::size_t>(mesh.sizes.n_own);
     if (options_.time) {
@@ -39,7 +39,6 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
         const auto cv = static_cast<Real>(eos_.cv());
         mpi::require(std::isfinite(cv) && cv > Real{0}, "Flow: heat capacity must be finite and positive");
         viscous_.emplace(euler_.plan(), properties_, eos_, static_cast<Real>(options_.bulk_viscosity));
-        viscous_status_.emplace(exec_);
     }
 
     if (options_.needs_gradients()) {
@@ -50,8 +49,6 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
         gradient_.emplace(mesh_, connectivity_, geometry, options_.gradient, exec_);
         mpi::require(field_.size() >= gradient_->required_input_size(), "Flow: missing primitive boundary slots");
     }
-    if (options_.needs_boundary_samples())
-        boundary_status_.emplace(exec_);
 
     if (options_.reconstruction.method == ct::ReconstructionMethod::Quadratic)
         quadratic_.emplace(host, exec_);

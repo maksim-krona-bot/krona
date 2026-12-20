@@ -117,7 +117,7 @@ primitive_halo.exchange();
 r.fill_async(exec, AccumulationReal{0});
 status.begin_async();
 euler.add_residual_async(first_order, output, boundary, status, eu::EvaluatedExterior<>{}, time);
-const auto report = status.check(); // Completes kernels and checks this rank.
+const auto report = eu::assembly_report(status.check()); // Completes kernels and checks this rank.
 ```
 
 For separate primitive fields, bind `fields::pack(p.view(), velocity.view(), T.view())`. Bind separate residual fields in conservative order, for example
@@ -168,7 +168,7 @@ reconstruction_halo.exchange(); // Gradients and factors for real MPI ghosts.
 r.fill_async(exec, AccumulationReal{0});
 status.begin_async();
 euler.add_residual_async(high_order, output, boundary, status, eu::EvaluatedExterior<>{}, time);
-const auto high_order_report = status.check();
+const auto high_order_report = eu::assembly_report(status.check());
 ```
 
 The physical manager and Euler pack borrow the same primitive arrays. For separate fields, `ph::primitive_views(p.view(), velocity.view(), T.view())` creates the manager's named bindings. The gradient input and output use the same storage scalar in this example. The default least-squares method needs a nondegenerate 3D stencil. A different gradient method may require auxiliary metrics from `numerics::gradient::requirements()`.
@@ -202,7 +202,7 @@ const auto rule = quadrature.view(m.geometry);
 
 status.begin_async();
 euler.add_residual_async(high_order, output, boundary, status, eu::EvaluatedExterior<>{}, time, {}, rule);
-const auto report = status.check();
+const auto report = eu::assembly_report(status.check());
 ```
 
 Each point gets its own reconstructed states, thermodynamic evaluation and Riemann flux. The operator
@@ -252,7 +252,7 @@ For each evaluated side:
 2. An inadmissible reconstructed primitive/EOS state falls back to the **whole base side state**, not selected components. Boundary interior traces have the same fallback.
 3. An invalid exterior state is an error. The chosen Riemann solver may separately use its own fallback; a failed result is an error.
 
-`eu::AssemblyStatus::check()` checks the flags on the current rank. If a rank detects an invalid state, flux, Jacobian entry or residual addition, `mpi::require` aborts the MPI job. On success, `check()` returns local reconstruction and Riemann fallback counts. Reduce the counts explicitly for a global report. They count evaluations, so an owned/owned face can contribute from both rows and each side can fall back during reconstruction.
+`eu::AssemblyStatus::check()` checks the flags on the current rank. If a rank detects an invalid state, flux, Jacobian entry or residual addition, `mpi::require` aborts the MPI job. `eu::assembly_report(status.check())` reads the local reconstruction and Riemann fallback counts. The operator accepts a [diagnostic status](DIAGNOSTICS.md) containing `eu::DiagnosticGroup`. Reduce the counts explicitly for a global report. They count evaluations, so an owned/owned face can contribute from both rows and each side can fall back during reconstruction.
 
 ## 6. Split calls and range contracts
 

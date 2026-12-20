@@ -1,6 +1,8 @@
 #pragma once
 
+#include <krona/boundary/scalar/diagnostic_group.hpp>
 #include <krona/boundary/scalar/manager.hpp>
+#include <krona/diagnostics/status.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/fields/pack.hpp>
 #include <krona/halo/exchange.hpp>
@@ -93,7 +95,7 @@ public:
           owned_(static_cast<std::size_t>(mesh.sizes.n_own)), sources_(mesh, exec), temporal_(owned_, exec),
           assembly_(host, comm, exec), matrix_(assembly_.pattern()),
           rhs_(matrix_.distribution()), solution_(matrix_.distribution()), linear_(matrix_, options_.linear),
-          status_(exec), boundary_status_(exec), field_halo_(mesh, halo_plan, comm, options_.field_tag, exec) {
+          status_(exec), field_halo_(mesh, halo_plan, comm, options_.field_tag, exec) {
         const std::size_t cells = static_cast<std::size_t>(mesh.sizes.n_cells);
         if (options_.convection) {
             cv::ConvectionPlan<Exec, Real> plan{mesh, connectivity, comm, exec};
@@ -245,9 +247,8 @@ private:
     linalg::FaceAssemblyPlan<Exec> assembly_;
     Matrix matrix_;
     linalg::Vector<SolverReal, Exec> rhs_, solution_;
-    linalg::Solver<Matrix> linear_; ///< Borrows matrix_, which is destroyed after the solver.
-    ts::AssemblyStatus<Exec> status_;
-    bc::Status<Exec> boundary_status_;
+    linalg::Solver<Matrix> linear_;                                                                   ///< Borrows matrix_, which is destroyed after the solver.
+    diagnostics::Status<Exec, bc::DiagnosticGroup, ts::DiagnosticGroup, tt::DiagnosticGroup> status_; ///< Checks boundary values, scalar transport and time assembly.
     halo::Exchange<Storage, Exec> field_halo_;
     using CentroidConvection = cv::ConvectionOperator<Exec, Real>;
     using GaussConvection = cv::ConvectionOperator<Exec, Real, fq::PreparedRule<Space>>;

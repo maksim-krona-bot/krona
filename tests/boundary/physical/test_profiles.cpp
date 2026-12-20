@@ -334,8 +334,11 @@ void shared_case(const Exec& exec)
     // Shared geometry/catalog ownership must not couple condition registration or field values.
     check(&physical.catalog()==&scalar.catalog(),"Scalar and physical managers share one catalog");
     Fields fields(exec,layout.required_field_size());Array q("scalar",layout.required_field_size());Kokkos::deep_copy(exec,q,R{20});
-    ph::Status<Exec> ps(exec);sc::Status<Exec> ss(exec);ps.begin_async();ss.begin_async();
-    physical.apply_async(fields.views(),ps);scalar.apply_component_async(q,ss);ps.check();ss.check();
+    krona::diagnostics::Status<Exec, ph::DiagnosticGroup, sc::DiagnosticGroup> status(exec);
+    status.begin_async();
+    physical.apply_async(fields.views(), status);
+    scalar.apply_component_async(q, status);
+    status.check();
     near(snapshot(exec,fields.T)(3),R{350},tol,"Independent physical field");near(snapshot(exec,q)(3),R{500},tol,"Independent scalar field");
 }
 

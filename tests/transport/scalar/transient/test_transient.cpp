@@ -52,14 +52,14 @@ void additive(const Exec& exec)
     const auto h = tt::time_history(tt::TimeLevel{tt::UniformMass{3.0}, old});
     const auto derivative = nt::BackwardEuler{}.coefficients(0.5);
     tt::TransientOperator<Exec, double> op(3, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    diagnostics::Status<Exec, ts::DiagnosticGroup, tt::DiagnosticGroup> status(exec);
     auto residual = input<double>(exec, {8, 9, 10});
     test::complete(exec, [&] {
         status.begin_async();
         op.add_system_async(ts::SystemView{values, rhs, entries}, status, derivative, tt::CellMass{mass}, h);
         op.add_residual_async(phi, residual, status, derivative, tt::CellMass{mass}, h);
         const auto report = status.check();
-        check(!report.has_local_diffusion_anchor, "A temporal diagonal is not a diffusion boundary anchor");
+        check(!ts::has_local_diffusion_anchor(report), "A temporal diagonal is not a diffusion boundary anchor");
     });
 
     // Compare additive coefficient changes and residuals while checking off-diagonal sentinels.
@@ -103,7 +103,7 @@ void conservation(const Exec& exec)
     const auto density = input<double>(exec, {3, 3});
     auto residual = input<double>(exec, {0, 0});
     tt::TransientOperator<Exec, double> op(2, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
 
     // All layers have M*phi={6,12}, although mass and scalar vary.
     const auto h = tt::time_history(tt::TimeLevel{tt::UniformMass{2.0}, old},
@@ -133,7 +133,7 @@ void strided(const Exec& exec)
     const Entries entries{input<std::size_t>(exec, {0, 1})};
     const auto old = input<float>(exec, {2, 3});
     const auto volumes = input<float>(exec, {4, 5});
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     tt::TransientOperator<Exec, double> op(2, exec);
     test::complete(exec, [&] {
         status.begin_async();
@@ -162,7 +162,7 @@ double decay(const Exec& exec, int steps, bool bdf, bool variable = false)
     const Entries entries{input<std::size_t>(exec, {0})};
     const double base_dt = 1.0/static_cast<double>(steps);
     double previous_dt = base_dt;
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     tt::TransientOperator<Exec, double> op(1, exec);
     for (int step = 0; step < steps; ++step) {
         const double dt = base_dt*(variable ? (step%2 == 0 ? 0.8 : 1.2) : 1.0);
@@ -297,7 +297,7 @@ void empty(const Exec& exec)
 {
     View<double> values("test/empty", 0);
     Entries entries{View<std::size_t>("test/empty_map", 0)};
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     tt::TransientOperator<Exec, double> op(0, exec);
     status.begin_async();
     const auto h = tt::time_history(tt::TimeLevel{tt::UniformMass{1.0}, values});
@@ -325,7 +325,7 @@ void mass_precision(const Exec& exec)
     const auto derivative = nt::BackwardEuler{}.coefficients(0.5);
     const auto history = tt::time_history(tt::TimeLevel{mass, old});
     tt::TransientOperator<Exec, double> op(3, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     status.begin_async();
     op.add_system_async(ts::SystemView{values, rhs, entries}, status, derivative, mass, history);
     op.add_residual_async(current, residual, status, derivative, mass, history);
@@ -369,7 +369,7 @@ void precision_selection(const Exec& exec)
     auto rhs = input<float>(exec, {0});
     const Entries entries{input<std::size_t>(exec, {0})};
     tt::TransientOperator<Exec, float> op(1, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     const auto history = tt::time_history(tt::TimeLevel{tt::UniformMass{1.f}, old});
     status.begin_async();
     op.add_system_async(ts::SystemView{values, rhs, entries}, status,
@@ -398,7 +398,7 @@ void custom_mass(const Exec& exec)
     const auto old = input<double>(exec, {3, 4});
     const Entries entries{input<std::size_t>(exec, {0, 1})};
     tt::TransientOperator<Exec, double> op(2, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     status.begin_async();
     op.add_system_async(ts::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.0), CustomMass{},
@@ -432,7 +432,7 @@ void empty_rank(const Exec& exec)
     const auto mass = tt::DensityVolumeMass{volumes, 2.0};
     const auto history = tt::time_history(tt::TimeLevel{mass, old});
     tt::TransientOperator<Exec, double> op(owned, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    diagnostics::Status<Exec, ts::DiagnosticGroup, tt::DiagnosticGroup> status(exec);
     status.begin_async();
     op.add_system_async(ts::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.0), mass, history);
@@ -450,7 +450,7 @@ void empty_rank(const Exec& exec)
     if (comm.rank() == 0) {
         status.begin_async();
         const auto report = status.check();
-        check(!report.has_local_diffusion_anchor, "An empty batch contains no diffusion anchors");
+        check(!ts::has_local_diffusion_anchor(report), "An empty batch contains no diffusion anchors");
     }
     mpi::barrier(comm);
 }
@@ -461,7 +461,7 @@ void rejection(const Exec& exec, std::string_view name)
     auto a = input<float>(exec, {0}), b = input<float>(exec, {0});
     auto old = input<double>(exec, {name == "bad_state" ? std::numeric_limits<double>::quiet_NaN() : 2.0});
     Entries entries{input<std::size_t>(exec, {name == "bad_entry" ? 3u : 0u})};
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     tt::TransientOperator<Exec, double> op(1, exec);
     if (name != "not_started") status.begin_async();
     const auto derivative = nt::BackwardEuler{}.coefficients(name == "overflow" ? 1.e-100 : 1.0);
@@ -515,7 +515,7 @@ void invalid_product(const Exec& exec)
     const Entries entries{input<std::size_t>(exec, {0})};
     const auto mass = tt::DensityVolumeMass{volumes, -3.f};
     tt::TransientOperator<Exec, double> op(1, exec);
-    ts::AssemblyStatus<Exec> status(exec);
+    tt::AssemblyStatus<Exec> status(exec);
     status.begin_async();
     op.add_system_async(ts::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.0), mass,

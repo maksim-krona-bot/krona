@@ -5,6 +5,7 @@
 #include <krona/boundary/scalar/config.hpp>
 #include <krona/boundary/scalar/detail/condition_binding.hpp>
 #include <krona/boundary/scalar/detail/kernels.hpp>
+#include <krona/boundary/scalar/status.hpp>
 #include <krona/boundary/layout.hpp>
 #include <krona/numerics/gradient/correction.hpp>
 #include <krona/boundary/patches.hpp>
@@ -182,13 +183,14 @@ public:
     /// @tparam Field Writable single-component field view.
     /// @tparam Law Converts prescribed flux density to a normal derivative when a FixedFlux patch is bound.
     /// @tparam Correction Device-callable object returning the explicit tangential correction for each face.
+    /// @tparam Status Assembly status that includes the scalar boundary diagnostic group.
     /// @param field Extended field with owned cells, MPI ghosts and boundary face slots in that order.
     /// @param status Open diagnostic batch on the layout's execution instance. Call check() to finish it.
     /// @param law The flux law used by flux conditions.
     /// @param correction Explicit correction, typically the owner gradient dotted with the tangential displacement.
     /// @param time Time supplied to the condition and its providers through the face context.
-    template<class Field, class Law = NoFluxLaw, class Correction = numerics::gradient::NoCorrection>
-    void apply_async(Field field, Status<Exec>& status, Law law = {}, Correction correction = {}, Real time = 0) const {
+    template<class Field, class Law = NoFluxLaw, class Correction = numerics::gradient::NoCorrection, class Status>
+    void apply_async(Field field, Status& status, Law law = {}, Correction correction = {}, Real time = 0) const {
         static_assert(Field::components == 1, "Use apply_component_async for a selected component");
         apply_component_async(field.component(0), status, law, correction, time);
     }
@@ -197,35 +199,37 @@ public:
     /// @tparam View Writable rank-one Kokkos view. Strided component subviews are supported.
     /// @tparam Law Converts prescribed flux density to a normal derivative when needed.
     /// @tparam Correction Device-callable object returning the explicit tangential correction for each face.
+    /// @tparam Status Assembly status that includes the scalar boundary diagnostic group.
     /// @param field Component with at least required_field_size() entries. Cell values stay in place.
     /// @param status Open diagnostic batch on the layout's execution instance.
     /// @param law Flux-to-gradient conversion for prescribed fluxes.
     /// @param correction Explicit correction to the owner value at the face.
     /// @param time Time supplied to the condition and its providers through the face context.
-    template<class View, class Law = NoFluxLaw, class Correction = numerics::gradient::NoCorrection>
-    void apply_component_async(View field, Status<Exec>& status, Law law = {}, Correction correction = {}, Real time = 0) const {
+    template<class View, class Law = NoFluxLaw, class Correction = numerics::gradient::NoCorrection, class Status>
+    void apply_component_async(View field, Status& status, Law law = {}, Correction correction = {}, Real time = 0) const {
         validate_view(field, required_field_size());
         static_assert(!std::is_const_v<typename View::value_type>, "Boundary output must be writable");
         static_assert(std::is_floating_point_v<typename View::non_const_value_type>);
         validate_relation_inputs<Law>(correction);
-        for_each_face_async(detail::FillBoundary<Real, View, Law, Correction, typename Status<Exec>::flags_type>{
-            field, law, correction, status.device_flags(execution_space())}, time);
+        auto flags = status.template device_flags<DiagnosticGroup>(execution_space());
+        for_each_face_async(detail::FillBoundary<Real, View, Law, Correction, decltype(flags)>{field, law, correction, flags}, time);
     }
 
     /// @brief Queues a callback with the affine face value and normal derivative, useful for matrix assembly.
     /// @tparam Sink Device-callable object accepting (context, Relation<Real>).
     /// @tparam Law Converts prescribed flux density to a normal derivative when needed.
     /// @tparam Correction Device-callable object returning the explicit tangential correction for each face.
+    /// @tparam Status Assembly status that includes the scalar boundary diagnostic group.
     /// @param sink Callback receiving the face context and the corrected relation coefficients.
     /// @param status Open diagnostic batch on the layout's execution instance.
     /// @param law Flux-to-gradient conversion for prescribed fluxes.
     /// @param correction Explicit correction to the owner value at the face.
     /// @param time Time supplied to the condition and its providers through the face context.
-    template<class Sink, class Law = NoFluxLaw, class Correction = numerics::gradient::NoCorrection>
-    void evaluate_async(Sink sink, Status<Exec>& status, Law law = {}, Correction correction = {}, Real time = 0) const {
+    template<class Sink, class Law = NoFluxLaw, class Correction = numerics::gradient::NoCorrection, class Status>
+    void evaluate_async(Sink sink, Status& status, Law law = {}, Correction correction = {}, Real time = 0) const {
         validate_relation_inputs<Law>(correction);
-        for_each_face_async(detail::EvaluateBoundary<Real, Sink, Law, Correction, typename Status<Exec>::flags_type>{
-            sink, law, correction, status.device_flags(execution_space())}, time);
+        auto flags = status.template device_flags<DiagnosticGroup>(execution_space());
+        for_each_face_async(detail::EvaluateBoundary<Real, Sink, Law, Correction, decltype(flags)>{sink, law, correction, flags}, time);
     }
 
     /// @brief Returns the borrowed geometry used to build face contexts.
@@ -240,11 +244,11 @@ public:
     [[nodiscard]] const layout_type& layout() const noexcept { return *layout_; }
 
 private:
-    const layout_type* layout_;             ///< Shared layout borrowed from the caller.
+    const layout_type* layout_;              ///< Shared layout borrowed from the caller.
     std::vector<condition_type> conditions_; ///< Labelled conditions indexed by patch ID.
     condition_type unlabelled_;              ///< Shared binding for local boundary faces without a label.
-    bool finalized_ = false;                ///< The current patch bindings passed finalize().
-    bool needs_law_ = false;                ///< Cached by finalize() for relation-based submissions.
+    bool finalized_ = false;                 ///< The current patch bindings passed finalize().
+    bool needs_law_ = false;                 ///< Cached by finalize() for relation-based submissions.
 
     /// @brief Reports a dispatch attempted before finalizing the current bindings.
     void require_finalized() const

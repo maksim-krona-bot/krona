@@ -90,6 +90,6 @@ After the final pass, a transient solve saves the updated owned field and its ce
 
 `solve_steady()` and `advance()` are collective and blocking. Call them in the same order on every rank. Use the solver's execution instance for dependent work or finish external producers before the solver reads their inputs.
 
-The solver checks base assembly before solving and commits native matrix and vector writes before the collective linear solve. With explicit corrections, the boundary and correction status checks run after the outer loop and before the step is accepted. Device assembly errors reported by these checks and linear nonconvergence both abort the MPI job.
+The solver uses one [diagnostic status](DIAGNOSTICS.md) for scalar boundary conditions, convection, diffusion, sources and time contributions. It checks base assembly before solving and commits native matrix and vector writes before the collective linear solve. With explicit corrections, it opens another batch on that status and checks the boundary values and corrections together after the outer loop, before accepting the step. A reported device assembly error or linear nonconvergence aborts the MPI job.
 
 See the operator guides for [convection](TRANSPORT-SCALAR-CONVECTION.md), [diffusion](TRANSPORT-SCALAR-DIFFUSION.md), and [time integration](TRANSPORT-SCALAR-TRANSIENT.md). For stencil inputs and preparation order, see [gradients](NUMERICS-GRADIENT.md#1-input-and-output) and [cell limiter factors](NUMERICS-RECONSTRUCTION.md#3-prepare-and-use-cell-factors).

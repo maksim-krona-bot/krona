@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/transport/scalar/detail/checked_add.hpp>
 #include <krona/transport/scalar/status.hpp>
 
 namespace krona::transport::scalar::detail {
@@ -22,12 +23,12 @@ struct AddSource {
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t i) const {
         const Real value = static_cast<Real>(source(i));
         if (!Kokkos::isfinite(value)) {
-            flag(flags, BadSource);
+            flags.set(BadSource);
             return;
         }
         const Real volume = static_cast<Real>(volumes(i));
         if (!Kokkos::isfinite(volume) || !(volume > Real{0})) {
-            flag(flags, BadSystem);
+            flags.set(BadSystem);
             return;
         }
         // Convert the per-volume source to a cell total. Each thread owns one output entry.

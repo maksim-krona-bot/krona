@@ -58,7 +58,7 @@ struct InnerRows {
             FaceData<R> data;
             if (!prepare_inner(geometry, left, right, on_owner ? gradients : adjacent_gradients,
                                on_owner ? adjacent_gradients : gradients, properties, bulk, data)) {
-                flag(flags, Error::InnerFace);
+                flags.set(Error::InnerFace);
                 continue;
             }
             const A outward_area = (on_owner ? A{1} : A{-1}) * static_cast<A>(stencil.area(f));
@@ -66,7 +66,7 @@ struct InnerRows {
             if constexpr (Jacobian) {
                 const auto stress = surface(data);
                 if (!stress.valid()) {
-                    flag(flags, Error::InnerFace);
+                    flags.set(Error::InnerFace);
                     continue;
                 }
                 const R own_sign = on_owner ? R{-1} : R{1};
@@ -77,18 +77,18 @@ struct InnerRows {
                 math::Matrix5<R> own_block, off_block;
                 if (!conservative_block(own, state, eos, own_block) ||
                     !conservative_block(off, adjacent, eos, off_block)) {
-                    flag(flags, Error::Jacobian);
+                    flags.set(Error::Jacobian);
                     continue;
                 }
 
                 const auto entry = on_owner ? target.entries.owner_entries(f) : target.entries.neighbour_entries(f);
                 if (!transport::detail::add_block(target.blocks, entry, off_block, outward_area))
-                    flag(flags, Error::Jacobian);
+                    flags.set(Error::Jacobian);
                 transport::detail::accumulate_block(diagonal, own_block, outward_area);
             } else {
                 const auto flux = outward_flux(data);
                 if (!flux.valid()) {
-                    flag(flags, Error::InnerFace);
+                    flags.set(Error::InnerFace);
                     continue;
                 }
                 transport::detail::accumulate_flux(residual, flux.value, -outward_area);
@@ -99,9 +99,9 @@ struct InnerRows {
         if (!touched) return;
         if constexpr (Jacobian) {
             if (!transport::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
-                flag(flags, Error::Jacobian);
+                flags.set(Error::Jacobian);
         } else {
-            if (!transport::detail::add_row(target, cell, residual)) flag(flags, Error::Residual);
+            if (!transport::detail::add_row(target, cell, residual)) flags.set(Error::Residual);
         }
     }
 };

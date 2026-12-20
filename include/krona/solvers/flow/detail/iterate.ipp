@@ -86,13 +86,8 @@ void Solver<Exec, Real, Properties, EOS, Storage>::finish_iteration(const Bounda
                                                                     IterationResult& result, 
                                                                     detail::IterationTimer& timer, 
                                                                     bool update, const StepContext& step) {
-    if (update) {
-        if (!temporal_status_.pending()) temporal_status_.begin_async();
-        assemble_jacobian(boundary, step);
-    }
-    if (temporal_status_.pending()) temporal_status_.check();
-    result.euler = status_.check();
-    if (viscous_status_) viscous_status_->check();
+    if (update) assemble_jacobian(boundary, step);
+    result.euler = eu::assembly_report(status_.check());
     if (update) {
         matrix_.commit();
         result.timings.jacobian = timer.lap();

@@ -26,19 +26,19 @@ void assemble_equation(const Attached& a, Matrix& matrix,
     sources.add_async(target.rhs, status, source);
 
     // This fixture solves pure steady diffusion; positive diagonals are its own policy.
-    const auto flags = status.device_flags(exec);
+    const auto flags = status.template device_flags<ts::DiagnosticGroup>(exec);
     using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
     Kokkos::parallel_for("test/check_diffusion_system", Policy(exec, 0, std::max(target.values.extent(0), target.rhs.extent(0))),
         KOKKOS_LAMBDA(std::size_t i) {
-            if (i < target.values.extent(0) && !Kokkos::isfinite(target.values(i))) ts::detail::flag(flags, ts::detail::BadSystem);
+            if (i < target.values.extent(0) && !Kokkos::isfinite(target.values(i))) flags.set(ts::detail::BadSystem);
             if (i < target.rhs.extent(0) && (!Kokkos::isfinite(target.rhs(i)) || !(target.values(target.entries.diagonal(i)) > Scalar{0})))
-                ts::detail::flag(flags, ts::detail::BadSystem);
+                flags.set(ts::detail::BadSystem);
         });
     const auto report = status.check();
 
     // This fixture requires an anchor somewhere in the global steady diffusion problem.
     const bool has_anchor = mpi::allreduce<mpi::Reduction::logical_or>(
-        a.plan.communicator(), report.has_local_diffusion_anchor);
+        a.plan.communicator(), ts::has_local_diffusion_anchor(report));
     matrix.commit(); rhs.commit();
     mpi::require(matrix.distribution().global_size() == 0 || has_anchor,
                  "Diffusion test: pure Neumann problem requires an explicit reference");

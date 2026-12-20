@@ -48,7 +48,7 @@ KOKKOS_INLINE_FUNCTION void for_each_flux_point(const Rule& rule, const Flux& fl
             if (Kokkos::isfinite(m))
                 visit(c, m, numerics::reconstruction::FacePoint<>{face, point.offset, slot});
             else
-                flag(flags, BadMassFlux);
+                flags.set(BadMassFlux);
         }
     }
 }

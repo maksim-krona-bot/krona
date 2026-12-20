@@ -1,7 +1,8 @@
 #pragma once
 
 #include <krona/boundary/physical/conditions.hpp>
-#include <krona/boundary/physical/status.hpp>
+#include <krona/boundary/physical/diagnostic_group.hpp>
+#include <krona/diagnostics/abort_errors.hpp>
 #include <krona/flow/primitive.hpp>
 
 #include <type_traits>
@@ -62,7 +63,7 @@ KOKKOS_INLINE_FUNCTION constexpr const char* incompatible_model(std::type_identi
 template<class Real, class Model>
 inline constexpr bool has_far_field = Model::compressible && Model::thermal &&
     requires(const Model& model, FaceContext<Real> context, flow::Primitive<Real, true> inside, FarField<Real> condition) {
-        model.characteristics.far_field(model.eos, context, inside, condition, AbortErrors{});
+        model.characteristics.far_field(model.eos, context, inside, condition, diagnostics::AbortErrors{});
     };
 
 template<class Real, class Model>

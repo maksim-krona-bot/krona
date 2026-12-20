@@ -79,7 +79,7 @@ The example assumes the primitive and gradient ghosts are current, the caller ha
 namespace vi = krona::transport::viscous;
 
 const vi::ViscousOperator viscous{plan, properties, gas};
-vi::AssemblyStatus status(exec);
+vi::AssemblyStatus<Exec> status(exec);
 status.begin_async();
 viscous.add_residual_async(values, gradients, residual, boundary, status, time);
 viscous.add_jacobian_async(values, gradients, target, boundary, status, time);
@@ -99,7 +99,9 @@ Use `add_inner_residual_async()` or `add_inner_jacobian_async()` with a half-ope
 | --- | --- |
 | Plan construction | Local and blocking while mesh validation completes. |
 | `status.begin_async()` and `add_*_async()` | Queue local work on the plan's execution instance. |
-| `status.check()` | Copies this rank's flags to the host, fences the execution instance and checks the flags. |
+| `status.check()` | Copies this rank's flags to the host and waits for the execution instance before checking them. |
+
+The operator accepts a [diagnostic status](DIAGNOSTICS.md) containing `vi::DiagnosticGroup`.
 
 The same execution instance orders preparation, residual and Jacobian contributions. Finish external producers or exchanges before their outputs are consumed. A rank that detects an error aborts the MPI job through `mpi::require`. Some output entries may already have been written when an error is detected.
 

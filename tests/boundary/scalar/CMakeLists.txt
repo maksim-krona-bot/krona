@@ -94,7 +94,7 @@ set(expected_wrong_range "patch range mismatch")
 set(expected_nonfinite "nonfinite parameter, correction or affine relation")
 set(expected_nonfinite_flux "nonfinite parameter, correction or affine relation")
 set(expected_overflow "nonfinite or unrepresentable boundary value")
-set(expected_status_not_begun "call status.begin_async() first")
+set(expected_status_not_begun "Diagnostics: call begin_async() before submitting kernels")
 set(expected_profile_flux_without_law "FIXED_FLUX requires a flux law")
 foreach(case IN ITEMS dirty short_array wrong_range nonfinite nonfinite_flux overflow status_not_begun profile_flux_without_law)
     add_test(NAME "boundary.scalar.profiles.reject_${case}"

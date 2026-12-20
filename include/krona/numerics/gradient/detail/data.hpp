@@ -11,8 +11,8 @@ namespace krona::numerics::gradient::detail {
 /// @tparam N Number of input components processed together.
 /// @tparam Space Kokkos memory space used by the component descriptors.
 template <class T, std::size_t N, class Space> struct Batch {
-    Kokkos::Array<fields::ComponentDescriptor<const T, Space>, N> input;
-    Kokkos::Array<fields::ComponentDescriptor<T, Space>, N> x, y, z;
+    Kokkos::Array<fields::ComponentDescriptor<const T, Space>, N> input; ///< Extended read-only input descriptors.
+    Kokkos::Array<fields::ComponentDescriptor<T, Space>, N> x, y, z;     ///< Writable output descriptors for x, y and z derivatives.
 };
 
 /// @brief Borrows the mesh arrays and optional cached metrics used by the kernels.
@@ -24,24 +24,24 @@ struct StencilData {
     using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>;
 
     // Boundary samples follow the owned and ghost cells in the input field.
-    LocalIndex n_cells;
-    LocalIndex n_inner_faces;
+    LocalIndex n_cells;                                                    ///< Total owned plus MPI ghost cells.
+    LocalIndex n_inner_faces;                                              ///< First boundary face ID in grouped numbering.
 
     // Face-to-cell indices and the CSR list of faces for each owned cell.
-    Index face_owner, face_neigh;
-    Offset cell_faces_offsets;
-    Index cell_faces;
+    Index face_owner, face_neigh;                                          ///< Owner and neighbour cell IDs indexed by local face.
+    Offset cell_faces_offsets;                                             ///< CSR row offsets indexed by owned cell ID.
+    Index cell_faces;                                                      ///< CSR incident face IDs for each owned cell.
 
     // Base geometry for Green-Gauss and for least squares without cached displacements.
-    Metric cell_centroid_x, cell_centroid_y, cell_centroid_z, cell_volume;
-    Metric face_centroid_x, face_centroid_y, face_centroid_z;
-    Metric face_normal_x, face_normal_y, face_normal_z, face_area;
+    Metric cell_centroid_x, cell_centroid_y, cell_centroid_z, cell_volume; ///< Cell centroids and volumes indexed by local cell.
+    Metric face_centroid_x, face_centroid_y, face_centroid_z;              ///< Face centroids indexed by local face.
+    Metric face_normal_x, face_normal_y, face_normal_z, face_area;         ///< Outward unit normals and face areas.
 
     // Optional displacements point from the owner to the opposite sample.
-    Metric face_cell_dist_x, face_cell_dist_y, face_cell_dist_z;
-    Metric face_interp_weight; ///< Optional interpolation weight of the face owner.
-    bool has_cached_displacement;
-    Options options;
+    Metric face_cell_dist_x, face_cell_dist_y, face_cell_dist_z;           ///< Optional cached owner-to-sample displacements.
+    Metric face_interp_weight;                                             ///< Optional interpolation weight of the face owner.
+    bool has_cached_displacement;                                          ///< True when face_cell_dist_* arrays are attached.
+    Options options;                                                       ///< Active scheme, interpolation and pivot settings.
 
     /// @brief Borrows the views needed by the gradient kernels without copying their arrays.
     /// @param mesh Local cell counts, geometry and face-to-cell indices.
@@ -64,6 +64,9 @@ struct StencilData {
           options(gradient_options) {}
 
     /// @brief Finds the input field slot across a face from the current cell.
+    /// @param cell Local ID of the cell whose stencil is being evaluated.
+    /// @param face Local ID of an incident face.
+    /// @return Extended input slot of the opposite cell or boundary face.
     KOKKOS_INLINE_FUNCTION std::size_t sample(LocalIndex cell, LocalIndex face) const {
         const std::size_t f = static_cast<std::size_t>(face);
         // The input stores physical-face values immediately after all local cells.
@@ -75,6 +78,9 @@ struct StencilData {
 
     /// @brief Gives least squares the vector from this cell centre to the sample point.
     /// @tparam Real Scalar type used to compute the displacement.
+    /// @param cell Local ID of the cell forming the fit.
+    /// @param face Local ID of an incident face.
+    /// @param d Output array receiving the {dx, dy, dz} displacement vector.
     template <class Real>
     KOKKOS_INLINE_FUNCTION void displacement(LocalIndex cell, LocalIndex face, Real d[3]) const {
         const std::size_t i = static_cast<std::size_t>(cell), f = static_cast<std::size_t>(face);
@@ -101,6 +107,8 @@ struct StencilData {
 
     /// @brief Gives the owner's fraction in the Green-Gauss interior-face interpolation.
     /// @tparam Real Scalar type used for interpolation arithmetic.
+    /// @param face Local ID of an interior face.
+    /// @return Owner interpolation weight (0.5 for Arithmetic).
     template <class Real> KOKKOS_INLINE_FUNCTION Real owner_weight(std::size_t face) const {
         return options.interpolation == Interpolation::AuxiliaryWeights
                    ? static_cast<Real>(face_interp_weight(face))

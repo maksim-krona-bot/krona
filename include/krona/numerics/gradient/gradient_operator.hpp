@@ -17,7 +17,7 @@ namespace krona::numerics::gradient {
 /// @tparam Coefficient Storage type of the precomputed least-squares weights.
 /// @tparam Accumulator Arithmetic type for application. The face scheme converts each
 /// contribution to the output type before adding it to the field.
-/// Construction waits for local setup. Application queues kernels on execution_space().
+/// @details Construction waits for local setup. Application queues kernels on execution_space().
 /// Keep the operator, mesh arrays, auxiliary arrays and field values alive until the kernels finish.
 template <class Exec = execution::ExecutionSpace, class Coefficient = GeometryReal,
           class Accumulator = AccumulationReal>
@@ -86,7 +86,7 @@ class GradientOperator {
     /// @param output Space for all owned cells. Component 3*c + axis is the derivative
     /// of input component c along x, y or z.
     /// @param range Owned-cell interval to write. The default selects all owned cells.
-    /// Keep the output components disjoint from each other and from the input.
+    /// @details Keep the output components disjoint from each other and from the input.
     template <class T, int N, class InputSpace, class InputLayout, class U, class OutputSpace,
               class OutputLayout>
     void apply_async(fields::FieldView<T, N, InputSpace, InputLayout> input,
@@ -146,13 +146,26 @@ class GradientOperator {
         submit(batch, resolve(range));
     }
 
+    /// @brief Returns the configured gradient scheme.
+    /// @return Scheme selected when constructing this operator.
     [[nodiscard]] Scheme scheme() const noexcept { return stencil_.options.scheme; }
+
+    /// @brief Returns the execution-space instance used for queued gradient kernels.
+    /// @return Reference to the stored execution-space instance.
     [[nodiscard]] const Exec& execution_space() const noexcept { return exec_; }
+
     /// @brief Returns the number of input slots, including MPI ghosts and boundary faces.
+    /// @return Minimum required extent of each extended input view.
     [[nodiscard]] std::size_t required_input_size() const noexcept { return input_size_; }
+
+    /// @brief Returns the storage footprint of the precomputed least-squares weights.
+    /// @return Coefficient buffer span in bytes, or 0 for Green-Gauss and empty plans.
     [[nodiscard]] std::size_t coefficient_bytes() const noexcept {
         return coefficients_.span() * sizeof(Coefficient);
     }
+
+    /// @brief Returns the human-readable name of the active gradient scheme.
+    /// @return Null-terminated string identifying the scheme.
     [[nodiscard]] const char* name() const noexcept {
         switch (scheme()) {
         case Scheme::GreenGaussCell:
@@ -166,17 +179,24 @@ class GradientOperator {
     }
 
   private:
-    detail::StencilData<memory_space> stencil_;
-    Exec exec_;
-    LocalIndex n_own_, n_faces_;        ///< Counts used on the host for output checks and launch bounds.
-    coefficients_type coefficients_;
-    std::size_t input_size_ = 0;
+    detail::StencilData<memory_space> stencil_; ///< Borrowed mesh, auxiliary views and scheme options.
+    Exec exec_;                                 ///< Execution-space instance for setup and kernel launches.
+    LocalIndex n_own_, n_faces_;                ///< Counts used on the host for output checks and launch bounds.
+    coefficients_type coefficients_;            ///< Precomputed least-squares weights (empty for Green-Gauss).
+    std::size_t input_size_ = 0;                ///< Required extended input extent (n_cells + n_bfaces).
 
+    /// @brief Statically checks that View is a rank-one Kokkos view accessible to Exec.
+    /// @tparam View Candidate component view type.
     template <class View> static void accessible_component() {
         static_assert(Kokkos::is_view<View>::value && View::rank == 1);
         static_assert(Kokkos::SpaceAccessibility<Exec, typename View::memory_space>::accessible);
     }
 
+    /// @brief Validates one input component view and extracts a read-only descriptor.
+    /// @tparam T Non-const floating-point scalar type of the batch.
+    /// @tparam View Rank-one Kokkos view holding the input samples.
+    /// @param view Extended input view covering owned, ghost and boundary entries.
+    /// @return Read-only ComponentDescriptor borrowing view.
     template <class T, class View>
     fields::ComponentDescriptor<const T, memory_space> input_component(View view) const {
         accessible_component<View>();
@@ -187,6 +207,11 @@ class GradientOperator {
         return {descriptor.data, descriptor.stride};
     }
 
+    /// @brief Validates one writable output component view and extracts its descriptor.
+    /// @tparam T Mutable floating-point scalar type matching the input batch.
+    /// @tparam View Rank-one Kokkos view receiving one derivative component.
+    /// @param view Output view covering at least all owned cells.
+    /// @return Writable ComponentDescriptor borrowing view.
     template <class T, class View>
     fields::ComponentDescriptor<T, memory_space> output_component(View view) const {
         accessible_component<View>();
@@ -198,6 +223,9 @@ class GradientOperator {
         return {descriptor.data, descriptor.stride};
     }
 
+    /// @brief Resolves the default end sentinel (-1) and validates the owned-cell interval.
+    /// @param range Caller-supplied owned-cell range.
+    /// @return Validated half-open interval inside [0, n_own_].
     CellRange resolve(CellRange range) const {
         if (range.end == -1)
             range.end = n_own_;
@@ -206,6 +234,11 @@ class GradientOperator {
         return range;
     }
 
+    /// @brief Launches the selected scheme's kernel(s) on exec_ for a validated cell range.
+    /// @tparam T Floating-point scalar type stored in the input and output views.
+    /// @tparam N Number of scalar components computed together.
+    /// @param batch Input and output component descriptors for the batch.
+    /// @param range Validated owned-cell interval to write.
     template <class T, std::size_t N>
     void submit(detail::Batch<T, N, memory_space> batch, CellRange range) const {
         if (range.begin == range.end)

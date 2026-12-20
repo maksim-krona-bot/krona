@@ -8,9 +8,12 @@ namespace krona::numerics::gradient::detail {
 /// @tparam T Scalar type stored in the output fields.
 /// @tparam N Number of input components processed together.
 /// @tparam Space Kokkos memory space of the component descriptors.
-template <class T, std::size_t N, class Space> 
+template <class T, std::size_t N, class Space>
 struct ClearKernel {
-    Batch<T, N, Space> fields;
+    Batch<T, N, Space> fields; ///< Output component descriptors to zero before face accumulation.
+
+    /// @brief Zeroes all N gradient vectors for one owned cell.
+    /// @param cell Zero-based local owned-cell index.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const std::size_t i = static_cast<std::size_t>(cell);
         for (std::size_t c = 0; c < N; ++c)
@@ -23,12 +26,14 @@ struct ClearKernel {
 /// @tparam T Scalar type of the fields and atomic sums.
 /// @tparam N Number of input components processed together.
 /// @tparam Real Scalar type used to compute each contribution before converting it to T.
-template <class Space, class T, std::size_t N, class Real> 
+template <class Space, class T, std::size_t N, class Real>
 struct GreenGaussFaceKernel {
-    StencilData<Space> stencil;
-    Batch<T, N, Space> fields;
-    CellRange range;
+    StencilData<Space> stencil; ///< Borrowed mesh, auxiliary views and scheme options.
+    Batch<T, N, Space> fields;  ///< Input and output component descriptors for the batch.
+    CellRange range;            ///< Validated owned-cell interval eligible for updates.
 
+    /// @brief Computes one face's flux contribution and atomically adds it to adjacent cells in range.
+    /// @param face Zero-based local face index.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const std::size_t f = static_cast<std::size_t>(face);
         const auto owner = stencil.face_owner(f);

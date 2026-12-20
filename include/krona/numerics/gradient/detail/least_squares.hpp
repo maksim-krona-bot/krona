@@ -9,10 +9,14 @@ namespace krona::numerics::gradient::detail {
 /// @tparam Space Kokkos memory space of the mesh arrays.
 /// @tparam Coefficients Writable Kokkos view indexed by CSR slot and axis.
 /// @tparam Real Scalar type for solving the local 3D fit. The operator uses double.
-template <class Space, class Coefficients, class Real> 
+template <class Space, class Coefficients, class Real>
 struct PrepareLeastSquares {
-    StencilData<Space> stencil;
-    Coefficients coefficients;
+    StencilData<Space> stencil; ///< Borrowed mesh, auxiliary views and scheme options.
+    Coefficients coefficients;  ///< Output weight table indexed by CSR slot and axis.
+
+    /// @brief Solves the local 3D weighted least-squares normal matrix for one owned cell.
+    /// @param cell Zero-based local owned-cell index.
+    /// @param bad Reduction counter incremented if the stencil is invalid or ill-conditioned.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell, std::size_t& bad) const {
         const std::size_t i = static_cast<std::size_t>(cell);
         const auto begin = stencil.cell_faces_offsets(i), end = stencil.cell_faces_offsets(i + 1);
@@ -92,12 +96,14 @@ struct PrepareLeastSquares {
 /// @tparam T Scalar type stored in the input and output fields.
 /// @tparam N Number of input components processed together.
 /// @tparam Real Scalar type used for contributions and accumulation.
-template <class Space, class Coefficients, class T, std::size_t N, class Real> 
+template <class Space, class Coefficients, class T, std::size_t N, class Real>
 struct LeastSquaresFaceKernel {
-    StencilData<Space> stencil;
-    Coefficients coefficients;
-    Batch<T, N, Space> fields;
+    StencilData<Space> stencil; ///< Borrowed mesh, auxiliary views and scheme options.
+    Coefficients coefficients;  ///< Precomputed weight table indexed by CSR slot and axis.
+    Batch<T, N, Space> fields;  ///< Input and output component descriptors for the batch.
 
+    /// @brief Combines precomputed face weights with sample differences for one owned cell.
+    /// @param cell Zero-based local owned-cell index.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const auto i = static_cast<std::size_t>(cell);
         CellAccumulator<T, N, Space, Real> sum(fields, i);

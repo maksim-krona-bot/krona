@@ -9,11 +9,13 @@ namespace krona::numerics::gradient::detail {
 /// @tparam T Scalar type stored in the input and output fields.
 /// @tparam N Number of input components processed together.
 /// @tparam Real Scalar type used for contributions and accumulation.
-template <class Space, class T, std::size_t N, class Real> 
+template <class Space, class T, std::size_t N, class Real>
 struct GreenGaussCellKernel {
-    StencilData<Space> stencil;
-    Batch<T, N, Space> fields;
+    StencilData<Space> stencil; ///< Borrowed mesh, auxiliary views and scheme options.
+    Batch<T, N, Space> fields;  ///< Input and output component descriptors for the batch.
 
+    /// @brief Accumulates all face contributions for one owned cell and writes its gradient.
+    /// @param cell Zero-based local owned-cell index.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const auto i = static_cast<std::size_t>(cell);
         const Real volume_inv = Real{1} / static_cast<Real>(stencil.cell_volume(i));

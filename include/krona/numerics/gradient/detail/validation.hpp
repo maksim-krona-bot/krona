@@ -11,6 +11,11 @@ namespace krona::numerics::gradient::detail {
 
 /// @brief Checks host descriptors and returns the required extended input length.
 /// @tparam Space Kokkos memory space of the mesh and auxiliary arrays.
+/// @param m Base mesh view supplying counts, face connectivity and geometry.
+/// @param conn Auxiliary connectivity view supplying CellFaces when required.
+/// @param geometry Auxiliary geometry view supplying optional displacements or weights.
+/// @param options Gradient scheme, interpolation and pivot-tolerance settings.
+/// @return Required extended input extent (n_cells + n_bfaces).
 template <class Space>
 std::size_t validate_descriptors(mesh::device::MeshView<Space> m,
                                  mesh::device::AuxConnectivityView<Space> conn,
@@ -78,6 +83,10 @@ std::size_t validate_descriptors(mesh::device::MeshView<Space> m,
 /// @tparam GeometryMask Which cached metrics to check.
 /// @tparam Exec Kokkos execution space used for the checks.
 /// @tparam Space Kokkos memory space of the arrays.
+/// @param exec Execution-space instance used to launch the validation kernels.
+/// @param mesh_view Base mesh view to validate.
+/// @param connectivity Auxiliary connectivity view to validate.
+/// @param geometry Auxiliary geometry view to validate.
 template <mesh::device::MeshData Data, mesh::AuxConnType ConnectivityMask, mesh::AuxGeomType GeometryMask,
           class Exec, class Space>
 void validate_selected(const Exec& exec, mesh::device::MeshView<Space> mesh_view,
@@ -96,6 +105,11 @@ void validate_selected(const Exec& exec, mesh::device::MeshView<Space> mesh_view
 /// @brief Checks mesh contents before any gradient kernel uses them.
 /// @tparam Exec Kokkos execution space used for the checks.
 /// @tparam Space Kokkos memory space of the arrays.
+/// @param exec Execution-space instance used to launch the validation kernels.
+/// @param mesh_view Base mesh view to validate.
+/// @param connectivity Auxiliary connectivity view to validate.
+/// @param geometry Auxiliary geometry view to validate.
+/// @param options Gradient scheme and interpolation choice selecting the checks.
 template <class Exec, class Space>
 void validate_mesh(const Exec& exec, mesh::device::MeshView<Space> mesh_view,
                    mesh::device::AuxConnectivityView<Space> connectivity,

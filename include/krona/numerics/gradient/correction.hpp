@@ -11,8 +11,8 @@ namespace krona::numerics::gradient {
 /// @tparam X Descriptor for the x derivative across cells.
 /// @tparam Y Descriptor for the y derivative across cells.
 /// @tparam Z Descriptor for the z derivative across cells.
-/// Build with cell_gradients() and keep the underlying arrays alive as long as the reader is used.
-template <class X, class Y, class Z> 
+/// @details Build with cell_gradients() and keep the underlying arrays alive as long as the reader is used.
+template <class X, class Y, class Z>
 struct CellGradients {
     using value_type = std::common_type_t<std::remove_const_t<typename X::value_type>,
                                           std::remove_const_t<typename Y::value_type>,
@@ -24,13 +24,18 @@ struct CellGradients {
                   std::is_floating_point_v<std::remove_const_t<typename Y::value_type>> &&
                   std::is_floating_point_v<std::remove_const_t<typename Z::value_type>>);
 
-    X x;
-    Y y;
-    Z z;
-    std::size_t extent = 0;
+    X x;                    ///< Read-only descriptor for the x derivative component.
+    Y y;                    ///< Read-only descriptor for the y derivative component.
+    Z z;                    ///< Read-only descriptor for the z derivative component.
+    std::size_t extent = 0; ///< Number of cells valid across all three descriptors.
 
+    /// @brief Returns the number of cells accessible through this reader.
+    /// @return Minimum cell extent of the source component views.
     KOKKOS_INLINE_FUNCTION std::size_t size() const { return extent; }
 
+    /// @brief Reads the gradient vector of one cell in the common scalar type.
+    /// @param cell Zero-based local cell index in [0, size()).
+    /// @return Array containing {gx, gy, gz} at the given cell.
     KOKKOS_INLINE_FUNCTION Kokkos::Array<value_type, 3> operator()(std::size_t cell) const {
         KOKKOS_ASSERT(cell < extent);
         return {static_cast<value_type>(x(cell)), static_cast<value_type>(y(cell)),
@@ -75,7 +80,8 @@ template <class X, class Y, class Z>
 /// @tparam Field Field view type with three consecutive gradient components per input variable.
 /// @param field Gradient values laid out by input variable, then by axis.
 /// @param component Input variable to select. For grad(u, v, w), selecting 1 reads dv/dx, dv/dy, dv/dz.
-template <class Field> 
+/// @return Read-only CellGradients reader for the selected variable's derivatives.
+template <class Field>
 [[nodiscard]] auto cell_gradients(Field field, int component = 0) {
     static_assert(Field::components > 0 && Field::components % 3 == 0,
                   "Gradient correction: field must have 3*N components");
@@ -87,19 +93,33 @@ template <class Field>
 
 /// @brief Supplies a zero correction using the same calls as GradientCorrection.
 struct NoCorrection {
+    /// @brief Returns zero for a cell-based gradient projection.
+    /// @tparam Real Floating-point result type.
+    /// @return Zero of type Real.
     template <class Real> KOKKOS_INLINE_FUNCTION Real increment(std::size_t, Real, Real, Real) const {
         return Real{0};
     }
 
+    /// @brief Returns zero for an interior-face gradient projection.
+    /// @tparam Real Floating-point result type.
+    /// @return Zero of type Real.
     template <class Real>
     KOKKOS_INLINE_FUNCTION Real interior(std::size_t, std::size_t, Real, Real, Real, Real) const {
         return Real{0};
     }
 
+    /// @brief Returns zero for a context-based owner gradient projection.
+    /// @tparam Context Face context type exposing tx.
+    /// @param c Unused face context providing the result scalar type via tx.
+    /// @return Zero matching the type of c.tx.
     template <class Context> KOKKOS_INLINE_FUNCTION auto operator()(const Context& c) const {
         return std::remove_cvref_t<decltype(c.tx)>{0};
     }
 
+    /// @brief Returns zero for a context-based interior-face gradient projection.
+    /// @tparam Context Face context type.
+    /// @tparam Real Floating-point result type.
+    /// @return Zero of type Real.
     template <class Context, class Real>
     KOKKOS_INLINE_FUNCTION Real interior(const Context&, Real, Real, Real) const {
         return Real{0};
@@ -108,15 +128,16 @@ struct NoCorrection {
 
 /// @brief Computes the dot product of a gradient with the geometric vector supplied by the caller.
 /// @tparam Gradients Device-callable reader whose gradients(cell)[axis] returns a derivative.
-/// The caller chooses the vector, applies any flux scaling and supplies current gradient values.
-template <class Gradients> 
+/// @details The caller chooses the vector, applies any flux scaling and supplies current gradient values.
+template <class Gradients>
 struct GradientCorrection {
-    Gradients gradients;
+    Gradients gradients; ///< Device-callable reader providing {gx, gy, gz} per cell.
 
     /// @brief Projects one cell's gradient onto t, for example a tangential boundary displacement.
     /// @tparam Real Floating-point type used for the dot product and its result.
     /// @param cell Local cell ID to read.
     /// @param tx,ty,tz Cartesian components of t.
+    /// @return Dot product of the cell gradient with t.
     template <class Real>
     KOKKOS_INLINE_FUNCTION Real increment(std::size_t cell, Real tx, Real ty, Real tz) const {
         static_assert(std::is_floating_point_v<Real>);
@@ -129,6 +150,7 @@ struct GradientCorrection {
     /// @param owner,neighbour Local IDs of the two cells. The neighbour may be an MPI ghost.
     /// @param owner_weight Weight of the owner gradient. The neighbour uses 1 - owner_weight.
     /// @param tx,ty,tz Cartesian components of t.
+    /// @return Dot product of the interpolated face gradient with t.
     template <class Real>
     KOKKOS_INLINE_FUNCTION Real interior(std::size_t owner, std::size_t neighbour, Real owner_weight,
                                          Real tx, Real ty, Real tz) const {
@@ -144,6 +166,8 @@ struct GradientCorrection {
 
     /// @brief Projects the owner gradient using the vector stored in a face context.
     /// @tparam Context Type exposing owner and the vector components tx, ty and tz.
+    /// @param c Face context supplying owner cell ID and displacement components.
+    /// @return Dot product of the owner gradient with (c.tx, c.ty, c.tz).
     template <class Context> KOKKOS_INLINE_FUNCTION auto operator()(const Context& c) const {
         using Real = std::remove_cvref_t<decltype(c.tx)>;
         return increment<Real>(static_cast<std::size_t>(c.owner), c.tx, c.ty, c.tz);
@@ -152,6 +176,9 @@ struct GradientCorrection {
     /// @brief Uses the adjacent cells and owner weight supplied by a face context.
     /// @tparam Context Type exposing owner, neighbour and owner_weight.
     /// @tparam Real Floating-point type used for the projection and its result.
+    /// @param c Face context supplying adjacent cell IDs and interpolation weight.
+    /// @param tx,ty,tz Cartesian components of t.
+    /// @return Dot product of the interpolated face gradient with t.
     template <class Context, class Real>
     KOKKOS_INLINE_FUNCTION Real interior(const Context& c, Real tx, Real ty, Real tz) const {
         return interior(static_cast<std::size_t>(c.owner), static_cast<std::size_t>(c.neighbour),

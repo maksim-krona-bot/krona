@@ -1,23 +1,22 @@
 # Halo Exchange
 
-`krona::halo::Exchange<T, Exec>` updates registered **ghost-cell values** from their owning ranks. It uses existing cell send/receive maps, packs all registered scalar components into one message per peer and reuses its buffers across exchanges.
+`krona::halo::Exchange<T = StorageReal, Exec = execution::ExecutionSpace>` updates registered **ghost-cell values** from their owning MPI ranks. It uses precomputed cell send/receive maps, packs all registered scalar components into one message per neighbor, and reuses its buffers across steps.
 
-Header: `krona/halo/exchange.hpp`. The exchanger does not discover neighbours, build a halo, apply boundary conditions or look up field names.
+Header: `krona/halo/exchange.hpp`. It does not discover neighbors, build halos, apply boundary conditions, or look up field names.
 
 ## Contents
 
-- [1. Register once, prepare once, exchange repeatedly](#1-register-once-prepare-once-exchange-repeatedly)
+- [1. Quick start](#1-quick-start)
 - [2. Constructor and input maps](#2-constructor-and-input-maps)
-- [3. Supported fields and registration](#3-supported-fields-and-registration)
-- [4. Matching neighbours](#4-matching-neighbours)
-- [5. Exchange steps](#5-exchange-steps)
-- [6. Asynchronous operations and completion](#6-asynchronous-operations-and-completion)
-- [7. CPU/GPU transfer modes](#7-cpugpu-transfer-modes)
-- [8. Lifetime](#8-lifetime)
+- [3. Registering fields and components](#3-registering-fields-and-components)
+- [4. Matching neighbors](#4-matching-neighbors)
+- [5. Exchange lifecycle and async overlap](#5-exchange-lifecycle-and-async-overlap)
+- [6. CPU/GPU transfer modes](#6-cpugpu-transfer-modes)
+- [7. Limits and lifetime](#7-limits-and-lifetime)
 
-## 1. Register once, prepare once, exchange repeatedly
+## 1. Quick start
 
-This example loads a prepared mesh, registers a scalar and an AoS vector, closes registration with `prepare()` and exchanges both fields at each step.
+Register fields once, call `prepare()` once, then call `exchange()` on every step:
 
 ```cpp
 #include <krona/io/solver_mesh/hdf5_reader.hpp>
@@ -43,25 +42,22 @@ int main(int argc, char** argv) {
         const auto comm = krona::mpi::CommView::world();
 
         const auto host_mesh = krona::io::solver_mesh::import_mesh_hdf5("mesh.h5", comm);
-        device::MeshStorage<Exec> mesh{
-            host_mesh, {.data = device::MeshData::Halo}, exec};
+        device::MeshStorage<Exec> mesh{host_mesh, {.data = device::MeshData::Halo}, exec};
         const auto owned = static_cast<std::size_t>(host_mesh.n_own);
         const auto cells = static_cast<std::size_t>(host_mesh.n_cells);
         const int rank = comm.rank();
+
         fields::FieldsManager<Exec> state{{.own_cells = owned, .cells = cells}, exec};
         const auto density = state.add_field_async<Real>(
-            "density", fields::FieldLocation::Cell,
-            fields::FieldInitialization::Uninitialized);
+            "density", fields::FieldLocation::Cell, fields::FieldInitialization::Uninitialized);
         const auto velocity = state.add_field_async<Real, 3, Kokkos::LayoutRight>(
-            "velocity", fields::FieldLocation::Cell,
-            fields::FieldInitialization::Uninitialized);
+            "velocity", fields::FieldLocation::Cell, fields::FieldInitialization::Uninitialized);
 
-        // Reserve this tag for this exchange group on comm.
-        krona::halo::Exchange<Real, Exec> halo{
-            mesh.view(), mesh.halo_plan(), comm, 910, exec};
-        halo.add_field(density);  // One scalar component.
-        halo.add_field(velocity); // x, y, z, in that order.
-        halo.prepare();          // Registration is now permanently closed.
+        // Tag 910 must be unique to this exchange group on comm.
+        krona::halo::Exchange<Real, Exec> halo{mesh.view(), mesh.halo_plan(), comm, 910, exec};
+        halo.add_field(density);  // 1 component
+        halo.add_field(velocity); // 3 components: x, y, z
+        halo.prepare();           // Validates maps, allocates buffers, closes registration.
 
         for (int step = 0; step < 3; ++step) {
             krona::execution::complete(exec, [&] {
@@ -72,142 +68,130 @@ int main(int argc, char** argv) {
                         density(cell) = value;
                         for (int c = 0; c < 3; ++c) velocity(cell, c) = value;
                     });
-                halo.exchange(); // MPI and incoming ghost updates complete here.
+                halo.exchange(); // Completes MPI and ghost updates.
             });
-            // Registered ghosts now contain their donor ranks' values.
         }
         return 0;
     });
 }
 ```
 
-No fence is needed between the producer kernel and `start()` / `exchange()` when both use the same execution-space instance. The outer `execution::complete` also finishes local user work, including on isolated ranks, and drains submitted work if submission throws.
-
-Fields and mesh-map storage are declared before the exchanger so that they outlive it. See [FIELDS](FIELDS.md) for field allocation and [MESH-DEVICE](MESH-DEVICE.md) for selecting halo maps.
+When producer kernels and `halo` share `exec`, no fence is needed before `start()` / `exchange()`. Declare fields and mesh storage before the exchanger so they outlive it. See [FIELDS](FIELDS.md) and [MESH-DEVICE](MESH-DEVICE.md).
 
 ## 2. Constructor and input maps
 
-The constructor accepts `(mesh_view, host_plan, comm, tag, exec, transfer)`. The default transfer mode is `Transfer::HostStaged`.
-
-| Input | Required contents |
-| --- | --- |
-| `mesh_view` | A `mesh::device::MeshView<Exec::memory_space>` with `MeshData::Halo`, `sizes.n_own`, `sizes.n_cells` and the two halo maps. Other mesh array groups are unnecessary. |
-| `mesh_view.halo.send_owned_local` | Local owned-cell indices to gather; every entry is in `[0, n_own)`. |
-| `mesh_view.halo.recv_ghost_local` | Local ghost indices to overwrite; every entry is in `[n_own, n_cells)`, with no repeated destinations. |
-| `host_plan` | `mesh::host::HaloPlanView`: unique valid peer ranks, plus `send_offsets` and `recv_offsets` partitioning the corresponding maps by peer. |
-| `comm`, `tag` | A live, non-null communicator with matching rank numbering, and a tag in its valid MPI range. Reserve the tag for this group. |
-| `exec` | Instance used for metadata copies, packing, staging and unpacking. Kokkos and MPI must be active. Use the MPI main thread under the usual `MPI_THREAD_FUNNELED` runtime. |
-
-Offsets count **cells**, not scalar values or bytes. Each offset array has `peer_count + 1` nondecreasing entries, begins at zero and ends at its map length. When there are no peers and the map is empty, the offset array can also be empty. For each transfer between two ranks, the sender’s cell list and the receiver’s ghost-cell list must describe the same global cells in the same order. The two lists may start at different offsets in their respective maps, and their local cell indices may differ.
-
-Pass `view()` and `halo_plan()` from the same `MeshStorage` object. The mesh view supplies the send/receive cell maps; the halo plan supplies the peer ranks and offsets into those maps. The exchanger copies the peer ranks and segment boundaries but borrows the map arrays, which must remain valid and unchanged throughout its lifetime.
-
-`prepare()` checks the maps, allocates reusable buffers and waits for all setup copies. Each rank can call it independently.
-
-Ranks without exchange peers are supported. Every `Exchange` must register at least one component before `prepare()`, even when no data will be transferred. A zero-length component is valid only when the mesh has no local cells (`n_cells == 0`).
-
-## 3. Supported fields and registration
-
-All components in one exchanger have the same mutable scalar type `T`. It defaults to `StorageReal`. `T` must have a `krona::mpi::datatype<T>()` mapping and support assignment in Kokkos kernels for the chosen execution space. Typical choices are `float`, `double` and signed/unsigned integer types, including fixed-width aliases. Other mapped types, such as `bool` or `std::complex`, also depend on MPI mapping availability and suitability for the selected Kokkos backend. There is no automatic serialization or mixed-type conversion.
-
-| Registration | Supported data |
-| --- | --- |
-| `add_field(view)` | Mutable `fields::FieldView<T, N, Space, Layout>`; registers components `0 ... N-1`. Scalars, vectors, full tensors and other positive fixed component counts are supported. |
-| `add_component(view)` | Mutable rank-one Kokkos view of exactly `T`, including strided component subviews or externally owned arrays. |
-| `add_pack(fields::pack(...))` | A pack of writable components that all have type `T`, in pack order. |
-
-The execution space must be able to access each component's memory. SoA, AoS and accessible strided components can be mixed within one group. Packing handles their strides; the MPI message uses a packed SoA arrangement regardless of source layout.
-
-For example, if you register density followed by a velocity vector, a message for two cells contains `rho(a), rho(b), x(a), x(b), y(a), y(b), z(a), z(b)`. Each peer has its own block in the packed buffer.
-
-Every registered field/component must contain at least `n_cells` entries and use the mesh's local **cell indexing**:
-
-- `FieldLocation::Cell` is the normal choice.
-- `CellExtnd` also works: appended boundary slots beyond `n_cells` **remain untouched**.
-- An owned-only field is too short when ghosts exist. A custom array works if its length and indexing satisfy the same contract.
-- Location tags are not inspected. Registering a face or node field does not create a face/node exchange; this exchanger still applies cell maps.
-
-To exchange selected components instead of the whole vector, use a separate exchanger with its own tag:
-
 ```cpp
-krona::halo::Exchange<Real, Exec> selected{
-    mesh.view(), mesh.halo_plan(), comm, 911, exec};
-selected.add_component(velocity.component(0)); // x
-selected.add_component(velocity.component(2)); // z
-selected.prepare();
-selected.exchange(); // Ghost y values are not modified by this group.
+Exchange(mesh_view, host_plan, comm, tag, exec, transfer = Transfer::HostStaged);
 ```
 
-The variable names are those from the main example. Do not register the same nonempty component twice. More generally, registered components must not write to the same scalar locations; arbitrary overlapping aliases are not fully detected. Registration stores pointers and strides without copying field values or taking ownership.
-
-`component_count()` counts scalar components. A scalar and a vector contribute four, a full tensor contributes nine. Finish all registration calls before `prepare()`, which closes registration. Create a new exchanger to change the component list, pointers, maps, tag or transfer mode.
-
-## 4. Matching neighbours
-
-There is no registration handshake between ranks. For each communicating pair, the application must provide:
-
-- The same logical component order and scalar type. Field names are not transmitted or compared.
-- Matching cell-slot order and payload counts in the peer maps.
-- Matching communicator, tag and exchange round.
-
-`prepare()` does not establish these remote agreements. Local success does not prove that neighbours registered compatible fields. For different scalar types, create separate exchangers with distinct tags. Independent groups may overlap if tags are distinct and their incoming writes do not conflict; otherwise serialize them.
-
-Only peers with matching messages need to participate in a round. The exchanger uses point-to-point MPI and does not impose a barrier across the whole communicator. One-way payloads, zero-sized peer segments and ranks without peers are supported.
-
-## 5. Exchange steps
-
-1. `start()` posts nonempty receives, gathers the current owned values into a private send buffer, completes outgoing staging if needed, then posts sends.
-2. `finish_async()` waits for **both sends and receives** through `MPI_Waitall`, then queues incoming staging and scatter to the registered ghost slots.
-3. `wait()` completes outstanding MPI and queued unpacking. `exchange()` is the blocking convenience path: `start(); wait();`.
-
-Only registered components and mapped receive slots are overwritten. Owned cells, unregistered components and appended boundary slots are preserved. Values are assigned, not accumulated.
-
-Outgoing values are a snapshot packed during `start()`. Once it returns, owned values may be updated while MPI uses the private send buffer. Do not access incoming ghost values concurrently with their pending scatter, except through correctly ordered work on the exchanger's instance.
-
-## 6. Asynchronous operations and completion
-
-**`start()` is not a fully nonblocking launch, and `finish_async()` still blocks for MPI.** The asynchronous part after `finish_async()` is the queued receive upload/unpack.
-
-| Method | What is complete when it returns? |
+| Input | Requirements |
 | --- | --- |
-| Constructor, `add_field`, `add_pack`, `add_component` | Local setup and registration. These calls leave completion of field producers to the caller. |
-| `prepare()` | Blocking setup: map checks, reusable buffers and uploaded metadata are ready. No remote schema check or field exchange. |
-| `start()` | Receives and sends have been posted. With outgoing data, packing and optional device-to-host staging have completed before MPI uses the send buffer. MPI communication may still be pending. |
-| `finish_async()` | MPI sends/receives are complete. Incoming host-to-device staging and ghost scatter may still be queued on `exec`. |
-| `wait()` | This exchange's outstanding MPI and unpack work is complete. If already idle, it is a no-op. |
-| `exchange()` | Blocking completion of this exchange's communication and ghost updates. |
-| `pending()` | Reports bookkeeping state only. It does not poll MPI, drive progress or test device completion. |
-| Destructor | Calls `wait()` when the exchange is pending; may block. Dependencies and runtimes must still be alive. |
+| `mesh_view` | `mesh::device::MeshView<Exec::memory_space>` built with `MeshData::Halo` (only `n_own`, `n_cells`, and the two halo maps are needed). |
+| `mesh_view.halo.send_owned_local` | Owned cell indices to send; every entry in `[0, n_own)`. |
+| `mesh_view.halo.recv_ghost_local` | Ghost cell indices to overwrite; every entry in `[n_own, n_cells)`, **no duplicates** (avoids races during unpack). |
+| `host_plan` | `mesh::host::HaloPlanView` with unique valid neighbor ranks and `send_offsets` / `recv_offsets`. |
+| `comm`, `tag` | Active communicator matching `host_plan` ranks, and a tag in `[0, MPI_TAG_UB]` reserved for this group. |
+| `exec` | Execution-space instance for setup copies, pack/unpack kernels, and staging. Kokkos and MPI must be active. |
 
-For overlap, replace the blocking exchange with this sequence:
+Pass `view()` and `halo_plan()` from the **same** `MeshStorage`. The constructor copies neighbor ranks and offsets, so `host_plan` does not need to stay alive—only the borrowed device maps do.
+
+- Offsets count **cells** (not scalars or bytes). Each offset array has `n_neighbors + 1` nondecreasing entries from `0` to the map length (or empty when there are no neighbors and the map is empty).
+- For each pair of neighbors, the sender's slice and receiver's slice must list the same global cells in the same order. Their offsets and local cell indices may differ.
+- `prepare()` checks all map bounds, allocates reusable buffers, uploads metadata, and fences `exec`. Ranks call it independently—even with zero neighbors—and must register at least one component first.
+
+## 3. Registering fields and components
+
+All components in one exchanger share one non-const scalar type `T` with an `mpi::datatype<T>()` mapping (for example `float`, `double`, or integer types). There is no mixed-type conversion or serialization.
+
+| Method | Accepted input |
+| --- | --- |
+| `add_field(view)` | Mutable `fields::FieldView<T, N, Space, Layout>`; registers components `0..N-1`. |
+| `add_component(view)` | Mutable rank-1 Kokkos view of exact type `T` (unit-stride or strided). |
+| `add_pack(pack)` | Homogeneous, mutable `fields::ComponentPack` of type `T`, in pack order. |
+
+All inputs must be accessible from `Exec` and have at least `n_cells` entries using local cell indexing:
+
+- `FieldLocation::Cell` is standard. `CellExtnd` also works; boundary slots past `n_cells` are untouched.
+- `OwnCell` is too short when ghosts exist. Location tags are ignored—registering face/node fields still applies cell maps.
+- SoA, AoS, and strided views can be mixed freely. When every component has stride `1`, packing uses a unit-stride kernel fast path.
+
+Inside each neighbor's message, values are always packed in **SoA order** (grouped by component, regardless of source layout):
+
+```text
+For density + velocity on 2 cells (a, b):
+message = [ rho(a), rho(b),  x(a), x(b),  y(a), y(b),  z(a), z(b) ]
+offset  = segment.offset * width + c * segment.count + (i - segment.offset)
+```
+
+To exchange only selected components, use a separate exchanger with its own tag:
+
+```cpp
+krona::halo::Exchange<Real, Exec> xz{mesh.view(), mesh.halo_plan(), comm, 911, exec};
+xz.add_component(velocity.component(0)); // x
+xz.add_component(velocity.component(2)); // z
+xz.prepare();
+xz.exchange(); // Ghost y values stay untouched.
+```
+
+Registration stores pointers and strides without copying data or taking ownership. Do not register the same nonempty component pointer twice or alias overlapping memory across registered components (only exact base-pointer duplicates are caught).
+
+Call `component_count()` for the total number of scalar components. Once `prepare()` runs, registration is closed permanently—create a new exchanger to change components, maps, tag, or transfer mode.
+
+## 4. Matching neighbors
+
+`prepare()` does **no** remote handshake. For every communicating pair, the caller must ensure:
+
+- Identical component order and scalar type `T` (field names are never sent).
+- Matching cell order and payload sizes in the peer maps.
+- Matching communicator, tag, and exchange round.
+
+For different scalar types, use separate exchangers with distinct tags. Because the exchanger uses point-to-point MPI with no global barrier, only matching neighbors need to participate in a round; one-way sends, empty slices, and isolated ranks all work.
+
+Two exchange groups may overlap only if their tags are distinct and their incoming ghost writes do not overlap.
+
+## 5. Exchange lifecycle and async overlap
+
+```text
+Idle  --start()-->  Communicating  --finish_async()-->  Unpacking  --wait()-->  Idle
+                                   (or straight to Idle if recv is empty)
+```
+
+1. **`start()`** — posts `MPI_Irecv` first, packs owned cells into a private send buffer (plus D2H staging if needed), fences `exec` so MPI sees the finished buffer, and posts `MPI_Isend`.
+2. **`finish_async()`** — **blocks in `MPI_Waitall`** for both sends and receives, then queues optional H2D staging and the unpack kernel on `exec`.
+3. **`wait()`** — finishes any active MPI step and fences `exec` if unpacking is pending. No-op when `Idle`.
+4. **`exchange()`** — convenience wrapper for `start(); wait();`.
+
+**Important:** `start()` is not fully nonblocking (it fences packing/staging before `MPI_Isend`), and `finish_async()` still blocks on MPI. Only the incoming upload/unpack after `finish_async()` runs asynchronously on `exec`.
 
 ```cpp
 halo.start();
-// Queue owned-only or other independent work here; incoming ghosts are not ready.
-halo.finish_async(); // Blocks for MPI, then queues ghost updates.
-// Queue ghost-consuming kernels on halo.execution_space() here.
+// Queue owned-only work here; incoming ghosts are not ready yet.
+halo.finish_async(); // Blocks for MPI, then queues ghost unpack on exec.
+// Queue ghost-consuming kernels on halo.execution_space() here (no host wait needed).
 halo.wait();
 ```
 
-A consumer queued **after** `finish_async()` on the same instance observes updated ghosts in order, without a host-side wait before its launch. Producers on another instance must finish before `start()` reads their values. Consumers on another instance need `halo.wait()` before using the received ghosts.
+Key rules:
 
-`wait()` / `exchange()` are not general fences for arbitrary user kernels. In particular, when no incoming unpack is pending, `wait()` may perform no execution-space fence. Complete any remaining user kernels with their own instance before releasing their arrays.
+- Owned values are copied into the private send buffer during `start()`, so you can modify owned cells as soon as `start()` returns.
+- Only registered components and mapped ghost indices are overwritten (assigned, not accumulated).
+- Producers on **another** execution-space instance must finish before `start()`. Consumers on another instance must wait for `halo.wait()`.
+- `wait()` / `exchange()` are not general fences—when no receive unpack is pending, `wait()` skips fencing `exec`.
+- Calling `start()` while `Communicating` or calling `finish_async()` when not `Communicating` is an error. Calling `start()` while `Unpacking` automatically calls `wait()` first.
+- `pending()` checks local state only (`Idle` vs active). It does not poll MPI or test device completion.
 
-After `start()`, another `start()` is invalid until MPI completion has been processed. `finish_async()` is valid only for an active MPI exchange; calling it twice is an error. After `finish_async()`, `pending()` can remain true even if device work has already finished: `wait()` clears the unpacking state. A new `start()` from that state automatically waits before reusing buffers. Actual overlap and MPI progress depend on the MPI implementation and backend; these methods do not promise background progress.
+## 6. CPU/GPU transfer modes
 
-## 7. CPU/GPU transfer modes
-
-| `Transfer` | MPI buffers and requirements |
+| `Transfer` | How MPI buffers are handled |
 | --- | --- |
-| `HostStaged` (default) | Portable host-buffer MPI path. For CUDA/HIP execution, uses reusable pinned host staging buffers around the execution-space pack/unpack buffers. For other non-HostSpace execution spaces, uses ordinary host staging. |
-| `DeviceDirect` | Gives MPI the packed buffers in `Exec::memory_space`. MPI must support that memory space; capability is not detected automatically. Packing is still performed and fenced before sends. |
+| `HostStaged` (default) | Always passes host buffers to MPI. Uses pinned host staging (`CudaHostPinnedSpace` / `HIPHostPinnedSpace`) on CUDA/HIP, or regular `HostSpace` on other non-host spaces. |
+| `DeviceDirect` | Passes the packed `Exec::memory_space` buffers directly to MPI. Requires GPU-aware MPI (not auto-detected). Still packs and fences before `MPI_Isend`. |
 
-With exactly `Kokkos::HostSpace`, both modes use the host pack/unpack buffers directly, without an extra staging copy. DeviceDirect does not send the original field allocations directly: it changes which **packed communication buffers** MPI sees.
+When `Exec::memory_space` is `Kokkos::HostSpace`, both modes pass the packed host buffers directly with no extra staging copy. Note that `DeviceDirect` does not send user field allocations straight to MPI—it only skips staging of the packed buffers.
 
-For each peer, `cell_count * component_count()` must fit an MPI-3 `int` count, for both send and receive payloads. Oversized groups are rejected; split the group when component width causes the limit. If a single component already exceeds the peer limit, the current exchanger has no batching facility.
+## 7. Limits and lifetime
 
-## 8. Lifetime
-
-Keep registered field allocations, mesh-map arrays and the borrowed communicator valid for the exchanger's lifetime. Do not resize, replace or renumber them after registration/preparation. Adding unrelated fields to a `FieldsManager` preserves existing allocations and views, but does not add them to an already prepared exchanger.
-
-The exchanger cannot be copied or moved. Its ordinary exchange path reuses prepared buffers. Its destructor drains its own pending communication/unpack, but does not establish completion of unrelated kernels or repair unmatched peer messages. Prefer explicit `wait()` at the intended completion point, and destroy the exchanger before fields, map owners, MPI and Kokkos runtimes.
+- **Counts:** for each neighbor, `cell_count * component_count()` must fit in an MPI-3 `int` for both send and receive (total neighbor count must also fit `INT_MAX / 2`). Split wide component groups across multiple exchangers; there is no automatic chunking.
+- **No copy/move:** `Exchange` is non-copyable and non-movable.
+- **Destructor:** calls `wait()` if `pending()`, so it may block and requires dependencies and MPI/Kokkos runtimes to still be alive. Prefer explicit `wait()` and destroy the exchanger before fields, mesh storage, and runtimes.
+- **Fixed bindings:** keep registered field buffers, borrowed mesh maps, and the communicator alive and unmodified. Adding unrelated fields to a `FieldsManager` is fine, but does not add them to a prepared exchanger.

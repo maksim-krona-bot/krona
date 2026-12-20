@@ -1,10 +1,20 @@
 # Diagnostics
 
-Include `<krona/diagnostics/status.hpp>` and link `krona::diagnostics`. A status collects error flags and event counts from kernels submitted on one Kokkos execution instance. A solver can register several diagnostic groups in one status and reuse it across sequential batches.
+`krona::diagnostics` collects error flags and event counters from Kokkos kernels on one execution-space instance and checks them on the host. Include `<krona/diagnostics/status.hpp>` and link `krona::diagnostics` (use `<krona/diagnostics/device_errors.hpp>` or `<krona/diagnostics/abort_errors.hpp>` for helper functions).
 
-## Define a group
+## Contents
 
-Declare an enum with contiguous slot indices starting at zero and a final count. Use `Layout` with the count and the integer type for the group's slots. The default storage is 32-bit unsigned. Use a wider type for large event counts. Each group can supply a host `check(read)` for its error flags. The function `read(slot)` returns a value from that group.
+- [1. Define a group](#1-define-a-group)
+- [2. Run a batch](#2-run-a-batch)
+- [3. Report errors from helper functions](#3-report-errors-from-helper-functions)
+- [4. Rules and lifetime](#4-rules-and-lifetime)
+
+## 1. Define a group
+
+A **group** is a named set of integer slots (flags or counters). Put the slot names in an enum starting at `0` ending with `Count`, and derive from or alias `Layout<Count, Value>`:
+
+- `Value` is a non-`const` integer other than `bool` (default `std::uint32_t`). Use `std::uint64_t` for large counters.
+- A group may optionally define a host `static void check(auto read)`; `read(slot)` returns that slot's recorded value.
 
 ```cpp
 enum class Error { InvalidState, Count };
@@ -18,39 +28,55 @@ enum class Event { Fallback, Count };
 using FluxEvents = krona::diagnostics::Layout<Event::Count, std::uint64_t>;
 ```
 
-## Run a batch
+## 2. Run a batch
+
+A **batch** is one `begin_async()` → `check()` cycle. One `Status` can hold several distinct groups and be reused across sequential batches:
 
 ```cpp
 krona::diagnostics::Status<Exec, StateErrors, FluxEvents> status(exec);
-status.begin_async();
+
+status.begin_async(); // Resets all groups to 0 on exec.
 auto errors = status.device_flags<StateErrors>(exec);
 auto events = status.device_flags<FluxEvents>(exec);
-// Submit kernels on exec. Capture only the views they use.
-// A kernel can call errors.set(Error::InvalidState) or events.add(Event::Fallback).
-const auto report = status.check();
+// Launch kernels on exec capturing only `errors` / `events`:
+//   errors.set(Error::InvalidState);   // atomically sets slot to 1
+//   events.add(Event::Fallback);       // atomically adds 1 (or increment)
+
+const auto report = status.check(); // Copies to host, fences exec, runs checks.
 const auto fallbacks = report.get<FluxEvents>(Event::Fallback);
 ```
 
-`begin_async()` queues a reset of every registered group. A batch can use any subset of the groups. Use `set` for flags and `add` for counters. Both write atomically to a slot. The device writers borrow the status buffer and are valid for submissions within that batch. For a status with one group, `device_flags(exec)` selects that group.
+- `begin_async()` zeroes **every** group; unused groups stay `0`, so `check(read)` must accept `0`.
+- For a single-group `Status`, call `status.device_flags(exec)` without the template argument.
+- `check()` copies all slots in one transfer, waits on `exec`, runs each group's `check(read)` in registration order, and returns a `Report`.
+- `Report` owns its host copy, so `report.get<Group>(slot)` stays valid across later batches and after `status` is destroyed.
 
-Call `check()` before consuming results that may be invalid. It queues one packed copy to the host, waits for the execution instance, and runs the optional group checks in registration order. Unused groups have zero values, so their checks should accept a clear group. Keep the returned report if you need the recorded values. It owns its data and stays valid after the next batch or after the status is destroyed.
+## 3. Report errors from helper functions
 
-The status is local to a rank. Any global count or decision is the caller's responsibility. Destroying a status with an open batch waits for pending writes. Use `check()` to run the group checks and collect the counts.
-
-## Report an error from a device function
-
-Use `flags.set(slot)` when the kernel can detect the error and skip its output in the same place. If a helper detects the error and its caller writes the result, pass a `DeviceErrors` handler. It marks the batch flag and tells the caller to skip this result.
+Inside a kernel, call `flags.set(slot)` and skip writing the bad output directly. When a **device helper function** detects the error instead, pass an error object (`DeviceErrors` or `AbortErrors`) so the caller knows whether to skip the result:
 
 ```cpp
 #include <krona/diagnostics/device_errors.hpp>
 
-// In the kernel, start a new local flag for each evaluation.
+// Inside the kernel, start with a fresh local flag per evaluation:
 bool failed = false;
 const krona::diagnostics::DeviceErrors errors(flags, failed);
 const auto result = evaluate(input, errors);
 if (!errors.failed()) output(index) = result;
 ```
 
-When a function called by the kernel finds an invalid state, it calls `errors.fail(Error::InvalidState, "Invalid state")`. This sets the shared error flag and marks the current result as failed. After the function returns, the kernel checks `errors.failed()` before writing the result. You can pass `DeviceErrors` by value because its copies refer to the same local flag. On the host, call `status.check()` to wait for the kernels and run the group's error checks.
+Inside `evaluate`, call `errors.fail(Error::InvalidState, "Invalid state")`:
 
-To stop the run as soon as the function detects an error, include `<krona/diagnostics/abort_errors.hpp>` and pass `AbortErrors{}` to that function. The function still calls `errors.fail(slot, message)`. With `AbortErrors`, this call stops the run immediately and prints the message.
+| Error object | `fail(slot, message)` | `failed()` |
+| --- | --- | --- |
+| `DeviceErrors<Group>` | Sets `failed = true` and `flags.set(slot)`. Ignores `message` (`Group::check` supplies it). | `true` after `fail()`. |
+| `AbortErrors` (`<krona/diagnostics/abort_errors.hpp>`) | Calls `Kokkos::abort(message)` immediately. Ignores `slot`. | Always `false`. |
+
+Copies of `DeviceErrors` share the same local `bool`, so passing by value works. Keep that `bool` alive until `evaluate` returns.
+
+## 4. Rules and lifetime
+
+- `device_flags(exec)` requires the exact `Exec` instance passed to `Status(exec)` (available via `execution_space_instance()`).
+- Do not nest batches or call `device_flags()` / `check()` outside an open batch (`pending()` is `true` from `begin_async()` to `check()`).
+- `Status` is rank-local (no MPI reductions) and non-copyable. Keep it alive while kernels hold its `DeviceFlags`.
+- Destroying a `Status` while `pending()` fences `exec` before freeing memory, but skips `Group::check`.

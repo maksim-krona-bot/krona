@@ -1,8 +1,12 @@
 # Local viscous transport
 
-`krona::numerics::viscous` evaluates local Newtonian stresses, Fourier heat flux, and total-energy viscous flux.
+`krona::numerics::viscous` evaluates 3D isotropic Newtonian viscous stress, Fourier heat flux, viscous dissipation, and total-energy viscous fluxes at a single point.
 
-The production headers use KRONA execution types, fixed-size math and Kokkos. There is no EOS, mesh, MPI, field-storage, boundary-manager or Riemann-solver dependency. The same constitutive calculations can be used by conservative compressible, SIMPLE and coupled pressure-based spatial operators.
+| Header | Contents |
+| --- | --- |
+| `krona/numerics/viscous/types.hpp` | `VelocityGradient`, `SymmetricStress`, `Traction`, `SurfaceTransport`, `Status`, `Result` |
+| `krona/numerics/viscous/constitutive.hpp` | `NewtonianStress`, `project_traction`, `FourierHeatFlux`, `surface_transport` |
+| `krona/numerics/viscous/flux.hpp` | `outward_flux`, `rhs_flux`, `integrated_outward_flux` (includes the headers above) |
 
 ```cpp
 #include <krona/numerics/viscous/flux.hpp>
@@ -12,43 +16,28 @@ using Real = krona::ComputeReal;
 
 ## Contents
 
-- [1. Physical contract](#1-physical-contract)
-- [2. Velocity-gradient layout](#2-velocity-gradient-layout)
-- [3. Momentum, including nonthermal incompressible use](#3-momentum-including-nonthermal-incompressible-use)
-- [4. Heat transfer and coefficient models](#4-heat-transfer-and-coefficient-models)
-- [5. Total-energy adapters and signs](#5-total-energy-adapters-and-signs)
-- [6. Viscous dissipation for thermal equations](#6-viscous-dissipation-for-thermal-equations)
-- [7. Status, validation and execution](#7-status-validation-and-execution)
-- [8. Limits](#8-limits)
+- [1. Formulas and sign conventions](#1-formulas-and-sign-conventions)
+- [2. Inputs and velocity-gradient layout](#2-inputs-and-velocity-gradient-layout)
+- [3. Stress and traction](#3-stress-and-traction)
+- [4. Heat flux and surface transport](#4-heat-flux-and-surface-transport)
+- [5. Total-energy flux adapters](#5-total-energy-flux-adapters)
+- [6. Viscous dissipation](#6-viscous-dissipation)
+- [7. Status codes, execution, and limits](#7-status-codes-execution-and-limits)
 
+## 1. Formulas and sign conventions
 
-## 1. Physical contract
+For divergence $\theta = \nabla \cdot \mathbf{u}$, dynamic shear viscosity $\mu$ (`mu`), bulk viscosity $\zeta$ (`bulk`), thermal conductivity $\lambda$, and unit normal $\mathbf{n}$ (pointing owner → neighbor, or outward on a boundary):
 
-The implementation is three-dimensional, isotropic and Newtonian:
+$$\tau = \mu\left[\nabla\mathbf{u} + (\nabla\mathbf{u})^T - \tfrac{2}{3}\theta I\right] + \zeta\theta I, \qquad \mathbf{t} = \tau\mathbf{n}, \qquad q_n = -\lambda\nabla T \cdot \mathbf{n}.$$
 
-$$\theta=\nabla\cdot\mathbf u,\qquad \tau=\mu\left[\nabla\mathbf u+(\nabla\mathbf u)^T-\tfrac23\theta I\right] +\zeta\theta I.$$
+- **Bulk viscosity:** `bulk = 0` (default) is Stokes' hypothesis, not incompressibility. Do not pass the alternative second viscosity $\zeta - \frac{2}{3}\mu$ as `bulk`.
+- **Pressure** is excluded from `SymmetricStress` (it belongs to the inviscid flux).
+- **Signs:** `traction` is $\tau\mathbf{n}$ (**not** the outward diffusive momentum flux, which is $-\tau\mathbf{n}$). Positive $q_n$ removes heat from the cell.
+- **Units:** consistent dimensional or nondimensional inputs (no conversion). In SI: stress/traction `Pa`, $\mu$ / $\zeta$ `Pa·s`, $\lambda$ `W/(m·K)`, heat/energy flux density `W/m²`, dissipation `W/m³`.
 
-`mu` is dynamic shear viscosity; `bulk` is bulk viscosity zeta. Both must be finite and nonnegative. `bulk=0` is the default **Stokes hypothesis**, not a statement that the fluid is incompressible. The second viscosity coefficient multiplying `theta*I` in an alternative notation is `zeta-2*mu/3`; do not pass that generally negative quantity as `bulk`.
+## 2. Inputs and velocity-gradient layout
 
-Pressure is excluded from `SymmetricStress`: it is already part of the inviscid momentum flux. At exact zero divergence, the law reduces to `mu*(grad(u)+transpose(grad(u)))`. The stress law computes the divergence directly from the supplied velocity gradient. An operator using a different constitutive/discrete form can supply its own symmetric tensor to `project_traction`.
-
-For a unit normal n, normally directed from owner to neighbour (outward on a physical boundary):
-
-$$\mathbf t=\tau\mathbf n,\qquad q_n=-\lambda\nabla T\cdot\mathbf n.$$
-
-`traction` means `tau*n`; it is **not** the outward diffusive momentum flux, which has the opposite sign. `q_n` is the physical outward heat flux. Positive `q_n` removes heat from the cell. Use equal and opposite integrated flux contributions in the two adjacent cell balances. Conductivity lambda must be finite and nonnegative. The module receives coefficients and gradients at the evaluation point; it neither evaluates an EOS nor interpolates coefficients.
-
-| Quantity | SI units |
-| --- | --- |
-| Stress, traction | Pa |
-| Dynamic and bulk viscosity | Pa s |
-| Conductivity | W/(m K) |
-| Outward heat flux, total-energy flux density | W/m² |
-| Viscous dissipation | W/m³ |
-
-Use consistent dimensional or nondimensional inputs. No unit conversion occurs.
-
-## 2. Velocity-gradient layout
+`VelocityGradient<Real>` stores derivatives in row order (`g_ij = ∂u_i/∂x_j`):
 
 ```cpp
 viscous::VelocityGradient<Real> g{
@@ -56,78 +45,44 @@ viscous::VelocityGradient<Real> g{
     dv_dx, dv_dy, dv_dz,
     dw_dx, dw_dy, dw_dz
 };
-// Alternatively, from three vectors exposing x,y,z:
+// Or from three Cartesian gradient vectors exposing .x, .y, .z:
 const auto g2 = viscous::velocity_gradient<Real>(grad_u, grad_v, grad_w);
 ```
 
-Rows correspond to velocity components; columns correspond to coordinate derivatives: `g_ij = partial(u_i)/partial(x_j)`. This contract matters in both stress construction and dissipation. No temperature gradient is part of this structure.
+Normal, velocity, and temperature-gradient arguments can be any simple structs with `.x`, `.y`, `.z` members; they are copied and cast to `Real` without borrowing arrays. Normal components must be floating-point and unit length within `128 * (eps(Real) + eps(Stored))`.
 
-Normal, temperature-gradient and velocity arguments can be any simple Cartesian objects exposing `.x`, `.y`, `.z`, including the existing boundary or Riemann vector types. They need no operators or member functions. They are read and converted to the requested arithmetic type, without borrowing arrays. `Traction<Real>` is a small physical result with x/y/z components, rather than a new general-purpose vector algebra API.
-
-## 3. Momentum, including nonthermal incompressible use
+## 3. Stress and traction
 
 ```cpp
 const viscous::NewtonianStress law{};
-const auto stress = law(g, mu);                  // Default bulk viscosity is zero.
-const auto stress_bulk = law(g, mu, bulk);
+const auto stress   = law(g, mu);                  // bulk defaults to 0
 const auto traction = law.traction(g, normal, mu, bulk);
 
-if (!traction.valid()) {
-    // Record traction.status in the consuming operator's diagnostics.
-} else {
-    const auto tx = traction.value.x;
-    const auto ty = traction.value.y;
-    const auto tz = traction.value.z;
+if (traction.valid()) {
+    // traction.value has .x, .y, .z (math::Vector3<Real>)
 }
 ```
 
-A stress result contains `value.xx`, `yy`, `zz`, `xy`, `xz`, `yz`. Off-diagonal entries are actual tensor entries, not doubled engineering shear components. The result uses `math::SymmetricTensor3<Real>`.
+- `stress.value` is `math::SymmetricTensor3<Real>` with `.xx`, `.yy`, `.zz`, `.xy`, `.xz`, `.yz` (true tensor entries, not doubled engineering shear).
+- `law.traction(...)` computes $\tau\mathbf{n}$ directly without validating an intermediate stress result.
+- To project an existing stress tensor (either `SymmetricStress<Real>` or `Result<SymmetricStress<Real>>`), call `viscous::project_traction(stress, normal)`.
+- This path needs no density, pressure, EOS, or temperature—it works for incompressible/SIMPLE and coupled solvers alike.
 
-`NewtonianStress::traction` uses the same constitutive formula directly and avoids a second validation of a materialized stress result. If a stress has already been computed or is supplied by another model:
-
-```cpp
-const auto traction = viscous::project_traction(stress, normal);
-// Also accepts a plain SymmetricStress<Real> instead of Result<...>.
-```
-
-This path needs no pressure, density, EOS, temperature or temperature gradient. It is the shared physical building block for a SIMPLE momentum equation as well as a coupled conservative momentum equation. Assembly and implicit/explicit splitting remain responsibilities of the spatial operator.
-
-## 4. Heat transfer and coefficient models
+## 4. Heat flux and surface transport
 
 ```cpp
-// property_model is the previously constructed TransportProperties object.
-const auto coefficients = property_model.evaluate<Real>(face_state);
-if (!coefficients.valid()) {
-    // Handle an invalid material-property result before using it.
-}
-
-const auto traction = viscous::NewtonianStress{}.traction(
-    g, normal, coefficients.dynamic_viscosity, bulk);
-const auto heat = viscous::FourierHeatFlux{}.template operator()<Real>(
-    grad_temperature, normal, coefficients.thermal_conductivity);
+const auto heat    = viscous::FourierHeatFlux{}.template operator()<Real>(grad_T, normal, k);
 const auto surface = viscous::surface_transport(traction, heat);
 ```
 
-`surface.value` contains `traction` and `outward_heat_flux`. Both remain per unit area. The `surface_transport` helper propagates a failed traction or heat result. It also checks finite physical values before returning success.
+- `FourierHeatFlux` defaults to `ComputeReal`; specify `<Real>` explicitly for another type. For a pre-projected derivative $\nabla T \cdot \mathbf{n}$, use `FourierHeatFlux{}.from_normal_gradient(dT_dn, k)` (deduces `R` from both arguments).
+- `surface.value` holds `{traction, outward_heat_flux}` (both per unit area). `surface_transport` propagates the first failure and checks finiteness.
+- Omit `heat` for nonthermal flows: `viscous::surface_transport(traction)` sets $q_n = 0$.
+- For a prescribed outward boundary heat flux, pass `viscous::Result<Real>{prescribed_qn}` as the second argument.
 
-If heat transfer is absent, omit it entirely:
+## 5. Total-energy flux adapters
 
-```cpp
-const auto surface = viscous::surface_transport(traction); // q_n = 0
-```
-
-No dummy thermal state or gradient is accessed. For a boundary with a directly prescribed outward heat flux, one can also supply `Result<Real>{prescribed_qn}`
-as the second argument; the combination checks its finite value. Boundary condition evaluation itself remains outside this module.
-
-`FourierHeatFlux` defaults to ComputeReal. For a different arithmetic type, request it explicitly as above; its coefficient is then converted to that type.
-For Newtonian stress, the arithmetic type comes from `VelocityGradient<Real>`. Normal-unit tolerance accounts for both arithmetic precision and the stored
-normal component precision. The caller supplies a unit normal. For an already projected derivative, use `FourierHeatFlux{}.from_normal_gradient(dT_dn, conductivity)`.
-
-## 5. Total-energy adapters and signs
-
-The five-component container is selected by the caller. It must be an aggregate constructible from `{mass, {mx,my,mz}, energy}`, exposing `.mass`, `.momentum.x`, `.momentum.y`, `.momentum.z`, and `.energy`, all with the same scalar type as the local calculation. This avoids an unnecessary dependency on the Riemann module or a second, competing five-component flow type.
-
-Use the shared `flow::Flux<Real>` as the five-component value:
+The caller picks any aggregate `Flux` constructible from `{mass, {mx, my, mz}, energy}` with `.mass`, `.momentum.{x,y,z}`, and `.energy` all of type `Real` (typically `krona::flow::Flux<Real>`):
 
 ```cpp
 #include <krona/flow/flux.hpp>
@@ -135,75 +90,46 @@ using Flux = krona::flow::Flux<Real>;
 
 const auto fv = viscous::outward_flux<Flux>(surface, face_velocity);
 if (fv.valid()) {
-    // inviscid.flux and fv.value use the same unit normal and area convention.
-    const auto total_outward_flux = inviscid.flux + fv.value;
+    const auto total_outward = inviscid.flux + fv.value;
 }
+const auto fv_int = viscous::integrated_outward_flux<Flux>(surface, face_velocity, face_area);
 ```
 
-For an outward-flux balance,
+| Function | Balance convention | Returned flux `(mass, momentum, energy)` |
+| --- | --- | --- |
+| `outward_flux<Flux>(surface, u)` | $\partial_t U + \nabla\cdot(F_{\mathrm{inv}} + F_{\mathrm{diff}}) = 0$ | $(0,\; -\mathbf{t},\; q_n - \mathbf{u}\cdot\mathbf{t})$ |
+| `rhs_flux<Flux>(surface, u)` | $\partial_t U + \nabla\cdot F_{\mathrm{inv}} = \nabla\cdot F_{\mathrm{visc}}$ | $(0,\; \mathbf{t},\; \mathbf{u}\cdot\mathbf{t} - q_n)$ |
+| `integrated_outward_flux<Flux>(surface, u, area)` | Same as `outward_flux`, multiplied by `area` | `area * outward_flux` (`area > 0`, finite) |
 
-$$\partial_t U+\nabla\cdot(F_{\mathrm{inv}}+F_{\mathrm{diff}})=0, \qquad F_{\mathrm{diff},n}=(0,-\mathbf t,q_n-\mathbf u\cdot\mathbf t).$$
+Never add `rhs_flux` to an outward inviscid flux. Pass the **face velocity** used for viscous work (for example, the wall trace on a boundary). `integrated_outward_flux` validates `area` first, then multiplies once without constructing an area vector.
 
-`outward_flux` returns this diffusive contribution. If viscous transport is instead written on the right-hand side,
-
-$$\partial_t U+\nabla\cdot F_{\mathrm{inv}}=\nabla\cdot F_{\mathrm{visc}}, \qquad F_{\mathrm{visc},n}=(0,\mathbf t,\mathbf u\cdot\mathbf t-q_n),$$
-
-use `rhs_flux<Flux>(surface, face_velocity)`. These are opposite conventions for the same contribution. Never add `rhs_flux` to an outward inviscid flux.
-
-The velocity is the **face velocity used for viscous work**, including the viscous face trace at a wall. The local module does not choose it from an owner,
-neighbour, reconstruction, or inviscid mirror state.
-
-For an integrated outward flux:
-
-```cpp
-const auto integrated = viscous::integrated_outward_flux<Flux>(
-    surface, face_velocity, face_area);
-```
-
-Area is separate and strictly positive. No area vector is constructed, no square root is taken, and no division by area is needed. Multiply by area exactly once. Momentum-only/thermal-only operators can similarly multiply their traction or heat flux components by the supplied area when assembling their own balances.
-
-## 6. Viscous dissipation for thermal equations
+## 6. Viscous dissipation
 
 ```cpp
 const auto phi = viscous::NewtonianStress{}.dissipation(g, mu, bulk);
 ```
 
-This evaluates the source density
+Computes the nonnegative source density $\Phi = \tau : \nabla\mathbf{u} = 2\mu D_{\mathrm{dev}} : D_{\mathrm{dev}} + \zeta\theta^2$, where $D = \frac{1}{2}(\nabla\mathbf{u} + (\nabla\mathbf{u})^T)$. Rigid rotation yields zero. Multiply by cell volume if integrating over a cell.
 
-$$\Phi=\tau:\nabla\mathbf u =2\mu D_{\mathrm{dev}}:D_{\mathrm{dev}}+\zeta\theta^2, \qquad D=\tfrac12(\nabla\mathbf u+(\nabla\mathbf u)^T).$$
+Do **not** add $\Phi$ to a conservative total-energy equation that already includes the viscous work term $\mathbf{u}\cdot\mathbf{t}$ in the face flux.
 
-It uses the nonnegative strain-based expression. Rigid rotation does not produce viscous stress or dissipation. Multiply Phi by cell volume for an
-integrated cell source when the governing equation requires it.
+## 7. Status codes, execution, and limits
 
-Do not add Phi as an extra source to the total-energy equation when its viscous work is already accounted for by the conservative face flux. Temperature,
-internal-energy and enthalpy formulations require their own corresponding energy balance, pressure terms and thermodynamic factors. This helper does not
-assemble those equations.
+Every function returns `Result<T>` with `.value`, `.status`, and `.valid()` (`status == Status::Success`). Failures fill numeric fields with quiet `NaN` and never abort or substitute zero.
 
-## 7. Status, validation and execution
-
-Every checked operation returns `Result<Value>` with `.value`, `.status` and `.valid()`. Only `Status::Success` is valid. Failures carry NaNs in their numeric
-result fields; they do not abort, launch diagnostics, or silently substitute a zero flux.
-
-| Status | Meaning |
+| `Status` | Cause |
 | --- | --- |
-| `InvalidGradient` | Nonfinite required velocity/temperature gradient |
-| `InvalidCoefficient` | Nonfinite or negative mu, bulk viscosity or conductivity |
-| `InvalidNormal` | Nonfinite or nonunit normal |
-| `InvalidStress` | Nonfinite externally supplied stress tensor |
-| `InvalidVelocity` | Nonfinite velocity supplied to the energy adapter |
-| `InvalidArea` | Nonfinite or nonpositive integrated-flux area |
-| `NonfiniteResult` | Unrepresentable/nonfinite calculated result |
+| `InvalidGradient` | Nonfinite velocity or temperature gradient (checked even when coefficient is `0`). |
+| `InvalidCoefficient` | Negative or nonfinite `mu`, `bulk`, or conductivity (`0` is allowed). |
+| `InvalidNormal` | Nonfinite or nonunit normal. |
+| `InvalidStress` | Nonfinite tensor passed to `project_traction`. |
+| `InvalidVelocity` | Nonfinite velocity passed to a flux adapter. |
+| `InvalidArea` | Nonpositive or nonfinite area passed to `integrated_outward_flux`. |
+| `NonfiniteResult` | Overflow or nonfinite computed output. |
 
-Zero coefficients are allowed. Required gradients are still checked even when a coefficient is zero; to omit thermal data, use the explicit nonthermal path.
-Checks do not establish gradient accuracy, mesh consistency, coefficient nterpolation quality, or a material correlation's physical validity range. Extreme intermediate overflow/underflow is not universally prevented.
+`mu`, `bulk`, `conductivity`, and `area` take `std::type_identity_t<R>` (except `from_normal_gradient`), so literals convert cleanly to `R`.
 
-There is no stateful manager, array allocation, history, fence, MPI exchange or internal kernel launch. Use these functions directly inside your existing Kokkos kernel. Host/device arithmetic is the same, subject to the selected precision and backend floating-point behavior. A surrounding parallel_for may execute asynchronously; input lifetimes, gradient/halo readiness and kernel ordering remain the caller's responsibility. Collect returned statuses into an existing operator status buffer and synchronize only when that operator needs host-visible completion.
+- **Execution:** stateless, allocation-free, `KOKKOS_INLINE_FUNCTION` calls—safe inside any host or device kernel. No MPI, fences, or internal kernel launches.
+- **Out of scope:** EOS evaluation, property interpolation, gradient reconstruction, boundary conditions, matrix/residual assembly, Jacobians, time-step selection, anisotropic conduction, mixture diffusion, and non-Newtonian laws.
 
-## 8. Limits
-
-This module does not calculate/reconstruct gradients, interpolate face values, choose nonorthogonal corrections, apply boundary conditions, assemble matrices or residuals, select a stable time step, or produce Jacobians. Those are separate operator/discretization responsibilities.
-
-It supports the stated Newtonian/Fourier continuum model, independently of the EOS. Anisotropic conduction, mixture enthalpy diffusion, non-Newtonian or
-nonsymmetric constitutive laws require explicit extensions. A supplied symmetric stress can already be projected without using NewtonianStress.
-
-See [Viscous transport](TRANSPORT-VISCOUS.md) for face discretization and assembly.
+See [Viscous transport](TRANSPORT-VISCOUS.md) for face discretization and operator assembly.

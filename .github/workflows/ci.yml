@@ -1,23 +1,86 @@
 name: CI
 
 on:
-  pull_request:           
+  pull_request:
   push:
     branches: [main]
 
-concurrency:               
+concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: read          
+  contents: read
 
 jobs:
-  build-and-test:         
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect non-docs changes
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Default to running full CI if we cannot reliably inspect the diff.
+          get_files() {
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              git diff --name-only "$PR_BASE...$PR_HEAD"
+            elif [ "$EVENT_NAME" = "push" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              git diff --name-only "$PUSH_BEFORE" "$PUSH_AFTER"
+            else
+              return 1
+            fi
+          }
+
+          if ! FILES="$(get_files)"; then
+            echo "Could not determine changed files; running full CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$FILES" ]; then
+            echo "Empty diff; running full CI."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          echo "$FILES"
+
+          code=false
+          while IFS= read -r file; do
+            case "$file" in
+              docs/*|*.md) ;;
+              *)
+                code=true
+                break
+                ;;
+            esac
+          done <<< "$FILES"
+
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "Detected code=$code"
+
+  build-and-test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      KOKKOS_TAG: "5.2.1"                       
+      KOKKOS_TAG: "5.2.1"
       OMPI_MCA_rmaps_base_oversubscribe: "1"
     steps:
       - uses: actions/checkout@v4
@@ -62,3 +125,30 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel 2
+
+  ci-ok:
+    needs: [changes, build-and-test]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify CI status
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          BUILD_RESULT: ${{ needs.build-and-test.result }}
+        run: |
+          echo "changes=$CHANGES_RESULT code=$CODE_CHANGED build-and-test=$BUILD_RESULT"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::Change detection failed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [ "$CODE_CHANGED" = "true" ] && [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::build-and-test did not pass ($BUILD_RESULT)"
+            exit 1
+          fi
+          if [ "$CODE_CHANGED" = "false" ] && [ "$BUILD_RESULT" != "skipped" ] && [ "$BUILD_RESULT" != "success" ]; then
+            echo "::error::Unexpected build-and-test result ($BUILD_RESULT)"
+            exit 1
+          fi
+          echo "CI gate passed."

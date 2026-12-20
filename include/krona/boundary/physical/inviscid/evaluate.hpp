@@ -23,6 +23,7 @@ inline constexpr bool is_velocity_wall =
 /// @brief Samples the parameters needed by the inviscid closure.
 /// @param condition Patch condition, which may carry time-dependent profiles.
 /// @param c Face geometry and time supplied to the parameter providers.
+/// @return SlipWall<Real> for velocity walls, or the sampled numeric condition otherwise.
 template<class Condition, class Real>
 KOKKOS_INLINE_FUNCTION auto inviscid_condition(const Condition& condition, const FaceContext<Real>& c) {
     if constexpr (is_velocity_wall<condition_type_t<Condition>, Real>) {
@@ -37,6 +38,7 @@ KOKKOS_INLINE_FUNCTION auto inviscid_condition(const Condition& condition, const
 /// @param inside Interior primitive state at the wall face.
 /// @param wall_velocity Prescribed velocity of the wall.
 /// @param n Outward unit normal.
+/// @return Reflected exterior primitive state.
 template<class Real, bool Thermal>
 KOKKOS_INLINE_FUNCTION auto reflect(flow::Primitive<Real, Thermal> inside, Vector<Real> wall_velocity,
                                     Vector<Real> n) {

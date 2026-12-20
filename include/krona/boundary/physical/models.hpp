@@ -15,8 +15,8 @@ template<class EOS,class Characteristics = NoCharacteristics>
 struct Compressible {
     static constexpr bool compressible = true, thermal = true;
     static constexpr bool has_characteristics = !std::is_same_v<Characteristics,NoCharacteristics>;
-    EOS eos;
-    Characteristics characteristics;
+    EOS eos;                         ///< Equation of state copied into boundary kernels.
+    Characteristics characteristics; ///< Policy for characteristic inlets, outlets, and far-field faces.
 
     /// @brief Checks the EOS parameters and its compatibility with the characteristic policy on the host.
     void validate() const {
@@ -26,6 +26,7 @@ struct Compressible {
     /// @brief Evaluates the thermodynamic state from pressure and temperature.
     /// @tparam Real Arithmetic type of the state.
     /// @param s Primitive state whose pressure and temperature are passed to the EOS.
+    /// @return Thermodynamic state returned by eos.from_pT().
     template<class Real>
     KOKKOS_INLINE_FUNCTION auto thermodynamic(flow::Primitive<Real,true> s) const
     { return eos.from_pT(s.pressure,s.temperature); }
@@ -33,6 +34,7 @@ struct Compressible {
     /// @brief Forms mass, momentum and total-energy densities from a primitive state.
     /// @tparam Real Arithmetic and storage type of one state.
     /// @param s Primitive state to convert.
+    /// @return Conservative state computed from the EOS density and internal energy.
     template<class Real>
     KOKKOS_INLINE_FUNCTION flow::Conservative<Real> conservative(flow::Primitive<Real,true> s) const {
         const auto q = thermodynamic(s);
@@ -42,6 +44,8 @@ struct Compressible {
     /// @brief Recovers pressure and temperature using the specific internal energy and density.
     /// @tparam Real Arithmetic and storage type of one state.
     /// @param s Conservative densities to convert.
+    /// @return Primitive state recovered via flow::try_split_conservative() and eos.from_rhoe().
+    /// @details Calls Kokkos::abort if s cannot be split into a valid internal-energy state.
     template<class Real>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> primitive(flow::Conservative<Real> s) const {
         flow::InternalEnergyState<Real> recovered;
@@ -60,13 +64,14 @@ template<class EOS> Compressible(EOS)->Compressible<EOS,NoCharacteristics>;
 template<class Material,bool Thermal = false>
 struct Incompressible {
     static constexpr bool compressible = false, thermal = Thermal, has_characteristics = false;
-    Material material;
+    Material material; ///< Material density law copied into boundary kernels.
     /// @brief Checks the parameters of the material law on the host.
     void validate() const { material.validate(); }
 
     /// @brief Evaluates the material density for one primitive state.
     /// @tparam Real Arithmetic type of the state and returned density.
     /// @param s State with the temperature when the model is thermal.
+    /// @return Density from material.density(T), or material.density(0) when nonthermal.
     template<class Real>
     KOKKOS_INLINE_FUNCTION Real density(flow::Primitive<Real,Thermal> s) const {
         if constexpr (Thermal) return material.density(s.temperature);

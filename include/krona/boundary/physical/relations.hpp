@@ -18,16 +18,18 @@ using Matrix = math::Matrix3<Real>;
 /// the matrix coefficients directly.
 template<class Real>
 struct VelocityRelation {
-    Matrix<Real> value_owner, gradient_owner;
-    Vector<Real> value_constant, gradient_constant;
+    Matrix<Real> value_owner, gradient_owner;     ///< Multipliers of owner velocity for face value and normal derivative.
+    Vector<Real> value_constant, gradient_constant; ///< Constant terms for face value and normal derivative.
 
     /// @brief Evaluates the relation for the velocity at the face.
     /// @param owner Velocity at the adjacent cell centre.
+    /// @return Face velocity value_owner * owner + value_constant.
     KOKKOS_INLINE_FUNCTION Vector<Real> face_value(Vector<Real> owner) const
     { return value_owner*owner + value_constant; }
 
     /// @brief Evaluates the outward normal derivative of velocity.
     /// @param owner Velocity at the adjacent cell centre.
+    /// @return Outward normal derivative gradient_owner * owner + gradient_constant.
     KOKKOS_INLINE_FUNCTION Vector<Real> normal_gradient(Vector<Real> owner) const
     { return gradient_owner*owner + gradient_constant; }
 };
@@ -37,6 +39,7 @@ struct VelocityRelation {
 /// @param c Face context with a positive projected owner-to-face distance.
 /// @param wall Prescribed velocity at the face.
 /// @param increment Tangential velocity correction to the owner value.
+/// @return VelocityRelation<Real> enforcing wall velocity at the face.
 template<class Real>
 KOKKOS_INLINE_FUNCTION VelocityRelation<Real> no_slip_relation(
     const FaceContext<Real>& c,Vector<Real> wall,Vector<Real> increment = {}) {
@@ -52,6 +55,7 @@ KOKKOS_INLINE_FUNCTION VelocityRelation<Real> no_slip_relation(
 /// @param c Face context with the outward unit normal and positive projected distance.
 /// @param wall Wall velocity supplying its normal component.
 /// @param increment Tangential reconstruction increment to the owner value.
+/// @return VelocityRelation<Real> keeping tangential flow free and setting normal velocity.
 template<class Real>
 KOKKOS_INLINE_FUNCTION VelocityRelation<Real> slip_relation(
     const FaceContext<Real>& c,Vector<Real> wall = {},Vector<Real> increment = {}) {
@@ -84,6 +88,7 @@ struct VectorCorrection {
     /// @brief Evaluates the three component corrections on the same face.
     /// @tparam Real Floating-point type of the face context and returned vector.
     /// @param c Current face geometry and time.
+    /// @return Vector<Real> formed from x(c), y(c), and z(c).
     template<class Real>
     KOKKOS_INLINE_FUNCTION Vector<Real> operator()(const FaceContext<Real>& c) const
     { return {static_cast<Real>(x(c)),static_cast<Real>(y(c)),static_cast<Real>(z(c))}; }
@@ -101,6 +106,7 @@ struct Corrections { P pressure; U velocity; T temperature; };
 /// @param c Face context used by the relation and the flux law.
 /// @param increment Tangential temperature correction for this face.
 /// @param law Heat-flux conversion. The default gives a zero normal derivative.
+/// @return scalar::Relation<Real> for the adiabatic wall temperature.
 template<class Real,class Law>
 KOKKOS_INLINE_FUNCTION scalar::Relation<Real> wall_temperature_relation(
     AdiabaticWall<Real>,const FaceContext<Real>& c,Real increment,const Law& law) {
@@ -113,6 +119,7 @@ KOKKOS_INLINE_FUNCTION scalar::Relation<Real> wall_temperature_relation(
 /// @param wall Condition supplying the temperature at the face.
 /// @param c Face context containing the projected distance.
 /// @param increment Tangential temperature correction for this face.
+/// @return scalar::Relation<Real> for the isothermal wall temperature.
 template<class Real,class Law>
 KOKKOS_INLINE_FUNCTION scalar::Relation<Real> wall_temperature_relation(
     IsothermalWall<Real> wall,const FaceContext<Real>& c,Real increment,const Law&)
@@ -123,6 +130,7 @@ KOKKOS_INLINE_FUNCTION scalar::Relation<Real> wall_temperature_relation(
 /// @param c Face context passed to the relation and heat-flux law.
 /// @param increment Tangential temperature correction for this face.
 /// @param law Converts flux density to an outward normal temperature derivative.
+/// @return scalar::Relation<Real> for the heat-flux wall temperature.
 template<class Real,class Law>
 KOKKOS_INLINE_FUNCTION scalar::Relation<Real> wall_temperature_relation(
     HeatFluxWall<Real> wall,const FaceContext<Real>& c,Real increment,const Law& law)

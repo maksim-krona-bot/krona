@@ -13,6 +13,7 @@ using Vector = math::Vector3<Real>;
 /// @brief Reads the outward unit normal from a face context.
 /// @tparam Real Floating-point type of the face geometry.
 /// @param c Context of the boundary face.
+/// @return Outward unit normal vector {c.nx, c.ny, c.nz}.
 template<class Real>
 KOKKOS_INLINE_FUNCTION Vector<Real> normal(const FaceContext<Real>& c) { return {c.nx, c.ny, c.nz}; }
 

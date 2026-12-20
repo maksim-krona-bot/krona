@@ -14,6 +14,7 @@ namespace krona::boundary::physical::detail {
 /// @param inside Adjacent state supplying the outgoing characteristic.
 /// @param model Supplies the EOS and characteristic policy.
 /// @param errors Receives inlet failures when the policy supports checked evaluation.
+/// @return Recovered inlet state, or inside on failure.
 template<class Real, class Model, class Errors>
 KOKKOS_INLINE_FUNCTION flow::Primitive<Real, Model::thermal>
 inlet(TotalConditionsInlet<Real> specified, const FaceContext<Real>& c, flow::Primitive<Real, Model::thermal> inside,
@@ -40,6 +41,7 @@ inlet(TotalConditionsInlet<Real> specified, const FaceContext<Real>& c, flow::Pr
 /// @param inside Adjacent state with inward normal velocity or the state that triggered backflow.
 /// @param model Flow model that supplies the compressible inlet policy when needed.
 /// @param errors Receives invalid direction and characteristic failures.
+/// @return Backflow primitive state, or inside on failure.
 template<class Real, class Model, class Errors>
 KOKKOS_INLINE_FUNCTION flow::Primitive<Real, Model::thermal>
 backflow(PressureOutlet<Real> specified, const FaceContext<Real>& c, flow::Primitive<Real, Model::thermal> inside,
@@ -80,6 +82,7 @@ KOKKOS_INLINE_FUNCTION auto evaluate_open(TotalConditionsInlet<Real> specified, 
 /// @brief Estimates roundoff near zero normal velocity at a compressible outlet.
 /// @param velocity Interior velocity whose projection determines the flow direction.
 /// @param sound_speed Local sound speed, which sets the scale of acoustic compatibility.
+/// @return Roundoff tolerance scaled by max(sound_speed, |u_x|, |u_y|, |u_z|).
 template<class Real>
 KOKKOS_INLINE_FUNCTION Real outlet_normal_roundoff(Vector<Real> velocity, Real sound_speed) {
     const Real scale = Kokkos::max(sound_speed, Kokkos::max(Kokkos::abs(velocity.x),

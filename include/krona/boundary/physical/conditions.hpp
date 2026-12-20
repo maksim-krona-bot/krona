@@ -66,6 +66,7 @@ struct SupersonicOutlet {
 };
 
 /// @brief Ambient state for a compressible characteristic far-field boundary.
+/// @tparam Real Floating-point type of the ambient state data.
 template<class Real = ComputeReal>
 struct FarField {
     Real pressure = 0;        ///< Ambient absolute static pressure.
@@ -104,7 +105,7 @@ struct Backflow {
 /// @tparam Real Floating-point type of the outlet data.
 template<class Real = ComputeReal>
 struct PressureOutlet {
-    Real pressure = 0;      ///< Target static pressure, which may be gauge pressure in incompressible flow.
+    Real pressure = 0;       ///< Target static pressure, which may be gauge pressure in incompressible flow.
     Backflow<Real> backflow; ///< Treatment and data used if flow reverses at the outlet.
 };
 

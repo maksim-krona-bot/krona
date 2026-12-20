@@ -15,6 +15,7 @@ namespace krona::boundary::physical::detail {
 /// @param errors Error handler for the current face or host binding.
 /// @param code Category used by batch diagnostics.
 /// @param message Specific reason for callers that report the error immediately.
+/// @return Value of ok.
 template<class Errors>
 KOKKOS_INLINE_FUNCTION bool require_device(bool ok, const Errors& errors, Error code, const char* message) {
     if (!ok)
@@ -82,6 +83,7 @@ KOKKOS_INLINE_FUNCTION constexpr const char* incompatible_model(std::type_identi
 /// @brief Reports which configured backflow type is unavailable for the flow model.
 /// @tparam Model Model defining the compressibility of the flow.
 /// @param mode Configured treatment for reverse flow at a pressure outlet.
+/// @return Error message if mode is unsupported for Model, or nullptr if valid.
 template<class Model>
 KOKKOS_INLINE_FUNCTION constexpr const char* incompatible_backflow(BackflowMode mode) {
     if constexpr (Model::compressible)
@@ -112,6 +114,7 @@ KOKKOS_INLINE_FUNCTION bool finite_vector(Vector<Real> value, const Errors& erro
 /// @param direction Direction supplied by the condition.
 /// @param errors Receives the failed parameter check.
 /// @param normalize True for a new constant binding or a freshly sampled direction.
+/// @return True if direction is finite and nonzero.
 template<class Real, class Errors>
 KOKKOS_INLINE_FUNCTION bool direction_parameter(Vector<Real>& direction, const Errors& errors, bool normalize) {
     if (!finite_vector(direction, errors))
@@ -234,6 +237,7 @@ KOKKOS_INLINE_FUNCTION bool valid_parameters(PressureOutlet<Real>& c, const Mode
 /// @param model Flow model that will evaluate the condition.
 /// @param errors Receives the first failure.
 /// @param normalize True when preparing a newly bound or sampled direction.
+/// @return True if condition is supported by model and all parameters are valid.
 template<class C, class Model, class Errors>
 KOKKOS_INLINE_FUNCTION bool prepare_parameters(C& condition, const Model& model, const Errors& errors,
                                               bool normalize) {
@@ -252,6 +256,7 @@ KOKKOS_INLINE_FUNCTION bool prepare_parameters(C& condition, const Model& model,
 /// @param state Primitive variables to inspect.
 /// @param errors Receives any failure.
 /// @param code Distinguishes invalid interior input from an invalid result.
+/// @return True if state satisfies all finiteness and positivity requirements.
 template<class Real, bool Thermal, class Model, class Errors>
 KOKKOS_INLINE_FUNCTION bool valid_state(const flow::Primitive<Real, Thermal>& state, const Model&, const Errors& errors,
                                         Error code) {

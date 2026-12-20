@@ -10,7 +10,7 @@ namespace krona::boundary::physical::detail {
 
 /// @brief Captures the reason for a parameter error so the host can report it through MPI.
 struct ParameterError {
-    mutable const char* message = nullptr;
+    mutable const char* message = nullptr; ///< Message captured from the failing check.
 
     /// @brief Records the failure reported by the shared condition checks.
     /// @param explanation Text describing the failing parameter or model requirement.
@@ -22,6 +22,8 @@ struct ParameterError {
 /// @tparam Model Boundary model that will evaluate the condition.
 /// @param condition Condition to store on the patch after preparation.
 /// @param model Model used for compatibility checks and optional custom validation.
+/// @return Prepared condition, with constant directions normalized.
+/// @details Calls mpi::fatal if model compatibility, parameter checks, or custom validation fails.
 template<class C, class Model>
 C prepare(C condition, const Model& model) {
     if constexpr (is_profiled<C>) {

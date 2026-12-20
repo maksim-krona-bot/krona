@@ -18,6 +18,7 @@ namespace krona::boundary::physical::detail {
 /// @param law Heat-flux law used by the selected thermal condition.
 /// @param correction Explicit increments for the physical trace.
 /// @param errors Receives a failure and lets the caller skip this face.
+/// @return Physical face primitive state, or inside on relation error.
 template<class Wall, class Real, class Model, class Law, class Correction, class Errors>
     requires (std::is_same_v<Wall, AdiabaticWall<Real>> || std::is_same_v<Wall, IsothermalWall<Real>> ||
               std::is_same_v<Wall, HeatFluxWall<Real>>)
@@ -58,6 +59,7 @@ KOKKOS_INLINE_FUNCTION auto evaluate_numeric(Wall wall, const FaceContext<Real>&
 /// @param c Geometry of the current face.
 /// @param inside Interior state adjacent to the face.
 /// @param correction Tangential increments for the physical trace.
+/// @return Physical face primitive state with projected velocity.
 template<class Real, class Model, class Law, class Correction, class Errors>
 KOKKOS_INLINE_FUNCTION auto evaluate_numeric(SlipWall<Real> wall, const FaceContext<Real>& c,
                                              flow::Primitive<Real, Model::thermal> inside, const Model&, const Law&,
@@ -81,6 +83,7 @@ KOKKOS_INLINE_FUNCTION auto evaluate_numeric(SlipWall<Real> wall, const FaceCont
 /// @param law Heat-flux law passed through the common interface.
 /// @param correction Tangential increments for the physical trace.
 /// @param errors Error handler from the common evaluation interface.
+/// @return Physical face primitive state for a stationary slip wall.
 template<class Real, class Model, class Law, class Correction, class Errors>
 KOKKOS_INLINE_FUNCTION auto evaluate_numeric(Symmetry, const FaceContext<Real>& c,
                                              flow::Primitive<Real, Model::thermal> inside, const Model& model, const Law& law,

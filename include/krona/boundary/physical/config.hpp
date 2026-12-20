@@ -25,8 +25,8 @@ struct ParameterProfile {
 /// @brief Numeric condition with CSV overrides for selected parameters or vector components.
 /// For a pressure outlet, direction and thermal parameters belong to its backflow data.
 struct TabulatedConditionConfig {
-    detail::ConditionVariant<double> numeric;
-    std::vector<ParameterProfile> profiles;
+    detail::ConditionVariant<double> numeric; ///< Numeric base condition before applying CSV overrides.
+    std::vector<ParameterProfile> profiles;   ///< CSV overrides for selected scalar fields or vector components.
 };
 
 /// @brief Condition parsed from TOML before it is converted to the manager's arithmetic type.
@@ -34,24 +34,26 @@ using ConfigCondition = detail::ConditionVariant<double, TabulatedConditionConfi
 
 /// @brief One labelled patch's configuration, matched to the mesh using both ID and name.
 struct PatchConfig {
-    std::int64_t patch_id = 0;
-    std::string name;
-    ConfigCondition condition;
+    std::int64_t patch_id = 0; ///< Numeric patch ID in the mesh catalog.
+    std::string name;          ///< Exact patch name used to verify patch_id.
+    ConfigCondition condition; ///< Parsed numeric or tabulated condition for this patch.
 };
 
 /// @brief Holds conditions for the mesh's labelled patches and any unlabelled boundary faces.
 struct Configuration {
-    std::vector<PatchConfig> patches;
-    std::optional<ConfigCondition> unlabelled;
+    std::vector<PatchConfig> patches;          ///< One entry per labelled mesh patch.
+    std::optional<ConfigCondition> unlabelled; ///< Optional condition for boundary faces without a label.
 };
 
 /// @brief Parses the physical boundary configuration on the calling rank.
 /// @param text TOML text containing patch definitions.
+/// @return Parsed Configuration.
 [[nodiscard]] Configuration parse_config(std::string_view text);
 
 /// @brief Reads TOML on rank 0, broadcasts the text and parses on every rank.
 /// @param file Path opened by rank 0 of comm.
 /// @param comm Communicator whose ranks all participate in the read.
+/// @return Parsed Configuration on every rank.
 [[nodiscard]] Configuration read_config(const std::filesystem::path& file, mpi::CommView comm);
 
 } // namespace krona::boundary::physical

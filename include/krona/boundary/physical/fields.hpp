@@ -58,6 +58,7 @@ struct PrimitiveViews {
     /// @brief Loads the primitive state at one index into the requested arithmetic type.
     /// @tparam Real Floating-point type used by the boundary calculation.
     /// @param i Local cell or extended-field index.
+    /// @return Primitive state read from index i and cast to Real.
     template<class Real>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real, thermal> read(std::size_t i) const {
         flow::Primitive<Real, thermal> s;
@@ -70,6 +71,7 @@ struct PrimitiveViews {
     /// @brief Checks each value before writing, so a rejected face leaves all its components intact.
     /// @tparam Real Floating-point type of the computed state.
     /// @param s State to check against all destination component types.
+    /// @return True if every component fits its destination type as a finite value.
     template<class Real>
     KOKKOS_INLINE_FUNCTION bool can_store(const flow::Primitive<Real,thermal>& s) const {
         bool ok = detail::representable<typename P::non_const_value_type>(s.pressure) &&
@@ -108,20 +110,24 @@ struct PrimitiveViews {
 };
 
 /// @brief Binds rank-one views of pressure and the three Cartesian velocity components.
+/// @return PrimitiveViews without temperature.
 template<class P,class U,class V,class W>
 auto primitive_components(P p, U u, V v, W w) { return PrimitiveViews<P,U,V,W>{p,u,v,w,{}}; }
 
 /// @brief Binds rank-one views of pressure, Cartesian velocity and temperature.
+/// @return Thermal PrimitiveViews.
 template<class P,class U,class V,class W,class T>
 auto primitive_components(P p, U u, V v, W w, T t) { return PrimitiveViews<P,U,V,W,T>{p,u,v,w,t}; }
 
 /// @brief Extracts the components from a scalar pressure field and a three-component velocity field.
+/// @return PrimitiveViews without temperature.
 template<class P,class Velocity>
 auto primitive_views(P p,Velocity velocity) {
     static_assert(P::components == 1 && Velocity::components == 3);
     return primitive_components(p.component(0),velocity.component(0),velocity.component(1),velocity.component(2));
 }
 /// @brief Extracts those same components and adds a scalar temperature field.
+/// @return Thermal PrimitiveViews.
 template<class P,class Velocity,class T>
 auto primitive_views(P p,Velocity velocity,T temperature) {
     static_assert(P::components == 1 && Velocity::components == 3 && T::components == 1);
@@ -132,7 +138,7 @@ auto primitive_views(P p,Velocity velocity,T temperature) {
 /// @tparam Views Primitive component binding with a read() method.
 template<class Views>
 struct OwnerReader {
-    Views fields;
+    Views fields; ///< Borrowed primitive views indexed by owned cell ID.
     
     /// @brief Checks enough field entries are readable for all owned cells.
     /// @tparam Exec Execution space that will read the fields.
@@ -144,6 +150,7 @@ struct OwnerReader {
     /// @tparam Real Floating-point type of the face context and state.
     /// @tparam Condition Current patch condition, accepted to match the manager's reader interface.
     /// @param c Face context supplying the owner cell ID.
+    /// @return Primitive state at c.owner cast to Real.
     template<class Real,class Condition>
     KOKKOS_INLINE_FUNCTION auto operator()(const FaceContext<Real>& c,const Condition&) const
     { return fields.template read<Real>(static_cast<std::size_t>(c.owner)); }

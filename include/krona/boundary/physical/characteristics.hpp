@@ -19,7 +19,15 @@ struct PerfectGasCharacteristics {
     void validate(const thermodynamics::IdealGas<Real>&) const {}
 
     /// @brief Combines normal characteristics from the interior and ambient ideal-gas states.
+    /// @tparam GasReal Floating-point type of the EOS parameters.
+    /// @tparam Real Floating-point type of the face calculation.
+    /// @tparam Errors Error handler for invalid states or incompatible characteristics.
+    /// @param eos Ideal-gas equation of state.
+    /// @param context Face context with the outward normal.
+    /// @param inside Adjacent interior primitive state.
     /// @param specified Ambient static state with either Cartesian velocity or Mach and direction.
+    /// @param errors Receives any failure during characteristic recovery.
+    /// @return Recovered far-field primitive state, or inside on failure.
     template<class GasReal, class Real, class Errors>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real, true> far_field(const thermodynamics::IdealGas<GasReal>& eos,
                                                                  const FaceContext<Real>& context,
@@ -76,6 +84,7 @@ struct PerfectGasCharacteristics {
     /// @param inside State adjacent to the boundary.
     /// @param pressure Target absolute pressure in the subsonic branch.
     /// @param errors Receives any characteristic error.
+    /// @return Recovered outlet primitive state, or inside on failure.
     template<class EOS, class Real, class Errors=diagnostics::AbortErrors>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> outlet(const EOS& eos,
                                                              const FaceContext<Real>& c, flow::Primitive<Real,true> inside,
@@ -113,6 +122,7 @@ struct PerfectGasCharacteristics {
     /// @param inside Adjacent state that supplies the outgoing characteristic.
     /// @param specified Stagnation conditions, inward unit direction and sonic fallback option.
     /// @param errors Receives any characteristic error.
+    /// @return Recovered inlet primitive state, or inside on failure.
     template<class EOS, class Real, class Errors=diagnostics::AbortErrors>
     KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> inlet(const EOS& eos,
                                                             const FaceContext<Real>& c, flow::Primitive<Real,true> inside,

@@ -22,10 +22,11 @@ using TabulatedScalar = boundary::detail::TabulatedPatchValues<Real, Space>;
 /// @tparam Space Kokkos memory space holding any sampled components.
 template<class Real, class Space>
 struct TabulatedVector {
-    TabulatedScalar<Real, Space> x, y, z;
+    TabulatedScalar<Real, Space> x, y, z; ///< Scalar providers for the x, y, and z components.
 
     /// @brief Reads the three Cartesian components of this face's vector.
     /// @param context Face used to index any sampled array.
+    /// @return Vector<Real> assembled from x, y, and z.
     KOKKOS_INLINE_FUNCTION Vector<Real> operator()(const FaceContext<Real>& context) const {
         return {x(context), y(context), z(context)};
     }
@@ -46,13 +47,14 @@ struct TabulatedVector {
 /// @tparam Space Kokkos memory space of any profile arrays.
 template<class Real, class Space>
 struct TabulatedBackflow {
-    BackflowMode mode = BackflowMode::Reject;
-    TabulatedScalar<Real, Space> pressure, temperature;
-    TabulatedVector<Real, Space> direction;
-    bool allow_choking = false;
+    BackflowMode mode = BackflowMode::Reject;           ///< Selected reverse-flow treatment.
+    TabulatedScalar<Real, Space> pressure, temperature; ///< Reservoir pressure/temperature or backflow temperature.
+    TabulatedVector<Real, Space> direction;             ///< Inward backflow direction provider.
+    bool allow_choking = false;                         ///< Permits sonic fallback for total-condition backflow.
 
     /// @brief Evaluates the parameters required by the selected mode.
     /// @param context Current face and evaluation time.
+    /// @return Backflow<Real> populated for mode.
     KOKKOS_INLINE_FUNCTION Backflow<Real> operator()(const FaceContext<Real>& context) const {
         Backflow<Real> result;
         result.mode = mode;
@@ -207,12 +209,12 @@ private:
         return profiled<Backflow<Real>>(result);
     }
 
-    const TabulatedConditionConfig& spec_;
-    PatchRange range_;
-    const mesh::host::MeshPart& host_;
-    mpi::CommView comm_;
-    const Exec& exec_;
-    std::size_t used_ = 0;
+    const TabulatedConditionConfig& spec_; ///< Parsed numeric defaults and CSV overrides.
+    PatchRange range_;                     ///< Local face interval used to sample profiles.
+    const mesh::host::MeshPart& host_;     ///< Host mesh supplying local face centroids.
+    mpi::CommView comm_;                   ///< Communicator used for collective CSV reads.
+    const Exec& exec_;                     ///< Execution instance receiving uploaded arrays.
+    std::size_t used_ = 0;                 ///< Count of CSV overrides consumed by bind().
 };
 
 } // namespace krona::boundary::physical::detail

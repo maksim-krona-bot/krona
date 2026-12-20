@@ -14,10 +14,10 @@ namespace krona::boundary::detail {
 /// @tparam Condition Concrete condition type selected on the host for this patch.
 template<class Space, class Real, class Sink, class Condition>
 struct ForEachFace {
-    GeometryView<Space> geometry;
-    Sink sink;
-    Condition condition;
-    Real time = 0;
+    GeometryView<Space> geometry; ///< Borrowed mesh arrays used to build each FaceContext.
+    Sink sink;                    ///< Callback invoked with (context, condition).
+    Condition condition;          ///< Concrete patch condition copied into the kernel.
+    Real time = 0;                ///< Evaluation time stored in each FaceContext.
 
     /// @brief Runs the callback for one face in the dispatched patch.
     /// @param face Face ID in local mesh numbering.
@@ -61,6 +61,7 @@ struct ValidateGeometry {
 /// @tparam Space Kokkos memory space of the borrowed mesh arrays.
 /// @param exec Execution instance for the reduction. The host reads its count before returning.
 /// @param mesh_view Grouped device mesh with face owners, centroids, normals and areas.
+/// @return Validated GeometryView borrowing mesh_view's arrays.
 template<class Real, class Exec, class Space>
 GeometryView<Space> attach_geometry(const Exec& exec, mesh::device::MeshView<Space> mesh_view) {
     static_assert(Kokkos::SpaceAccessibility<Exec, Space>::accessible);

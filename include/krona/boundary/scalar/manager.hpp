@@ -147,6 +147,7 @@ public:
     }
 
     /// @brief Reports whether the current bindings have passed finalize().
+    /// @return True if finalize() succeeded after the latest binding change.
     [[nodiscard]] bool finalized() const noexcept { return finalized_; }
 
     /// @brief Calls a host visitor once per nonempty local patch, including the unlabelled range.
@@ -233,14 +234,19 @@ public:
     }
 
     /// @brief Returns the borrowed geometry used to build face contexts.
+    /// @return GeometryView borrowing mesh arrays in memory_space.
     [[nodiscard]] GeometryView<memory_space> geometry_view() const noexcept { return layout_->geometry_view(); }
     /// @brief Returns the layout's host catalog of patch IDs, names and local ranges.
+    /// @return Read-only reference to the PatchCatalog.
     [[nodiscard]] const PatchCatalog& catalog() const noexcept { return layout_->catalog(); }
     /// @brief Returns the execution instance on which the manager submits work.
+    /// @return Read-only reference to the layout's execution instance.
     [[nodiscard]] const Exec& execution_space() const noexcept { return layout_->execution_space_instance(); }
     /// @brief Returns the number of local cells, including MPI ghosts, plus the boundary face count.
+    /// @return Minimum extent required for extended fields.
     [[nodiscard]] std::size_t required_field_size() const noexcept { return layout_->required_field_size(); }
     /// @brief Returns the layout shared with any other managers on this mesh.
+    /// @return Read-only reference to the borrowed BoundaryLayout.
     [[nodiscard]] const layout_type& layout() const noexcept { return *layout_; }
 
 private:

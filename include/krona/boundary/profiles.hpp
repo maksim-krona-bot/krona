@@ -18,6 +18,7 @@ template<class R> inline constexpr bool is_vector<math::Vector3<R>> = true;
 /// @brief Checks a constant parameter on the host, including all three components of a vector.
 /// @tparam T Arithmetic type or math::Vector3.
 /// @param value Parameter to check.
+/// @return True if the scalar or all three vector components are finite.
 template<class T>
 bool finite(const T& value) {
     if constexpr (std::is_arithmetic_v<T>) return std::isfinite(value);
@@ -33,6 +34,7 @@ struct Constant {
 
     /// @brief Returns the stored constant for any face context.
     /// @tparam Context Type supplied by the caller, typically FaceContext.
+    /// @return Copy of value.
     template<class Context>
     KOKKOS_INLINE_FUNCTION T operator()(const Context&) const { return value; }
 
@@ -57,6 +59,7 @@ struct PatchValues {
     /// @brief Reads the parameter for this face.
     /// @tparam Context Face context exposing the local mesh face ID as face.
     /// @param c Context for a face within the bound patch range.
+    /// @return Sample stored at index c.face - range.begin.
     template<class Context>
     KOKKOS_INLINE_FUNCTION T operator()(const Context& c) const {
         KOKKOS_ASSERT(c.face >= range.begin && c.face < range.end);
@@ -83,6 +86,7 @@ struct PatchValues {
 /// @tparam View Rank-one Kokkos view, for example a component subview of a field.
 /// @param range Patch whose first face maps to view(0).
 /// @param view Caller-owned storage with one entry per face in range.
+/// @return PatchValues descriptor borrowing view.
 template<class View>
 [[nodiscard]] auto patch_values(PatchRange range, View view) {
     const auto d = fields::descriptor_from_view(view);
@@ -95,6 +99,7 @@ template<class View>
 /// @tparam Context Face context accepted by the provider.
 /// @param provider Parameter or object that evaluates it.
 /// @param context Face and time for this evaluation.
+/// @return The plain parameter or the value returned by provider(context).
 template<class Provider, class Context>
 KOKKOS_INLINE_FUNCTION decltype(auto) sample(const Provider& provider, const Context& context) {
     if constexpr (std::is_arithmetic_v<Provider> || detail::is_vector<Provider>) return provider;

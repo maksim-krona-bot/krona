@@ -17,11 +17,13 @@ struct Relation {
 
     /// @brief Evaluates the scalar at the face. A zero multiplier returns the constant directly.
     /// @param owner_value Scalar value at the centre of the adjacent cell.
+    /// @return Face scalar value value_owner * owner_value + value_constant.
     KOKKOS_INLINE_FUNCTION Real face_value(Real owner_value) const
     { return value_owner == Real{0} ? value_constant : value_owner*owner_value+value_constant; }
 
     /// @brief Evaluates the outward normal derivative. A zero multiplier returns the constant directly.
     /// @param owner_value Scalar value at the centre of the adjacent cell.
+    /// @return Outward normal derivative gradient_owner * owner_value + gradient_constant.
     KOKKOS_INLINE_FUNCTION Real normal_gradient(Real owner_value) const
     { return gradient_owner == Real{0} ? gradient_constant : gradient_owner*owner_value+gradient_constant; }
 };
@@ -29,6 +31,7 @@ struct Relation {
 /// @brief Checks that all four coefficients are finite before a face uses the relation.
 /// @tparam Real Floating-point type of the coefficients.
 /// @param r Relation produced by the boundary condition.
+/// @return True when all four coefficients are finite.
 template<class Real>
 KOKKOS_INLINE_FUNCTION bool finite(const Relation<Real>& r) {
     return Kokkos::isfinite(r.value_owner) && Kokkos::isfinite(r.value_constant) &&

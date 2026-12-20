@@ -69,18 +69,21 @@ public:
     }
 
     /// @brief Returns the labelled entries indexed by patch ID, including locally empty patches.
+    /// @return Span of all labelled PatchEntry items in patch-ID order.
     [[nodiscard]] std::span<const PatchEntry> patches() const noexcept { return patches_; }
 
     /// @brief Returns the local range for unlabelled boundary faces, possibly empty.
+    /// @return PatchRange with patch_id == -1.
     [[nodiscard]] PatchRange unlabelled() const noexcept { return unlabelled_; }
 
     /// @brief Reports whether the boundary manager must bind a condition for unlabelled faces.
+    /// @return True if unlabelled faces exist locally or anywhere in the global mesh.
     [[nodiscard]] bool needs_unlabelled() const noexcept { return needs_unlabelled_; }
 
 private:
-    std::vector<PatchEntry> patches_;
-    PatchRange unlabelled_;
-    bool needs_unlabelled_ = false;
+    std::vector<PatchEntry> patches_; ///< Labelled patches in mesh patch-ID order.
+    PatchRange unlabelled_;           ///< Local face interval for unlabelled boundary faces.
+    bool needs_unlabelled_ = false;   ///< True when the global or local mesh has unlabelled faces.
 };
 
 } // namespace krona::boundary

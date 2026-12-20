@@ -27,7 +27,7 @@ struct ConditionConfig {
     using Parameter = std::variant<double, std::filesystem::path>;
 
     Kind kind = Kind::FixedValue; ///< Determines whether the parameter is a value, derivative or flux.
-    Parameter parameter = 0.0;   ///< Data supplied for the selected kind.
+    Parameter parameter = 0.0;    ///< Data supplied for the selected kind.
 
     /// @brief Starts with a prescribed face value of zero.
     ConditionConfig() = default;
@@ -45,27 +45,29 @@ struct ConditionConfig {
 
 /// @brief Binds one labelled patch to a condition. The ID and name must match the mesh catalog.
 struct PatchConfig {
-    std::int64_t patch_id = 0;  ///< Numeric patch ID in the mesh catalog.
+    std::int64_t patch_id = 0; ///< Numeric patch ID in the mesh catalog.
     std::string name;          ///< Exact patch name used to verify the ID.
     ConditionConfig condition; ///< Condition for this patch and scalar field.
 };
 
 /// @brief Conditions for one scalar field. The manager checks coverage when binding the configuration.
 struct Configuration {
-    std::string field;                       ///< Scalar name used to select its TOML tables.
-    std::vector<PatchConfig> patches;         ///< One entry per labelled mesh patch.
+    std::string field;                         ///< Scalar name used to select its TOML tables.
+    std::vector<PatchConfig> patches;          ///< One entry per labelled mesh patch.
     std::optional<ConditionConfig> unlabelled; ///< Condition for boundary faces without a label.
 };
 
 /// @brief Parses one scalar field's conditions from TOML text on the calling rank.
 /// @param text Contents of the configuration file.
 /// @param field Name to select under each patch's scalar table.
+/// @return Parsed Configuration for field.
 [[nodiscard]] Configuration parse_config(std::string_view text, std::string_view field);
 
 /// @brief Reads TOML on rank 0, broadcasts the text and parses one field on every rank.
 /// @param file Path opened by rank 0 of comm.
 /// @param field Name to select under each patch's scalar table.
 /// @param comm Communicator whose ranks all take part in the read.
+/// @return Parsed Configuration for field on every rank.
 [[nodiscard]] Configuration read_config(const std::filesystem::path& file, std::string_view field,
                                         mpi::CommView comm);
 

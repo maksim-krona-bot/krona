@@ -22,6 +22,7 @@ struct TabulatedPatchValues {
     /// @brief Reads the selected parameter for this face.
     /// @tparam Context Face context exposing the local mesh face ID as face.
     /// @param context Face on the provider's patch when sampled.
+    /// @return Sampled value from provider, or constant when not sampled.
     template<class Context>
     KOKKOS_INLINE_FUNCTION Real operator()(const Context& context) const {
         return sampled ? provider(context) : constant;
@@ -47,6 +48,7 @@ struct TabulatedPatchValues {
 /// @param comm Mesh communicator. All ranks participate, including those with an empty local range.
 /// @param exec Execution instance on which the copy is submitted and completed before return.
 /// @param convert Applies the condition's numeric rules to each sample.
+/// @return TabulatedPatchValues owning the uploaded sample view (empty when range is empty).
 template<class Real, class Exec, class Convert>
 [[nodiscard]] auto load_patch_values(const std::filesystem::path& path, PatchRange range,
                                      const mesh::host::MeshPart& host, mpi::CommView comm,

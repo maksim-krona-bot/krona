@@ -53,24 +53,29 @@ public:
     BoundaryLayout& operator=(BoundaryLayout&&) = delete;
 
     /// @brief Returns the patch names and local face ranges used for dispatch.
+    /// @return Read-only reference to the host PatchCatalog.
     [[nodiscard]] const PatchCatalog& catalog() const noexcept { return catalog_; }
 
     /// @brief Returns a copy of the borrowed mesh descriptor for passing into kernels.
+    /// @return GeometryView borrowing the mesh arrays in memory_space.
     [[nodiscard]] GeometryView<memory_space> geometry_view() const noexcept { return geometry_; }
 
     /// @brief Returns the execution instance shared by boundary submissions for this layout.
+    /// @return Read-only reference to the execution instance.
     [[nodiscard]] const Exec& execution_space_instance() const noexcept { return exec_; }
 
-    /// @brief Returns the minimum extent of an extended field on this rank, including ghost cells and boundary faces.
+    /// @brief Returns the minimum extent of an extended field on this rank.
+    /// @return Local cell count (owned + MPI ghosts) plus boundary face count.
     [[nodiscard]] std::size_t required_field_size() const noexcept { return required_size_; }
 
     /// @brief Returns the number of owned cells for sizing owner-only inputs such as gradients.
+    /// @return Owned cell count on this rank.
     [[nodiscard]] std::size_t owned_cells() const noexcept { return owned_; }
 private:
-    PatchCatalog catalog_;
-    Exec exec_;
-    GeometryView<memory_space> geometry_;
-    std::size_t required_size_ = 0, owned_ = 0;
+    PatchCatalog catalog_;                      ///< Host patch names and local face ranges.
+    Exec exec_;                                 ///< Execution instance shared with boundary managers.
+    GeometryView<memory_space> geometry_;       ///< Borrowed mesh geometry validated on this rank.
+    std::size_t required_size_ = 0, owned_ = 0; ///< Extended field extent and owned cell count.
 };
 
 } // namespace krona::boundary

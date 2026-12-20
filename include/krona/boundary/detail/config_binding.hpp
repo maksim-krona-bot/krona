@@ -67,6 +67,8 @@ void resolve_profile_once(Resolver& resolver, const Spec& spec, PatchRange range
 /// @tparam Real Type used by the boundary calculation.
 /// @param value Value read from TOML or interpolated from a CSV profile.
 /// @param source Module name used in diagnostics.
+/// @return value cast to Real.
+/// @details Calls mpi::fatal if value is nonfinite or exceeds Real's finite range.
 template<class Real>
 [[nodiscard]] Real checked_parameter(double value, std::string_view source) {
     if (!std::isfinite(value) || std::abs(value) > static_cast<double>(std::numeric_limits<Real>::max()))

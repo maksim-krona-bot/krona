@@ -19,6 +19,7 @@ struct FixedValue {
     /// @param c Face context with a positive projected distance from the owner cell centre.
     /// @param increment Explicit tangential correction, typically the owner gradient dotted
     /// with the tangential displacement to the face.
+    /// @return Relation<Real> giving fixed value and derived normal gradient.
     KOKKOS_INLINE_FUNCTION Relation<Real> operator()(const FaceContext<Real>& c, Real increment = 0) const {
         const Real prescribed = static_cast<Real>(profile::sample(value, c));
         const Real inverse = Real{1}/c.distance;
@@ -37,6 +38,7 @@ struct NormalGradient {
     /// @brief Builds the face value from the owner value and the prescribed derivative.
     /// @param c Face context with the projected distance from the owner cell centre.
     /// @param increment Explicit tangential correction to the owner value.
+    /// @return Relation<Real> giving derived face value and fixed normal gradient.
     KOKKOS_INLINE_FUNCTION Relation<Real> operator()(const FaceContext<Real>& c, Real increment = 0) const {
         const Real prescribed = static_cast<Real>(profile::sample(gradient, c));
         return {Real{1}, c.distance*prescribed+increment, Real{0}, prescribed};
@@ -55,6 +57,7 @@ struct FixedFlux {
 /// @tparam Real Floating-point type used to compute the face relation.
 /// @tparam Provider Type of the constant or device-callable profile.
 /// @param provider Supplies the scalar value at the face.
+/// @return FixedValue<Real, Provider> storing provider.
 template<class Real = ComputeReal, class Provider>
 [[nodiscard]] KOKKOS_INLINE_FUNCTION auto fixed_value(Provider provider) { return FixedValue<Real, Provider>{provider}; }
 
@@ -62,6 +65,7 @@ template<class Real = ComputeReal, class Provider>
 /// @tparam Real Floating-point type used to compute the face relation.
 /// @tparam Provider Type of the constant or device-callable profile.
 /// @param provider Supplies the outward normal derivative at the face.
+/// @return NormalGradient<Real, Provider> storing provider.
 template<class Real = ComputeReal, class Provider>
 [[nodiscard]] KOKKOS_INLINE_FUNCTION auto normal_gradient(Provider provider) { return NormalGradient<Real, Provider>{provider}; }
 
@@ -69,6 +73,7 @@ template<class Real = ComputeReal, class Provider>
 /// @tparam Real Floating-point type used to compute the face relation.
 /// @tparam Provider Type of the constant or device-callable profile.
 /// @param provider Supplies the outward flux density at the face.
+/// @return FixedFlux<Real, Provider> storing provider.
 template<class Real = ComputeReal, class Provider>
 [[nodiscard]] KOKKOS_INLINE_FUNCTION auto fixed_flux(Provider provider) { return FixedFlux<Real, Provider>{provider}; }
 
@@ -111,6 +116,7 @@ concept FluxLaw = requires(const Law& law, const FaceContext<Real>& c, Real flux
 /// @param condition Condition assigned to the current face's patch.
 /// @param c Geometry and time of the current face.
 /// @param increment Explicit tangential correction to the owner value.
+/// @return Relation<Real> computed by condition(c, increment).
 template<class Condition, class Real, class Law = NoFluxLaw>
 KOKKOS_INLINE_FUNCTION Relation<Real> make_relation(const Condition& condition,
     const FaceContext<Real>& c, Real increment = 0, const Law& = {})
@@ -124,6 +130,8 @@ KOKKOS_INLINE_FUNCTION Relation<Real> make_relation(const Condition& condition,
 /// @param c Geometry and time of the current face.
 /// @param increment Explicit tangential correction to the owner value.
 /// @param law Converts the sampled flux using the material properties for this face.
+/// @return Relation<Real> from the converted normal gradient, or a nonfinite relation if the sampled flux is nonfinite.
+/// @details Calls Kokkos::abort if Law does not satisfy FluxLaw<Law, Real>.
 template<class Real, class Provider, class Law = NoFluxLaw>
 KOKKOS_INLINE_FUNCTION Relation<Real> make_relation(const FixedFlux<Real, Provider>& condition,
     const FaceContext<Real>& c, Real increment = 0, const Law& law = {}) {

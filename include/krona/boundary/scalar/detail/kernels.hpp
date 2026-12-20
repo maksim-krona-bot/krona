@@ -22,6 +22,7 @@ struct FillBoundary {
     /// @tparam Condition Concrete type assigned to this patch.
     /// @param c Geometry, time and output index of this face.
     /// @param condition Condition copied into the patch kernel.
+    /// @details On invalid relation or output, records a flag and skips the write.
     template<class Condition>
     KOKKOS_INLINE_FUNCTION void operator()(const FaceContext<Real>& c, const Condition& condition) const {
         using Value = typename ComponentView::non_const_value_type;

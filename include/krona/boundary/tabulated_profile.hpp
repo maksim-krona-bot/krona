@@ -50,7 +50,10 @@ public:
     }
 
     /// @brief Interpolates linearly along each active axis. Both endpoints of an active axis are valid.
-    /// @param x,y,z Point coordinates. Coordinates along omitted axes are ignored.
+    /// @param x Point x-coordinate (ignored when the x axis is empty).
+    /// @param y Point y-coordinate (ignored when the y axis is empty).
+    /// @param z Point z-coordinate (ignored when the z axis is empty).
+    /// @return Linearly interpolated table value at (x, y, z).
     [[nodiscard]] double evaluate(double x, double y, double z) const {
         const std::array point{x, y, z};
         std::size_t base = 0;
@@ -84,8 +87,8 @@ public:
     }
 
 private:
-    Axes axes_;
-    std::vector<double> values_;
+    Axes axes_;                            ///< Axis coordinate vectors in x, y, z order; empty means omitted.
+    std::vector<double> values_;           ///< Flattened grid values with x varying fastest, then y and z.
     std::array<std::size_t, 3> strides_{}; ///< Flat-grid stride per axis, zero when omitted.
 };
 

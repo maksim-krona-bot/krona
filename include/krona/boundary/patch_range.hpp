@@ -12,6 +12,7 @@ struct PatchRange {
     LocalIndex end = 0;         ///< One past the last local face ID.
 
     /// @brief Reports whether the patch has zero faces on this rank.
+    /// @return True when begin == end.
     [[nodiscard]] bool empty() const noexcept { return begin == end; }
 };
 

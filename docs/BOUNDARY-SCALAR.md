@@ -1,35 +1,37 @@
 # Scalar boundary conditions
 
-`krona::boundary::scalar` assigns conditions to exterior faces, fills face-value slots in extended fields, and supplies affine value/derivative relations to numerical operators. It performs no halo exchange or equation solve.
+`krona::boundary::scalar` assigns conditions to exterior boundary faces, fills face-value slots in extended scalar fields, and supplies affine value/derivative relations to operators. Link `krona::boundary_scalar` in CMake.
+
+It does not exchange halos or solve equations.
 
 ## Contents
 
 - [1. Objects and ownership](#1-objects-and-ownership)
-- [2. Prepare, assign, finalize, apply](#2-prepare-assign-finalize-apply)
+- [2. Quick start](#2-quick-start)
 - [3. Field and geometry contracts](#3-field-and-geometry-contracts)
 - [4. Conditions and affine relations](#4-conditions-and-affine-relations)
-- [5. Profiles: same condition, another parameter source](#5-profiles-same-condition-another-parameter-source)
+- [5. Profiles](#5-profiles)
 - [6. Gradient correction](#6-gradient-correction)
 - [7. Face context](#7-face-context)
-- [8. Relations, callbacks and custom conditions](#8-relations-callbacks-and-custom-conditions)
-- [9. Configuration](#9-configuration)
-- [10. Asynchrony and errors](#10-asynchrony-and-errors)
+- [8. Callbacks and custom conditions](#8-callbacks-and-custom-conditions)
+- [9. TOML and CSV configuration](#9-toml-and-csv-configuration)
+- [10. Completion and errors](#10-completion-and-errors)
 
 ## 1. Objects and ownership
 
-| Object | Responsibility |
+| Object | Role |
 | --- | --- |
-| `BoundaryLayout<Exec, Real>` (`boundary/layout.hpp`) | Owns one host patch catalog, borrows compact mesh geometry, stores the execution instance and field sizes. Share it between scalar managers on the same mesh. |
-| `Manager<Exec, Real, ExtraConditions...>` | Borrows the layout; owns one condition per labelled patch and an optional unlabelled-face condition. Never binds or owns a field. |
-| `FixedValue`, `NormalGradient`, `FixedFlux` | Describe the mathematical condition. Their parameter can be a number or a provider evaluated at the current face/time. |
-| `Relation<Real>` | Affine face value and outward normal derivative, without a transport coefficient or face area. |
-| `Status<Exec>` | Alias for a [diagnostic status](DIAGNOSTICS.md) with only the scalar boundary group. |
+| `BoundaryLayout<Exec, Real>` (`boundary/layout.hpp`) | Owns the host patch catalog, borrows mesh geometry, and holds the execution instance and field sizes. Share one layout across managers on the same mesh. |
+| `Manager<Exec, Real, ExtraConditions...>` | Borrows the layout and owns one condition per labelled patch plus an optional unlabelled condition. Never owns a field. |
+| `FixedValue`, `NormalGradient`, `FixedFlux` | Built-in conditions; each takes a constant or a per-face provider. |
+| `Relation<Real>` | Affine face value and outward normal derivative (no transport coefficient or face area). |
+| `Status<Exec>` | Alias for a [diagnostic status](DIAGNOSTICS.md) with `boundary::scalar::DiagnosticGroup`. |
 
-Keep the layout and mesh allocations alive while managers use them. Keep fields, provider buffers, coefficient/gradient buffers and callback outputs alive until their kernels finish. Providers returned by `profile::patch_values()` borrow storage and retain no allocation ownership.
+Keep the layout and mesh alive while managers use them. Keep fields, provider buffers, gradients, and callback outputs alive until their kernels finish. `profile::patch_values()` borrows its view without copying or owning it.
 
-## 2. Prepare, assign, finalize, apply
+## 2. Quick start
 
-Assume active MPI/Kokkos and a prepared `host_mesh`. The host mesh and device view must describe the same local numbering and geometry. Faces must be grouped; select at least `FaceCells | Geometry`.
+MPI and Kokkos must be active, and `host_mesh` must have grouped faces. Attach at least `FaceCells | Geometry` to the device mesh.
 
 ```cpp
 #include <krona/boundary/scalar/manager.hpp>
@@ -64,93 +66,93 @@ scalar::Status<Exec> status(exec);
 temperature.fill_async(exec, Real{350});
 status.begin_async();
 boundary.apply_async(temperature.view(), status);
-status.check(); // Local blocking completion and fatal-error check.
+status.check(); // Blocks locally and fails if any kernel flagged an error.
 ```
 
-Assign every labelled patch, including patches empty on this rank. Unlabelled faces require an explicit condition if they exist locally or according to global mesh counts. There is no implicit condition.
+Rules to remember:
 
-`finalize()` checks completeness and provider metadata and caches whether a flux law is needed. It reads no device values, submits no kernels, and performs no MPI communication. `set()`, `set_unlabelled()` and `configure()` invalidate it. Finalize again after changing a condition or provider binding. Changing time or updating an already-bound buffer's contents does not invalidate it.
-
-Conditions are copied into submitted kernels. Later assignments affect later submissions; they do not change already-queued condition objects. Updating borrowed buffers still requires correct execution ordering.
+- Assign every labelled patch, even if it has zero faces on this rank.
+- Assign an unlabelled condition whenever `layout.catalog().needs_unlabelled()` is true (checks both local and global mesh counts).
+- Call `finalize()` after `set()`, `set_unlabelled()`, or `configure()`. It runs locally on the host and checks completeness, provider metadata, and whether a flux law is needed.
+- Changing `time` or updating an already-bound buffer's contents does **not** require re-finalizing. Conditions are copied into submitted kernels, so later changes only affect later launches.
 
 ## 3. Field and geometry contracts
 
-Exterior faces occupy `[n_inner_faces, n_faces)`; MPI interface faces are outside this range. Every exterior face must have an owned owner cell, an outward unit normal, positive area and positive projected owner-to-face distance. Layout construction validates these in `Real` and completes before returning.
+Boundary faces occupy `[n_inner_faces, n_faces)` (MPI interface faces are excluded). `BoundaryLayout` validates on construction that every boundary face has an owned owner cell, an outward unit normal, positive area, and positive projected owner-to-face distance `h`.
 
-| Extended field interval | Contents |
+| Extended field slice | Contents |
 | --- | --- |
-| `[0, n_own)` | Owned cells. |
-| `[n_own, n_cells)` | MPI ghost cells. |
-| `[n_cells, n_cells + n_faces - n_inner_faces)` | Face-centred boundary values. |
+| `[0, n_own)` | Owned cells |
+| `[n_own, n_cells)` | MPI ghost cells |
+| `[n_cells, n_cells + n_faces - n_inner_faces)` | Boundary face values (not reflected ghost cells) |
 
-For exterior face `f`, the output index is `n_cells + (f - n_inner_faces)`. These are face values, not reflected ghost-cell values.
+Boundary face `f` writes to index `n_cells + (f - n_inner_faces)`.
 
-`apply_async(field, status, ...)` accepts a writable scalar `FieldView`. `apply_component_async(view, status, ...)` accepts a writable rank-one Kokkos view, including a strided component. It requires floating-point storage, accessible memory and at least `required_field_size()` entries. Only boundary slots are written. Owned/ghost cells, other components and trailing entries are preserved.
+- `apply_async(field, status, ...)` takes a writable 1-component `FieldView`.
+- `apply_component_async(view, status, ...)` takes a writable rank-1 Kokkos view (strided subviews are supported) with floating-point elements and at least `required_field_size()` entries.
 
-Storage precision may differ from `Real`. Computation uses `Real`; assignment converts to the storage type and checks for a finite result. Rounding and underflow are not diagnosed. Owner values must be finite where read. Fixed-value filling reads neither owners nor the correction.
+Only boundary slots are written; cell values and other components are untouched. Computation runs in `Real` and casts to the view's storage type, flagging nonfinite or overflowing results.
 
 ## 4. Conditions and affine relations
 
-Let `h = (x_f - x_P)·n > 0`, `t = x_f - x_P - h*n`, and `delta` be the explicit correction. The convention is:
+Let `h = (x_f - x_P) · n > 0`, `t = x_f - x_P - h * n`, and `delta` be the explicit tangential correction. All built-in conditions use:
 
-`phi_f = phi_P + h*g_n + delta`, where `g_n = d(phi)/dn` uses the outward normal.
+```text
+phi_f = phi_P + h * g_n + delta,   g_n = d(phi)/dn (outward normal)
+```
 
-| Condition | Parameter at the face | Face value | Normal derivative |
+| Condition | Parameter | Face value `phi_f` | Normal derivative `g_n` |
 | --- | --- | --- | --- |
-| `FixedValue<Real>{v}` | Prescribed `v` | `v` | `(v - phi_P - delta)/h` |
-| `NormalGradient<Real>{g}` | Prescribed `g` | `phi_P + h*g + delta` | `g` |
-| `FixedFlux<Real>{q}` | Outward physical flux density `q` | Uses the derivative returned by the flux law | `law.normal_gradient(context, q)` |
+| `FixedValue<Real>{v}` | Prescribed value `v` | `v` | `(v - phi_P - delta) / h` |
+| `NormalGradient<Real>{g}` | Prescribed derivative `g` | `phi_P + h * g + delta` | `g` |
+| `FixedFlux<Real>{q}` | Outward flux density `q` | From `NormalGradient{g_n}` | `law.normal_gradient(context, q)` |
 
-Zero gradient is `NormalGradient<Real>{0}`; with a correction its face value can differ from the owner value.
+Zero gradient is `NormalGradient<Real>{0}` (with a non-zero correction, `phi_f` can still differ from `phi_P`).
 
-`Relation<Real>` stores:
+`Relation<Real>` stores both formulas as affine functions of the owner value `phi_P`:
 
 ```cpp
 phi_f = relation.value_owner * phi_P + relation.value_constant;
 g_n   = relation.gradient_owner * phi_P + relation.gradient_constant;
 ```
 
-Use `face_value(phi_P)` and `normal_gradient(phi_P)` to avoid reading a mathematically unused owner value when the corresponding slope is zero.
+Call `relation.face_value(phi_P)` and `relation.normal_gradient(phi_P)` — they skip multiplying when the slope is zero.
 
-A flux condition requires a device-callable `law.normal_gradient(context, flux)` for `apply_*` and `evaluate_async()`, even if its patch is locally empty. Value/gradient conditions do not use this law. For isotropic conduction, `q = -k*g_n`: positive heat flux leaves the domain. Face area is not included.
+If any bound patch uses `FixedFlux` (even a locally empty patch), `apply_*` and `evaluate_async` require a device-callable `law` with `law.normal_gradient(context, flux)`. For isotropic conduction, `q = -k * g_n`, so positive `q` leaves the domain (no face area factor):
 
 ```cpp
 #include <krona/transport/diffusion/isotropic.hpp>
 const auto law = krona::transport::IsotropicDiffusion{
     krona::transport::UniformCoefficient<Real>{Real{2}}};
-// Assign scalar::FixedFlux<Real>{4} to obtain g_n = -2.
+// FixedFlux<Real>{4} yields g_n = -2.
 status.begin_async();
 boundary.apply_async(temperature.view(), status, law);
 status.check();
 ```
 
-Coefficients must satisfy their law's contract; isotropic conversion requires finite, positive conductivity. Validity checks for other law-specific inputs remain the law's responsibility.
+`FixedValue` filling skips reading the owner value and correction.
 
-## 5. Profiles: same condition, another parameter source
+## 5. Profiles
 
-Providers live in `boundary/profiles.hpp`, independently of scalar conditions. They describe a parameter, not an inlet or outlet. Use the same mechanism for a wall temperature, a prescribed derivative or a heat-flux distribution.
+Providers (`boundary/profiles.hpp`) supply the parameter for a built-in condition (scalar or `math::Vector3` for physical boundaries):
 
-| Provider | Sampling |
+| Provider | How it is sampled |
 | --- | --- |
-| Plain number | Constant on the patch. Existing `FixedValue<Real>{300}` syntax remains valid. |
-| `profile::Constant<T>{value}` | Returns `value`; supports scalars and `math::Vector3`. |
-| Device functor or Kokkos lambda | `provider(context)`; can use face coordinates, time or borrowed inputs. |
-| `profile::patch_values(range, view)` | Reads a borrowed value at `view(context.face - range.begin)`, preserving its stride. |
+| Plain number | Constant across the patch (e.g. `FixedValue<Real>{300}`). |
+| `profile::Constant<T>{value}` | Always returns `value`. |
+| Device functor / Kokkos lambda | Calls `provider(context)` using position, time, or captured views. |
+| `profile::patch_values(range, view)` | Reads `view(context.face - range.begin)` with its stride preserved. |
 
-Scalar condition factories are `fixed_value<Real>(provider)`, `normal_gradient<Real>(provider)` and `fixed_flux<Real>(provider)`. List the resulting additional condition types in the manager template; dispatch remains once per patch, with no device-side virtual calls.
+Factory helpers `fixed_value<Real>(provider)`, `normal_gradient<Real>(provider)`, and `fixed_flux<Real>(provider)` deduce the provider type. Register any extra condition types in `Manager`'s template arguments so dispatch stays one typed kernel per patch (no virtual calls).
 
-For example, define an analytic temperature provider at namespace scope:
+Analytic provider example (requires labelled patch `0`):
 
 ```cpp
 struct TemperatureProfile {
     KOKKOS_INLINE_FUNCTION Real operator()(const bc::FaceContext<Real>& c) const
-    { return Real{300} + Real{2}*c.y + Real{5}*c.time; }
+    { return Real{300} + Real{2} * c.y + Real{5} * c.time; }
 };
-```
 
-Create a manager supporting it; this fragment requires labelled patch `0`:
-
-```cpp
 const auto prescribed = scalar::fixed_value<Real>(TemperatureProfile{});
 scalar::Manager<Exec, Real, decltype(prescribed)> profiled(layout);
 for (const auto& patch : layout.catalog().patches())
@@ -166,7 +168,7 @@ profiled.apply_async(temperature.view(), status, scalar::NoFluxLaw{},
 status.check();
 ```
 
-To use a compact patch array instead, replace `prescribed` above with:
+To read from a per-face array instead:
 
 ```cpp
 const auto range = layout.catalog().patches()[0].range;
@@ -175,17 +177,13 @@ Kokkos::deep_copy(exec, patch_data, Real{300});
 const auto prescribed = scalar::fixed_value<Real>(bc::profile::patch_values(range, patch_data));
 ```
 
-The array must have **exactly the local patch face count**, including zero for an empty patch. It is neither indexed by global face ID nor by the boundary-slot index. Its bound range/patch ID must match the assigned patch. Use `layout.catalog().unlabelled()` for an unlabelled profile. Const and strided views are supported; no copy, allocation or fence occurs in `patch_values()`.
-
-Update `patch_data` on `exec` before the next apply; no rebinding or refinalization is needed. Keep it alive until the last consumer completes. Do not alias profile inputs with outputs modified by the same operation.
-
-A custom provider must be device-copyable/callable, return a value convertible to `Real`, and capture accessible storage. An optional host `validate<Exec>(PatchRange)` hook checks its metadata; it must not submit work or synchronize. Providers should return the same parameter for the same context and current input data. Each built-in condition samples its provider once per face per evaluation.
-
-The common provider layer also supports vector values for physical-condition integration.
+- `patch_data` must have **exactly** `range.end - range.begin` entries (zero for an empty local patch), matching the bound patch ID and range. Use `layout.catalog().unlabelled()` for unlabelled faces.
+- Updating `patch_data` on `exec` requires no rebinding or `finalize()`. Do not alias profile inputs with the output field.
+- Custom providers must be device-copyable and may define an optional host `validate<Exec>(PatchRange)` hook.
 
 ## 6. Gradient correction
 
-Use `numerics/gradient/correction.hpp`.
+Include `numerics/gradient/correction.hpp`:
 
 ```cpp
 const auto correction = grad::GradientCorrection{grad::cell_gradients(gx, gy, gz)};
@@ -194,48 +192,42 @@ boundary.apply_async(temperature.view(), status, law, correction);
 status.check();
 ```
 
-`gx`, `gy`, `gz` are rank-one views, including strided views, with at least `n_own` entries. Alternatively, `cell_gradients(gradient_field.view(), component)` selects the gradient module's `3*component + axis` ordering. Projection is `delta = t·grad(phi_P)`; no coefficient or face area is applied. `grad::NoCorrection{}` returns zero and is the default.
+`gx`, `gy`, `gz` are rank-1 views (strided allowed) with at least `n_own` entries, or use `cell_gradients(gradient_field.view(), component)` (`3 * component + axis` layout). The correction computes `delta = t · grad(phi_P)` using owned-cell gradients only. The default is `grad::NoCorrection{}` (`delta = 0`).
 
-Complete gradient producers before reading them. Boundary filling uses owned gradients only; any halo requirements of their computation belong to the application.
+Finish gradient kernels before reading them in boundary calls.
 
 ## 7. Face context
 
 | Members | Meaning |
 | --- | --- |
-| `face`, `owner` | Absolute local face index and owned-cell index. |
-| `boundary_index`, `extended_index` | `face - n_inner_faces`, and `n_cells + boundary_index`. |
-| `x, y, z`; `nx, ny, nz` | Face centroid and outward unit normal. |
-| `distance`; `tx, ty, tz` | Positive normal distance `h` and tangential displacement `t`. |
-| `area`, `time` | Face area and the supplied evaluation time; time defaults to zero. |
+| `face`, `owner` | Local face index and adjacent owned-cell index |
+| `boundary_index`, `extended_index` | `face - n_inner_faces`, and `n_cells + boundary_index` |
+| `x, y, z`; `nx, ny, nz` | Face centroid and outward unit normal |
+| `distance`; `tx, ty, tz` | Positive normal distance `h` and tangential offset `t` |
+| `area`, `time` | Face area and evaluation time (defaults to `0`) |
 
-## 8. Relations, callbacks and custom conditions
+## 8. Callbacks and custom conditions
 
-| Method | Callback and purpose |
+| Method | Callback signature and purpose |
 | --- | --- |
-| `evaluate_async(sink, status, law, correction, time)` | Device `sink(context, Relation<Real>)`; finite relations are checked before delivery. Use for implicit assembly or boundary derivatives. |
-| `for_each_face_async(sink, time)` | Device `sink(context, typed_condition)`; raw dispatch without relation/law/correction/status handling. |
-| `for_each_patch(visitor)` | Host `visitor(PatchRange, typed_condition)` for each nonempty local patch, including unlabelled faces. Launch your own kernels from it. |
+| `evaluate_async(sink, status, law, correction, time)` | Device `sink(context, Relation<Real>)`; skips faces with nonfinite corrections or relations. Use for implicit assembly or boundary derivatives. |
+| `for_each_face_async(sink, time)` | Device `sink(context, condition)`; raw per-face dispatch without relation, law, correction, or status checks. |
+| `for_each_patch(visitor)` | Host `visitor(PatchRange, condition)` for each nonempty local patch (including unlabelled). |
 
-Your callback must compile for every condition type registered in the manager, even if the current configuration uses only some of them.
-Call `finalize()` before using `for_each_patch()` or `for_each_face_async()`. Both methods pass the condition to your callback. For `FixedFlux`, the callback can use the prescribed flux directly. It needs a flux law only if it converts that flux to a normal gradient.
+All three require `finalize()`, and your callback must compile for every condition type registered in `Manager`. `FixedFlux` only needs a flux law when converting flux to a normal gradient.
 
-For example, define this sink at namespace scope:
+Example sink writing outward normal derivatives:
 
 ```cpp
 struct SaveGradient {
     Kokkos::View<Real*, Space> owner_values, normal_gradient;
     KOKKOS_INLINE_FUNCTION void operator()(const bc::FaceContext<Real>& c,
-                                          const scalar::Relation<Real>& r) const
-    {
+                                          const scalar::Relation<Real>& r) const {
         const Real owner = r.gradient_owner == Real{0} ? Real{0} : owner_values(c.owner);
         normal_gradient(c.boundary_index) = r.normal_gradient(owner);
     }
 };
-```
 
-Then launch:
-
-```cpp
 Kokkos::View<Real*, Space> derivatives("boundary_derivatives",
     host_mesh.n_faces - host_mesh.n_inner_faces);
 status.begin_async();
@@ -243,13 +235,16 @@ boundary.evaluate_async(SaveGradient{temperature.view().component(0), derivative
 status.check();
 ```
 
-The manager checks the relation, not a custom sink's reads, arithmetic or writes. Validate the sink's buffers and results yourself. Multiple faces can share one owner: accumulation into owner-cell arrays needs atomics or another safe strategy.
+`Manager` validates the relation, not a custom sink's reads or writes. If multiple faces write to the same owner cell, use atomics or another race-free pattern.
 
-For a new mathematical condition, implement device `operator()(const FaceContext<Real>&, Real increment)` returning `Relation<Real>`, and list that type in the manager template. An optional `validate<Exec>(PatchRange)` hook checks host metadata. For a law-aware custom closure, define `make_relation(condition, context, increment, law)` in the condition's namespace (found by argument-dependent lookup), and specialize `scalar::requires_flux_law<YourCondition>`. Its evaluation must also compile with `NoFluxLaw` for unassigned alternatives. Direct/custom launches must enforce their own input and numerical checks.
+For a custom condition:
+- Provide device `operator()(const FaceContext<Real>&, Real increment)` returning `Relation<Real>`, and add the type to `Manager`'s template list.
+- Optionally define host `validate<Exec>(PatchRange)`.
+- If it needs a flux law, define `make_relation(condition, context, increment, law)` in its namespace (found via ADL) and specialize `scalar::requires_flux_law<YourCondition>`. Make sure it still compiles with `NoFluxLaw` for unassigned patches.
 
-## 9. Configuration
+## 9. TOML and CSV configuration
 
-`read_config(path, "temperature", comm)` reads TOML on communicator rank zero, broadcasts the text and parses the selected scalar on every rank. `parse_config(text, "temperature")` parses locally. To load several scalars from one file, call `toml_config::read_broadcast(path, comm)` once and pass the text to `parse_config` for each field.
+`read_config(path, "temperature", comm)` reads TOML on rank 0, broadcasts it, and parses the selected scalar on every rank. `parse_config(text, "temperature")` parses locally. To load multiple scalars from one file, call `toml_config::read_broadcast(path, comm)` once and reuse the text with `parse_config`.
 
 ```toml
 [[boundary_condition]]
@@ -263,23 +258,23 @@ value = 300.0
 type = "ZERO_GRADIENT"
 ```
 
-Supported types are `FIXED_VALUE` (`value`), `NORMAL_GRADIENT` (`gradient`), `ZERO_GRADIENT` (only `type`), and `FIXED_FLUX` (`flux`). Every labelled mesh patch must appear exactly once with matching ID and exact name. With no labels, write `boundary_condition = []` explicitly. Unknown scalar keys and invalid parameters are rejected. `Configuration::field` selects the parsed scalar section.
+- Supported types: `FIXED_VALUE` (`value`), `NORMAL_GRADIENT` (`gradient`), `ZERO_GRADIENT` (no extra key), `FIXED_FLUX` (`flux`).
+- Every labelled mesh patch must appear once with matching `patch_id` and exact `name`. If there are no labelled patches, write `boundary_condition = []`.
+- `[unlabelled]`, `[unlabelled.scalar]`, and `[unlabelled.scalar.<field>]` are optional unless the mesh has unlabelled boundary faces.
+- For numeric-only configs, use `Manager(layout, config)` or `configure(config)`, then `finalize()`.
 
-For numeric conditions, construct `Manager(layout, config)` or call `configure(config)`, then `finalize()`.
+### CSV profiles
 
-For a tabulated condition, put the CSV path in the corresponding parameter. This patch entry prescribes an inlet temperature that varies with `y`.
+Pass a CSV path string instead of a number:
 
 ```toml
 [[boundary_condition]]
 patch_id = 0
 name = "inlet"
-
 [boundary_condition.scalar.temperature]
 type = "FIXED_VALUE"
 value = "profiles/inlet.csv"
 ```
-
-The file `profiles/inlet.csv` contains the tabulated temperatures.
 
 ```csv
 y,value
@@ -287,41 +282,37 @@ y,value
 1.0,340.0
 ```
 
-**KRONA interpolates the profile at each local face centroid.** For example, a face whose centroid has `y = 0.25` gets a temperature of `310.0` by linear interpolation. Only the axes listed in the CSV are used.
-
-**Choose the CSV coordinates independently of the boundary mesh.** The sample points can differ from the face centroids. A centroid outside the table bounds on any active axis causes a configuration error.
-
-Relative CSV paths use rank zero's working directory. The header contains `value` and one to three of `x`, `y`, and `z`. Each active axis needs at least two distinct coordinates, and the rows must cover every combination of active coordinates exactly once.
-
-Include `<krona/boundary/scalar/tabulated_config.hpp>` and configure the manager on every rank, including ranks with empty local patches:
+- Relative paths resolve from rank 0's working directory.
+- Header must contain `value` and 1–3 of `x`, `y`, `z`. Each active axis needs at least two distinct coordinates, and rows must form a full Cartesian grid.
+- KRONA linearly interpolates the table at each local face centroid using only the listed axes. Coordinates do not need to match mesh nodes, but every centroid must lie inside the table bounds.
 
 ```cpp
+#include <krona/boundary/scalar/tabulated_config.hpp>
+
 const auto config = scalar::read_config("bc.toml", "temperature", comm);
 scalar::TabulatedManager<Exec, Real> boundary(layout);
 scalar::configure_tabulated(boundary, config, host_mesh, comm);
 boundary.finalize();
 ```
 
-Pass the host mesh used to build the layout and identical configurations on all ranks. The manager's conditions own the sampled buffers. Complete prior boundary kernels before rebinding conditions. For custom C++ providers, use `set()` or `set_unlabelled()`.
+Call `configure_tabulated()` on every rank (including ranks with empty local patches). It owns the sampled device buffers and finishes its uploads before returning. Drain earlier kernels before rebinding conditions.
 
-## 10. Asynchrony and errors
+## 10. Completion and errors
 
-| Operation | Completion |
+| Operation | Execution / completion |
 | --- | --- |
-| `BoundaryLayout(...)` | Local blocking geometry validation and fence; copies host catalog metadata. |
-| `Manager(...)`, `set*()`, `configure()`, `finalize()` | Host work only. No device submission, fence or MPI communication. |
-| `parse_config()` | Local, blocking TOML parsing. |
-| `read_config()` | Blocking collective TOML load, followed by local parsing. |
-| `configure_tabulated()` | Collective CSV loads, local interpolation and completed host-to-device copies. |
-| `Status(...)` | Allocates small diagnostic buffers without initializing their device values. |
-| `status.begin_async()` | Queues a reset on its execution instance; requires the previous batch to have been checked. |
-| `apply_async()`, `apply_component_async()`, `evaluate_async()` | Host checks and kernel submission; no final fence. Require a begun status on the layout's execution instance. |
+| `BoundaryLayout(...)` | Validates geometry locally with a fence; copies host catalog. |
+| `Manager(...)`, `set*()`, `configure()`, `finalize()` | Host only; no kernels, fence, or MPI. |
+| `parse_config()` | Local blocking TOML parse. |
+| `read_config()` | Collective TOML read and broadcast, then local parse. |
+| `configure_tabulated()` | Collective CSV load, local interpolation, and completed device upload. |
+| `Status(...)` | Allocates small uninitialized diagnostic buffers. |
+| `status.begin_async()` | Queues a reset; requires the previous batch to be checked. |
+| `apply_async()`, `apply_component_async()`, `evaluate_async()` | Host checks and kernel submission; no final fence. |
 | `for_each_face_async()` | Submits callback kernels without a final fence. |
-| `for_each_patch()` | Finishes host dispatch; does not wait for visitor-launched kernels. |
-| `status.check()` | Copies diagnostics and fences the instance. Calls `mpi::require` on local failure; no MPI collective. |
+| `for_each_patch()` | Runs host visitor; does not wait for visitor kernels. |
+| `status.check()` | Copies flags and fences the execution instance. Fails via `mpi::require` on local error; no MPI collective. |
 
-Host contract violations terminate through `mpi::require`; unexpected host exceptions are handled by `mpi::guarded`. Standard fill/evaluation kernels record nonfinite results in the status and skip the affected write/sink call. No rollback is performed; a failed batch must not be consumed.
+Host contract violations fail via `mpi::require` (and unexpected host exceptions go through `mpi::guarded`). Built-in fill and evaluation kernels record nonfinite relations or outputs in `status` and skip the affected face write/callback without rolling back other faces — do not consume a failed batch.
 
-The manager accepts any status with `boundary::scalar::DiagnosticGroup`. Use one status for several submissions on the same execution instance, then check once. Queue dependent producers/consumers on that instance or synchronize explicitly across instances. A fence alone completes kernels but does not inspect recorded errors. Synchronous backends may execute immediately; `_async` methods provide no portable completion guarantee.
-
-Layout/manager destruction does not fence. Status destruction drains a still-pending batch to protect its buffers, but does not replace `check()` or protect buffers already destroyed by the caller. Check before releasing any referenced storage or finalizing Kokkos. Custom `for_each_*` kernels own their numerical error handling.
+One `Status` can cover multiple submissions on the same execution instance before a single `check()`. Always call `check()` before releasing referenced buffers or finalizing Kokkos; a plain fence does not inspect error flags. `Status` destruction drains an unchecked batch to protect its own buffers, but does not replace `check()`.

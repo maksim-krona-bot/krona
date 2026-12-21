@@ -13,6 +13,7 @@ namespace krona::transport {
 /// @param matrix BSR matrix from the same graph as assembly.
 /// @param assembly Plan that maps an owned cell or face side to a matrix entry.
 /// @param exec Instance on which the assembly kernels will use the view.
+/// @return BlockAssemblyView borrowing matrix's writable blocks and assembly's entry map.
 template<class Matrix, class Assembly, class Exec = typename Matrix::execution_space>
 [[nodiscard]] auto make_block_assembly_view(Matrix& matrix, const Assembly& assembly, const Exec& exec = {}) {
     mpi::require(matrix.pattern().shares_graph(assembly.pattern()),

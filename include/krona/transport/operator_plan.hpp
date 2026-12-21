@@ -30,6 +30,11 @@ public:
     using Geometry = mesh::device::AuxGeometryView<memory_space>;
 
     /// @brief Validates face geometry and owned-cell incidence and retains any supplied metric views.
+    /// @param mesh Device view of the local mesh.
+    /// @param connectivity Device cell-to-face incidence view.
+    /// @param comm Non-null mesh communicator.
+    /// @param exec Execution instance used for validation and operator submissions.
+    /// @param geometry Optional auxiliary geometry view.
     OperatorPlan(Mesh mesh, Connectivity connectivity, mpi::CommView comm, Exec exec = {},
                  Geometry geometry = {})
         : OperatorPlan(exec, mesh, connectivity, geometry, comm) {
@@ -37,6 +42,12 @@ public:
     }
 
     /// @brief Also validates cell geometry and builds a patch catalog from the matching host mesh.
+    /// @param host Grouped host mesh matching mesh and comm.
+    /// @param mesh Device view of the local mesh.
+    /// @param connectivity Device cell-to-face incidence view.
+    /// @param comm Non-null mesh communicator.
+    /// @param exec Execution instance used for validation and operator submissions.
+    /// @param geometry Optional auxiliary geometry view.
     OperatorPlan(const mesh::host::MeshPart& host, Mesh mesh, Connectivity connectivity,
                  mpi::CommView comm, Exec exec = {}, Geometry geometry = {})
         : OperatorPlan(exec, mesh, connectivity, geometry, comm) {
@@ -56,14 +67,33 @@ public:
         });
     }
 
+    /// @brief Returns the borrowed device mesh view.
+    /// @return Copy of the stored Mesh descriptor.
     [[nodiscard]] Mesh mesh_view() const noexcept { return mesh_; }
+
+    /// @brief Returns the borrowed cell-to-face connectivity view.
+    /// @return Copy of the stored Connectivity descriptor.
     [[nodiscard]] Connectivity connectivity_view() const noexcept { return connectivity_; }
+
+    /// @brief Returns the borrowed auxiliary geometry view.
+    /// @return Copy of the stored Geometry descriptor.
     [[nodiscard]] Geometry geometry_view() const noexcept { return geometry_; }
+
+    /// @brief Returns the mesh communicator retained by this plan.
+    /// @return Non-owning CommView.
     [[nodiscard]] mpi::CommView communicator() const noexcept { return comm_; }
+
+    /// @brief Returns the execution instance used for validation and operator work.
+    /// @return Read-only reference to the execution instance.
     [[nodiscard]] const Exec& execution_space_instance() const noexcept { return exec_; }
+
+    /// @brief Reports whether this plan was constructed with a host mesh and holds a patch catalog.
+    /// @return True if catalog() can be called.
     [[nodiscard]] bool has_patch_catalog() const noexcept { return catalog_.has_value(); }
 
     /// @brief Returns the patch catalog of a plan built with a host mesh.
+    /// @return Read-only reference to the host PatchCatalog.
+    /// @details Fails via mpi::require if has_patch_catalog() is false.
     [[nodiscard]] const boundary::PatchCatalog& catalog() const noexcept {
         mpi::require(has_patch_catalog(), "Transport operator plan: missing patch catalog");
         return *catalog_;
@@ -73,19 +103,27 @@ private:
     using MeshData = mesh::device::MeshData;
     static constexpr auto face_data = MeshData::FaceCells | MeshData::FaceGeometry;
 
-    Mesh mesh_;
-    Connectivity connectivity_;
-    Geometry geometry_;
-    mpi::CommView comm_;
-    Exec exec_;
-    std::optional<boundary::PatchCatalog> catalog_;
+    Mesh mesh_;                                     ///< Borrowed device mesh descriptor.
+    Connectivity connectivity_;                     ///< Borrowed cell-to-face connectivity view.
+    Geometry geometry_;                             ///< Optional borrowed auxiliary geometry view.
+    mpi::CommView comm_;                            ///< Mesh communicator borrowed from the caller.
+    Exec exec_;                                     ///< Execution instance shared by operator launches.
+    std::optional<boundary::PatchCatalog> catalog_; ///< Host patch catalog when built from a MeshPart.
 
+    /// @brief Initializes common fields and requires Kokkos and a non-null communicator.
+    /// @param exec Execution instance for validation and later launches.
+    /// @param mesh Device mesh view.
+    /// @param connectivity Device cell-to-face incidence view.
+    /// @param geometry Optional auxiliary geometry view.
+    /// @param comm Non-null mesh communicator.
     OperatorPlan(Exec exec, Mesh mesh, Connectivity connectivity, Geometry geometry, mpi::CommView comm)
         : mesh_(mesh), connectivity_(connectivity), geometry_(geometry), comm_(comm), exec_(exec) {
         execution::require_kokkos();
         mpi::require(comm_.native() != MPI_COMM_NULL, "Transport operator plan: null communicator");
     }
 
+    /// @brief Runs device mesh validation for the requested MeshData flags.
+    /// @tparam Data Bitmask of mesh::device::MeshData entries to validate.
     template<MeshData Data>
     void validate_mesh() const {
         mpi::guarded([&] {
@@ -97,6 +135,8 @@ private:
         });
     }
 
+    /// @brief Verifies that boundary face owners match between the host mesh and device view.
+    /// @param host Host mesh supplying expected face_owner entries for boundary faces.
     void validate_boundary_owners(const mesh::host::MeshPart& host) const {
         const auto first = static_cast<std::size_t>(mesh_.sizes.n_inner_faces);
         const auto end = static_cast<std::size_t>(mesh_.sizes.n_faces);

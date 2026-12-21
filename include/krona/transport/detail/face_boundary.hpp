@@ -5,6 +5,10 @@
 namespace krona::transport::detail {
 
 /// @brief Requires a boundary manager to borrow the same geometry and patch ranges as the operator.
+/// @tparam Plan Transport operator plan exposing mesh_view() and catalog().
+/// @tparam Boundary Boundary manager exposing geometry_view() and for_each_patch().
+/// @param plan Plan defining the compute mesh and authoritative patch ranges.
+/// @param boundary Boundary manager checked against plan.
 template<class Plan, class Boundary>
 void validate_face_boundary(const Plan& plan, const Boundary& boundary) {
     const auto b = boundary.geometry_view();

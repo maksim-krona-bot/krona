@@ -7,6 +7,12 @@
 
 namespace krona::transport::detail {
 
+/// @brief Adds a scaled five-component flux into an accumulator array.
+/// @tparam A Arithmetic type used for accumulation.
+/// @tparam R Scalar type of the flux components.
+/// @param sum Target accumulator in mass, x/y/z momentum, and energy order.
+/// @param flux Flux contribution to add.
+/// @param factor Scale factor (for example, signed face area).
 template<class A, class R>
 KOKKOS_INLINE_FUNCTION void accumulate_flux(Kokkos::Array<A, 5>& sum, flow::Flux<R> flux, A factor) {
     sum[0] += factor * static_cast<A>(flux.mass);
@@ -16,13 +22,23 @@ KOKKOS_INLINE_FUNCTION void accumulate_flux(Kokkos::Array<A, 5>& sum, flow::Flux
     sum[4] += factor * static_cast<A>(flux.energy);
 }
 
+/// @brief Adds a scaled 5x5 Jacobian block into an accumulator matrix.
+/// @tparam A Arithmetic type used for accumulation.
+/// @tparam R Scalar type of the block entries.
+/// @param sum Target matrix accumulator.
+/// @param block Block contribution to add.
+/// @param factor Scale factor (for example, signed face area).
 template<class A, class R>
 KOKKOS_INLINE_FUNCTION void accumulate_block(math::Matrix5<A>& sum, const math::Matrix5<R>& block, A factor) {
     for (std::size_t k = 0; k < sum.values.size(); ++k)
         sum.values[k] += factor * static_cast<A>(block.values[k]);
 }
 
-/// @brief Validates a narrowing store before converting a residual or matrix value.
+/// @brief Checks that value is finite and fits within Value's finite range.
+/// @tparam Value Destination storage type.
+/// @tparam Sum Source arithmetic type.
+/// @param value Candidate value before narrowing conversion.
+/// @return True if value is finite and |value| <= finite_max_v<Value>.
 template<class Value, class Sum>
 KOKKOS_INLINE_FUNCTION bool representable(Sum value) {
     using R = std::common_type_t<Value, Sum>;
@@ -33,6 +49,7 @@ KOKKOS_INLINE_FUNCTION bool representable(Sum value) {
 /// @brief Adds five residual contributions to one cell.
 /// @tparam A Arithmetic type used for the addition.
 /// @tparam Output Writable residual storage with value_type and output(cell, component) access.
+/// @param output Writable residual pack or view.
 /// @param cell Local cell index.
 /// @param sum Contributions in mass, x/y/z momentum, and energy order.
 /// @return True after writing all five components. If any result is nonfinite or
@@ -50,7 +67,15 @@ KOKKOS_INLINE_FUNCTION bool add_row(Output output, std::size_t cell, const Kokko
     return true;
 }
 
-/// @brief Adds a block when each destination can represent the resulting coefficient.
+/// @brief Adds a scaled 5x5 block when each destination entry can represent the result.
+/// @tparam Blocks Rank-three writable view indexed by (entry, row, column).
+/// @tparam R Scalar type of block entries.
+/// @tparam A Arithmetic type of factor.
+/// @param blocks Target native matrix blocks.
+/// @param entry Matrix block entry index.
+/// @param block 5x5 contribution to add.
+/// @param factor Scale factor applied to block.
+/// @return True after writing all 25 entries, or false without modifying blocks on invalid entry or overflow.
 template<class Blocks, class R, class A>
 KOKKOS_INLINE_FUNCTION bool add_block(Blocks blocks, std::size_t entry, const math::Matrix5<R>& block, A factor) {
     using Value = typename Blocks::non_const_value_type;
@@ -70,7 +95,12 @@ KOKKOS_INLINE_FUNCTION bool add_block(Blocks blocks, std::size_t entry, const ma
     return true;
 }
 
-/// @brief Adds a coefficient shared by boundary face work items and detects overflow.
+/// @brief Atomically adds a coefficient shared by boundary face work items and detects overflow.
+/// @tparam Value Destination storage type.
+/// @tparam A Arithmetic type of contribution.
+/// @param destination Pointer to the shared target element.
+/// @param contribution Value to add atomically.
+/// @return True if contribution fits Value and the resulting sum is finite; false otherwise.
 template<class Value, class A>
 KOKKOS_INLINE_FUNCTION bool atomic_add(Value* destination, A contribution) {
     if (!representable<Value>(contribution)) return false;

@@ -7,6 +7,9 @@ namespace krona::transport::detail {
 /// @brief Moves a face-centred context to a quadrature point and assigns its area weight.
 /// @tparam Context Face context, optionally with projected owner-to-point geometry.
 /// @tparam Point Sample with an offset, area weight and the face's common unit normal.
+/// @param context Face-centred context copied and shifted to point.
+/// @param point Quadrature sample supplying offset, normal and weight.
+/// @return Context moved to the quadrature point with updated normal, area and optional distance/tangent offset.
 template<class Context, class Point>
 KOKKOS_INLINE_FUNCTION auto point_context(Context context, const Point& point) {
     using Real = decltype(context.area);

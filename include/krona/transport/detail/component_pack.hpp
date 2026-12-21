@@ -12,6 +12,11 @@
 namespace krona::transport::detail {
 
 /// @brief Reads the p,u,v,w,T layout shared by compressible operators.
+/// @tparam R Target floating-point type for the returned state.
+/// @tparam Pack Readable five-component pack supporting operator()(cell, component).
+/// @param values Pack containing primitive variables in (p, u, v, w, T) order.
+/// @param cell Local cell or extended-field index.
+/// @return flow::Primitive<R, true> loaded from values at cell.
 template<class R, class Pack>
 KOKKOS_INLINE_FUNCTION flow::Primitive<R, true> read_primitive(const Pack& values, std::size_t cell) {
     return {static_cast<R>(values(cell, 0)),
@@ -19,11 +24,21 @@ KOKKOS_INLINE_FUNCTION flow::Primitive<R, true> read_primitive(const Pack& value
         static_cast<R>(values(cell, 4))};
 }
 
+/// @brief Collects the base data pointers of each component view in a pack.
+/// @tparam Pack Pack exposing component<C>().data().
+/// @tparam C Component indices to extract.
+/// @param pack Pack to inspect.
+/// @return Array of component base pointers.
 template<class Pack, std::size_t... C>
 auto component_pointers(const Pack& pack, std::index_sequence<C...>) {
     return std::array<const void*, sizeof...(C)>{static_cast<const void*>(pack.template component<C>().data())...};
 }
 
+/// @brief Checks that every component view has a non-null pointer and positive stride when count > 0.
+/// @tparam Pack Pack exposing component<C>().data() and stride(0).
+/// @tparam C Component indices to check.
+/// @param pack Pack to validate.
+/// @param count Required number of entries; zero skips storage checks.
 template<class Pack, std::size_t... C>
 void validate_components(const Pack& pack, std::size_t count, std::index_sequence<C...>) {
     const bool valid = ((pack.template component<C>().data() && pack.template component<C>().stride(0) > 0) && ...);
@@ -31,6 +46,12 @@ void validate_components(const Pack& pack, std::size_t count, std::index_sequenc
 }
 
 /// @brief Checks field access on the selected device and validates visible storage descriptors.
+/// @tparam Exec Execution space that will access the pack.
+/// @tparam Components Expected number of components in Pack.
+/// @tparam Write True to enforce writability and distinct component pointers.
+/// @tparam Pack Field pack type to validate.
+/// @param pack Pack whose size, accessibility and component pointers are checked.
+/// @param count Minimum required entry count.
 template<class Exec, int Components, bool Write, class Pack>
 void validate_pack(const Pack& pack, std::size_t count) {
     static_assert(Pack::components == Components);
@@ -66,6 +87,10 @@ void validate_pack(const Pack& pack, std::size_t count) {
 }
 
 /// @brief Checks visible starting addresses. The caller ensures other subviews are disjoint.
+/// @tparam Input Readable input pack.
+/// @tparam Output Writable output pack.
+/// @param input Input pack whose component base pointers are compared against output.
+/// @param output Output pack whose component base pointers must differ from input.
 template<class Input, class Output>
 void reject_exact_alias(const Input& input, const Output& output) {
     constexpr auto message = "Transport: input/output alias is unsupported";

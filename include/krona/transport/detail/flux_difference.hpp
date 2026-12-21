@@ -6,10 +6,18 @@
 
 namespace krona::transport::detail {
 
+/// @brief Packs a thermal primitive state into (p, u, v, w, T) array order.
+/// @tparam R Scalar type of the state components.
+/// @param q Primitive state to unpack.
+/// @return Five-element array {p, u, v, w, T}.
 template<class R>
 KOKKOS_INLINE_FUNCTION auto primitive_array(flow::Primitive<R, true> q)
 { return Kokkos::Array<R, 5>{q.pressure, q.velocity.x, q.velocity.y, q.velocity.z, q.temperature}; }
 
+/// @brief Packs a five-component flux into (mass, mx, my, mz, energy) array order.
+/// @tparam R Scalar type of the flux components.
+/// @param q Flux to unpack.
+/// @return Five-element array {mass, momentum.x, momentum.y, momentum.z, energy}.
 template<class R>
 KOKKOS_INLINE_FUNCTION auto flux_array(flow::Flux<R> q)
 { return Kokkos::Array<R, 5>{q.mass, q.momentum.x, q.momentum.y, q.momentum.z, q.energy}; }
@@ -23,6 +31,7 @@ KOKKOS_INLINE_FUNCTION auto flux_array(flow::Flux<R> q)
 /// @param column Index of the primitive variable to perturb.
 /// @param step Initial perturbation size. It is reduced if needed to obtain valid samples.
 /// @param derivative Matrix whose selected column is written on success.
+/// @return True if a valid central or quadratic one-sided derivative was computed; false otherwise.
 template<class R, class Sample>
 KOKKOS_INLINE_FUNCTION bool differentiate_flux_column(const Sample& flux, const Kokkos::Array<R, 5>& point,
                                                       const Kokkos::Array<R, 5>& base, std::size_t column,

@@ -6,11 +6,18 @@
 
 namespace krona::transport::scalar::diffusion::detail {
 
+/// @brief True when `C` is a gradient correction policy rather than `NoCorrection`.
+/// @tparam C Correction policy type passed to diffusion.
 template<class C>
 inline constexpr bool corrected = !std::is_same_v<std::remove_cvref_t<C>, numerics::gradient::NoCorrection>;
 
-/// @brief Recognizes the common gradient adapter and optional custom-provider metadata.
-/// A provider without metadata remains responsible for its storage and execution-space contracts.
+/// @brief Validates a gradient provider using its custom hook or optional metadata.
+/// @tparam Exec Kokkos execution space that will read the gradients.
+/// @tparam Gradients Gradient provider passed inside a correction policy.
+/// @param gradients Provider instance to check.
+/// @param count Number of local real cells the provider must cover.
+/// @details A provider without `validate<Exec>()`, `memory_space`, or `size()` remains responsible
+/// for its own storage and execution-space contracts.
 template<class Exec, class Gradients>
 void validate_gradients(const Gradients& gradients, std::size_t count) {
     if constexpr (requires { gradients.template validate<Exec>(count); }) {

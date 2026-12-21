@@ -17,10 +17,13 @@ namespace krona::transport::scalar::diffusion::detail {
 /// @tparam Real Arithmetic type of the operator consuming the metrics.
 template<class Space, class Real>
 struct ValidateMetric {
-    mesh::device::MeshView<Space> mesh;
-    mesh::device::AuxGeometryView<Space> geometry;
-    DiffusionOptions options;
+    mesh::device::MeshView<Space> mesh;            ///< Primary mesh connectivity and geometry.
+    mesh::device::AuxGeometryView<Space> geometry; ///< Optional cached diffusion metrics to verify.
+    DiffusionOptions options;                      ///< Orthogonality check settings.
 
+    /// @brief Checks geometry and any attached caches for one local face.
+    /// @param face Local face index.
+    /// @param bad Running count of faces that fail validation.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face, std::size_t& bad) const {
         using MetricReal = std::common_type_t<Real, GeometryReal>;
         using Vector = math::Vector3<MetricReal>;
@@ -82,12 +85,21 @@ struct ValidateMetric {
     }
 
 private:
+    /// @brief Reports whether a scalar metric is finite and strictly positive.
+    /// @param value Metric value to test.
+    /// @return True when `value` is finite and `> 0`.
     KOKKOS_INLINE_FUNCTION static bool positive(Real value) {
         return Kokkos::isfinite(value) && value > Real{0};
     }
 };
 
 /// @brief Checks the primary and cached metrics required by diffusion on validated topology.
+/// @tparam Exec Kokkos execution space used to run the validation reductions.
+/// @tparam Real Arithmetic type of the diffusion operator consuming these metrics.
+/// @param mesh_view Primary device mesh view with cell centres and owned volumes.
+/// @param geometry Optional auxiliary geometry view with cached diffusion metrics.
+/// @param exec Execution instance used for validation.
+/// @param options Orthogonality check settings.
 template<class Exec, class Real>
 void validate_geometry(mesh::device::MeshView<typename Exec::memory_space> mesh_view,
     mesh::device::AuxGeometryView<typename Exec::memory_space> geometry,

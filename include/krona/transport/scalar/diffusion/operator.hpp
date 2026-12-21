@@ -70,9 +70,9 @@ public:
     /// @tparam Coefficient Face diffusivity provider stored by the diffusion law.
     /// @tparam Correction Policy supplying an explicit gradient correction.
     /// @tparam Status Assembly status that includes the scalar diagnostic group.
-    /// @param faces Half-open local face interval. The default covers all inner faces.
     /// @param target Writable system slice with the full entry map.
     /// @param status Open batch using the plan's execution instance.
+    /// @param faces Half-open local face interval. The default covers all inner faces.
     /// @param law Coefficient provider for the selected faces.
     /// @param correction Optional gradient projection. All data read by the selected faces must be ready.
     /// @param time Evaluation time passed to the providers.
@@ -357,6 +357,7 @@ public:
     /// @param law Isotropic diffusion law supplying face coefficients and fluxes.
     /// @param source Volumetric source density used in the balance.
     /// @param time Physical evaluation time passed to the providers.
+    /// @return Global source integral, outward boundary flux, and their defect.
     template<class Field, class Boundary, class Coefficient = UniformCoefficient<Real>, class Source = UniformSource<Real>>
     [[nodiscard]] BalanceResult balance(Field field, const Boundary& boundary,
         IsotropicDiffusion<Coefficient> law = {}, Source source = {}, Real time = 0) const
@@ -374,6 +375,7 @@ public:
     /// @param source Volumetric source density used in the balance.
     /// @param correction Explicit gradient correction; keep all fields used by it current.
     /// @param time Physical evaluation time passed to the providers.
+    /// @return Global source integral, outward boundary flux, and their defect (`outward_boundary_flux - source_integral`).
     template<class Field, class Boundary, class Coefficient, class Source, class Correction>
         requires (!std::is_arithmetic_v<Correction>)
     [[nodiscard]] BalanceResult balance(Field field, const Boundary& boundary,
@@ -404,8 +406,10 @@ public:
         });
     }
     /// @brief Returns the validated diffusion plan.
+    /// @return Const reference to the stored diffusion plan.
     [[nodiscard]] const plan_type& plan() const noexcept { return plan_; }
     /// @brief Returns the execution instance shared with the assembly batch.
+    /// @return Const reference to the plan's execution instance.
     [[nodiscard]] const Exec& execution_space_instance() const noexcept { return plan_.execution_space_instance(); }
 private:
     /// @brief Validates inputs and dispatches the inner and boundary assembly.
@@ -486,21 +490,25 @@ private:
 
     plan_type plan_; ///< Local mesh stencil and execution instance.
     /// @brief Builds the borrowed mesh descriptor used by the inner-face kernels.
+    /// @return `StencilData` borrowing mesh geometry, connectivity, and any cached metrics.
     auto stencil_data() const {
         return detail::StencilData<Space>{plan_.mesh_view(), plan_.connectivity_view(), plan_.geometry_view()};
     }
     /// @brief Returns how many rows on this rank can be written.
+    /// @return Number of owned cells (`n_own`).
     std::size_t owned_rows() const {
         return static_cast<std::size_t>(plan_.mesh_view().sizes.n_own);
     }
 
     /// @brief Returns the half-open range of all local inner faces.
+    /// @return `{0, n_inner_faces}`.
     FaceRange all_inner_faces() const {
         return {0, plan_.mesh_view().sizes.n_inner_faces};
     }
 
     /// @brief Resolves and validates a half-open inner-face range.
-    /// @param range Requested interval, with end == -1 denoting the last inner face plus one.
+    /// @param range Requested interval, with `end == -1` denoting `n_inner_faces`.
+    /// @return Validated half-open face interval with `end` resolved.
     FaceRange inner_range(FaceRange range) const {
         const auto count = plan_.mesh_view().sizes.n_inner_faces;
         if (range.end == -1) range.end = count;

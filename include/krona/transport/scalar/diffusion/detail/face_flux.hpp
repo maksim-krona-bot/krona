@@ -17,10 +17,14 @@ using scalar::detail::BadCorrection;
 using scalar::detail::BadSystem;
 using scalar::detail::HasAnchor;
 
-/// @brief Identifies the built-in cell provider, which requires a geometric face weight.
+/// @brief Identifies coefficient providers that require a geometric face weight in `[0, 1]`.
+/// @tparam Coefficient Face coefficient provider type stored in `IsotropicDiffusion`.
 template<class Coefficient>
 inline constexpr bool needs_geometric_weight = false;
 
+/// @brief Specialization for cell-interpolated coefficients, which require a valid geometric face weight.
+/// @tparam View Cell coefficient view.
+/// @tparam Interpolation Interpolation rule (harmonic or arithmetic).
 template<class View, class Interpolation>
 inline constexpr bool needs_geometric_weight<InterpolatedCellCoefficient<View, Interpolation>> = true;
 
@@ -44,6 +48,7 @@ struct InteriorFlux {
 /// @param correction Provider of the gradient projection on the nonorthogonal area vector.
 /// @param flags Shared batch diagnostics.
 /// @param time Time passed to the face providers.
+/// @return Conductance and explicit correction flux; zeros when an error flag is set.
 template<class Real, class Space, class Law, class Correction, class Flags>
 KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const StencilData<Space>& data, LocalIndex face,
                                                         const Law& law, const Correction& correction, Flags flags, Real time) {
@@ -90,12 +95,18 @@ struct AffineFlux {
 };
 
 /// @brief Converts a boundary gradient relation into an integrated outward flux.
-/// @tparam CorrectionOnly True to subtract the base flux with zero correction. The slope must stay fixed.
+/// @tparam CorrectionOnly True to subtract the zero-correction base flux and verify the owner slope is unchanged.
 /// @tparam Real Arithmetic type of the face flux.
 /// @tparam Condition Boundary condition that supplies the affine normal-gradient relation.
 /// @tparam Law Diffusion law with a local face coefficient provider.
 /// @tparam Correction Policy supplying the boundary reconstruction increment.
 /// @tparam Flags Writable device view for the current assembly batch.
+/// @param c Boundary face context and evaluation time.
+/// @param condition Condition assigned to this boundary patch.
+/// @param law Diffusion law providing the face coefficient and outward flux formula.
+/// @param correction Policy returning the explicit tangential correction on this face.
+/// @param flags Shared batch diagnostics.
+/// @return Integrated outward flux coefficients `owner * phi_owner + constant`; zeros on error.
 template<bool CorrectionOnly = false, class Real, class Condition, class Law, class Correction, class Flags>
 KOKKOS_INLINE_FUNCTION AffineFlux<Real> boundary_flux(const boundary::FaceContext<Real>& c,
                                                       const Condition& condition, const Law& law, 

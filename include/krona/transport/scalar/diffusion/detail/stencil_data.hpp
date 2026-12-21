@@ -79,6 +79,7 @@ struct StencilData {
     /// @tparam Corrected True when the caller also projects a face gradient.
     /// @param face Local ID of a face between two real cells.
     /// @param time Evaluation time for custom coefficient and correction providers.
+    /// @return Context, two-point `area / distance`, and optional nonorthogonal area vector.
     template<class Real, bool Corrected>
     KOKKOS_INLINE_FUNCTION InteriorMetrics<Real> interior(LocalIndex face, Real time) const {
         using MetricReal = std::common_type_t<Real, GeometryReal>;
@@ -121,6 +122,7 @@ struct StencilData {
 private:
     /// @brief Reports whether the requested metric is cached.
     /// @param metric Bit identifying an auxiliary geometry array.
+    /// @return True when the bit is set in `cached`.
     KOKKOS_INLINE_FUNCTION bool has(mesh::AuxGeomType metric) const {
         return (static_cast<std::uint64_t>(cached) & static_cast<std::uint64_t>(metric)) != 0;
     }
@@ -128,6 +130,7 @@ private:
     /// @brief Reads one cell centroid in the requested arithmetic type.
     /// @tparam Real Floating-point type for the returned coordinates.
     /// @param i Local cell index.
+    /// @return Cell centroid vector in `Real`.
     template<class Real>
     KOKKOS_INLINE_FUNCTION math::Vector3<Real> cell_centre(std::size_t i) const {
         return {cell_x(i), cell_y(i), cell_z(i)};

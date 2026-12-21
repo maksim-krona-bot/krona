@@ -15,7 +15,11 @@ static_assert(CHAR_BIT == 8, "KRONA MPI requires 8-bit bytes");
 
 namespace detail {
 
-// Canonical fixed-width handles also cover their fundamental-type aliases.
+/// @brief Prefers fixed-width MPI integer handles when `T` matches a standard exact-width alias.
+/// @details Falls back to the fundamental MPI handle `native` if no exact-width type matches `T`.
+/// @tparam T Unqualified fundamental integer type.
+/// @param native Fundamental `MPI_Datatype` corresponding to `T`.
+/// @return Canonical predefined `MPI_Datatype` handle.
 template<class T>
 [[nodiscard]] inline MPI_Datatype integer_datatype(MPI_Datatype native) noexcept {
 #ifdef INT8_MAX
@@ -61,6 +65,10 @@ template<class T>
     return native;
 }
 
+/// @brief Specializations map supported unqualified C++ types to predefined `MPI_Datatype` handles.
+/// @details Integer specializations use fundamental types (never fixed-width aliases) to avoid duplicate
+///          specializations on platforms where aliases share a fundamental type.
+/// @tparam T Unqualified C++ scalar, `std::byte`, `bool`, or `std::complex` type.
 template<class T>
 struct datatype_map {};
 
@@ -110,7 +118,11 @@ KRONA_MPI_DETAIL_MAP(std::complex<long double>, MPI_CXX_LONG_DOUBLE_COMPLEX)
 
 } // namespace detail
 
-// Const and references are normalized; volatile and unmapped types are rejected.
+/// @brief Types with a predefined `MPI_Datatype` mapping via `datatype<T>()`.
+/// @details Strips top-level `const` and references; rejects `volatile` and unmapped types.
+///          Supports `char`, `wchar_t`, `std::byte`, signed/unsigned integers, floating-point types,
+///          and—when provided by the MPI header—`bool` and `std::complex` of `float`, `double`, or `long double`.
+/// @tparam T Candidate value type (may be `const`- or reference-qualified).
 template<class T>
 concept MpiDatatype =
     !std::is_volatile_v<std::remove_reference_t<T>> &&
@@ -118,8 +130,12 @@ concept MpiDatatype =
         { detail::datatype_map<std::remove_cvref_t<T>>::get() } noexcept -> std::same_as<MPI_Datatype>;
     };
 
-// Return a borrowed predefined handle; never commit or free it.
-// Make MPI calls with it only while MPI is active; valid MPI_Op is a separate rule.
+/// @brief Returns the predefined `MPI_Datatype` handle corresponding to `T`.
+/// @details The returned handle is borrowed from MPI—never commit or free it.
+///          Only pass it to MPI calls while MPI is active. Valid `MPI_Op` pairings are checked separately
+///          (see `MpiReduction`).
+/// @tparam T Type satisfying `MpiDatatype`.
+/// @return Borrowed predefined `MPI_Datatype` handle.
 template<MpiDatatype T>
 [[nodiscard]] inline MPI_Datatype datatype() noexcept {
     return detail::datatype_map<std::remove_cvref_t<T>>::get();

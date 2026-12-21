@@ -12,7 +12,10 @@ namespace krona::mpi {
 
 namespace detail {
 
-/// @brief Reports an MPI error and terminates the job.
+/// @brief Reports a failed MPI call and terminates the job (or exits locally if MPI is inactive).
+/// @param error_code Non-`MPI_SUCCESS` return code from the MPI call.
+/// @param operation Short name of the MPI call that failed.
+/// @param where Caller source location reported in the diagnostic.
 [[noreturn]] void mpi_failure(
     int error_code,
     std::string_view operation,
@@ -21,7 +24,11 @@ namespace detail {
 } // namespace detail
 
 /// @brief Checks an MPI return code and terminates the job on failure.
-/// Use MPI_ERRORS_RETURN on the MPI object to receive errors here.
+/// @details Set `MPI_ERRORS_RETURN` on the MPI object so errors are returned here instead of
+///          aborting inside MPI. The fast path is a single comparison against `MPI_SUCCESS`.
+/// @param error_code Return code from an MPI call.
+/// @param operation Short name of the MPI call, printed if `error_code != MPI_SUCCESS`.
+/// @param where Source location reported in the diagnostic.
 inline void check(
     int error_code,
     std::string_view operation,
@@ -32,13 +39,19 @@ inline void check(
     }
 }
 
-/// @brief Reports a fatal error and aborts MPI_COMM_WORLD while MPI is active.
-/// Otherwise exits locally; no stack unwinding or MPI_Finalize is performed.
+/// @brief Prints a fatal error to `stderr` and aborts `MPI_COMM_WORLD` if MPI is active.
+/// @details If MPI is not active (or if `MPI_Abort` returns), exits locally with `std::_Exit(EXIT_FAILURE)`.
+///          Does not unwind the stack or call `MPI_Finalize`.
+/// @param message Error description to print.
+/// @param where Source location reported in the diagnostic.
 [[noreturn]] void fatal(
     std::string_view message,
     std::source_location where = std::source_location::current()) noexcept;
 
-/// @brief Terminates the job when a required condition is not satisfied.
+/// @brief Terminates the job via `fatal()` when `condition` is `false`.
+/// @param condition Condition that must hold.
+/// @param message Error description printed when `condition` is `false`.
+/// @param where Source location reported in the diagnostic.
 inline void require(
     bool condition,
     std::string_view message,
@@ -48,7 +61,13 @@ inline void require(
     }
 }
 
-/// @brief Converts escaping exceptions into a fatal job error.
+/// @brief Runs a callable and turns any escaping exception into a fatal job error.
+/// @details Standard exceptions report `error.what()`; unknown exceptions report a generic message.
+///          Useful at `main()` or MPI boundaries where leaving exceptions uncaught could hang peer ranks.
+/// @tparam Function Zero-argument callable type.
+/// @param function Callable to invoke.
+/// @param where Source location reported if an exception escapes.
+/// @return Whatever `function()` returns.
 template<class Function>
 decltype(auto) guarded(
     Function&& function,
@@ -62,7 +81,12 @@ decltype(auto) guarded(
     }
 }
 
-/// @brief Requires an exact number of entries.
+/// @brief Requires a container's size to equal `expected`, otherwise calls `fatal()`.
+/// @tparam Array Host container or view type providing `size()`.
+/// @param array Container to check.
+/// @param expected Required exact element count.
+/// @param message Error description printed on mismatch.
+/// @param where Source location reported on failure.
 template<class Array>
 inline void require_size(
     const Array& array,
@@ -72,7 +96,12 @@ inline void require_size(
     require(array.size() == expected, message, where);
 }
 
-/// @brief Requires storage for at least the requested number of entries.
+/// @brief Requires a container to have at least `minimum` elements, otherwise calls `fatal()`.
+/// @tparam Array Host container or view type providing `size()`.
+/// @param array Container to check.
+/// @param minimum Required lower bound on element count.
+/// @param message Error description printed when too small.
+/// @param where Source location reported on failure.
 template<class Array>
 inline void require_min_size(
     const Array& array,
@@ -82,7 +111,18 @@ inline void require_min_size(
     require(array.size() >= minimum, message, where);
 }
 
-/// @brief Checks host CSR offsets; does not validate stored indices.
+/// @brief Validates host CSR row offsets against the row count and values array length.
+/// @details Checks `rows < SIZE_MAX`, `offsets.size() == rows + 1`, `offsets[0] == 0`,
+///          and `offsets[rows] == values.size()`. When `CheckMonotonicity` is `true`, also checks
+///          `offsets[row] <= offsets[row + 1]` for every row. Does not inspect stored column indices.
+/// @tparam Offsets Host array or view type providing `size()` and `operator[]` for offset endpoints.
+/// @tparam Values Host container or view type providing `size()`.
+/// @tparam CheckMonotonicity If `true`, verify that offsets are nondecreasing.
+/// @param offsets CSR row-offset array.
+/// @param values CSR value/index array paired with `offsets`.
+/// @param rows Number of rows represented by `offsets`.
+/// @param message Error description printed on failure.
+/// @param where Source location reported on failure.
 template<class Offsets, class Values, bool CheckMonotonicity = false>
 inline void require_csr(
     const Offsets& offsets,
@@ -101,7 +141,18 @@ inline void require_csr(
             require(offsets[row] <= offsets[row + 1], message, where);
 }
 
-/// @brief Checks host offsets;
+/// @brief Validates host peer offset arrays used for neighbor maps (such as halo send/receive maps).
+/// @details Allows an empty `offsets` array when `peers == 0` as long as `entries == 0`.
+///          Otherwise checks `offsets.size() == peers + 1`, `offsets.front() == 0`, and
+///          `offsets.back() == entries`. When `CheckMonotonicity` is `true`, also verifies
+///          nondecreasing order via `std::is_sorted`.
+/// @tparam Offsets Host range type providing `empty()`, `size()`, `front()`, `back()`, `begin()`, and `end()`.
+/// @tparam CheckMonotonicity If `true`, verify that offsets are sorted in nondecreasing order.
+/// @param offsets Offset array indexed by peer.
+/// @param peers Number of peers.
+/// @param entries Expected total entry count referenced by `offsets`.
+/// @param message Error description printed on shape/endpoint mismatch.
+/// @param where Source location reported on failure.
 template<class Offsets, bool CheckMonotonicity = false>
 inline void require_offsets(
     const Offsets& offsets,
@@ -120,7 +171,12 @@ inline void require_offsets(
         mpi::require(std::is_sorted(offsets.begin(), offsets.end()), "Offsets monotonisity failed", where);
 }
 
-/// @brief Returns a product after checking size_t overflow.
+/// @brief Multiplies two `std::size_t` values and calls `fatal()` on overflow.
+/// @param a First factor.
+/// @param b Second factor.
+/// @param message Error description printed on overflow.
+/// @param where Source location reported on failure.
+/// @return Exact product `a * b`.
 [[nodiscard]] inline std::size_t checked_product(
     std::size_t a,
     std::size_t b,

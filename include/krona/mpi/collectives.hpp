@@ -29,27 +29,42 @@ namespace krona::mpi {
 
 /// @brief Supported predefined MPI reduction operations.
 enum class Reduction {
-    sum, product, min, max,
-    logical_and, logical_or, logical_xor,
-    bit_and, bit_or, bit_xor
+    sum,         ///< Element-wise sum (`MPI_SUM`).
+    product,     ///< Element-wise product (`MPI_PROD`).
+    min,         ///< Element-wise minimum (`MPI_MIN`).
+    max,         ///< Element-wise maximum (`MPI_MAX`).
+    logical_and, ///< Logical AND (`MPI_LAND`).
+    logical_or,  ///< Logical OR (`MPI_LOR`).
+    logical_xor, ///< Logical XOR (`MPI_LXOR`).
+    bit_and,     ///< Bitwise AND (`MPI_BAND`).
+    bit_or,      ///< Bitwise OR (`MPI_BOR`).
+    bit_xor      ///< Bitwise XOR (`MPI_BXOR`).
 };
 
 namespace detail {
 
 /// @brief Rejects an empty communicator without querying MPI state.
+/// @param comm Communicator view to validate.
+/// @param where Source location reported on failure.
 inline void collective_comm(CommView comm, std::source_location where) noexcept {
     // The caller guarantees that the borrowed handle remains live.
     require(!comm.is_null(),"Collective requires a live communicator", where);
 }
 
-/// @brief Checks the communicator and asserts the root locally in debug builds.
+/// @brief Validates `comm` and asserts `0 <= root < comm.size()` in debug builds.
+/// @param comm Communicator view to validate.
+/// @param root Root rank index.
+/// @param where Source location reported if `comm` is null.
 inline void collective_root(CommView comm, [[maybe_unused]] int root, std::source_location where) noexcept {
     collective_comm(comm, where);
     // Root agreement across ranks is the caller's responsibility.
     assert(root >= 0 && root < comm.size());
 }
 
-/// @brief Converts an element count to int without silent truncation.
+/// @brief Converts an element count to `int` and aborts if it exceeds `INT_MAX`.
+/// @param count Number of elements (not bytes).
+/// @param where Source location reported on overflow.
+/// @return Count as a nonnegative `int` usable with MPI 3.1 calls.
 [[nodiscard]] inline int collective_count(std::size_t count, std::source_location where) noexcept {
     // MPI 3.1 cannot represent larger per-call counts.
     if (count > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
@@ -58,7 +73,11 @@ inline void collective_root(CommView comm, [[maybe_unused]] int root, std::sourc
     return static_cast<int>(count);
 }
 
-/// @brief Computes an expected buffer size for debug assertions without overflow.
+/// @brief Computes `count * comm.size()` for debug assertions, aborting on `std::size_t` overflow.
+/// @param comm Live non-empty communicator.
+/// @param count Elements per peer.
+/// @param where Source location reported on overflow.
+/// @return Total expected element count across all ranks in `comm`.
 [[nodiscard]] inline std::size_t collective_product(CommView comm, std::size_t count, std::source_location where) noexcept {
     // collective_comm() has already ensured a nonempty communicator.
     const std::size_t peers = static_cast<std::size_t>(comm.size());
@@ -68,7 +87,14 @@ inline void collective_root(CommView comm, [[maybe_unused]] int root, std::sourc
     return count * peers;
 }
 
-/// @brief Tests buffer overlap for local debug assertions.
+/// @brief Tests whether two contiguous spans overlap in memory (for local debug assertions).
+/// @tparam S Element type of `send`.
+/// @tparam NS Static extent of `send`.
+/// @tparam R Element type of `recv`.
+/// @tparam NR Static extent of `recv`.
+/// @param send First span.
+/// @param recv Second span.
+/// @return `true` if both spans are non-empty and their byte ranges intersect; `false` otherwise.
 template<class S, std::size_t NS, class R, std::size_t NR>
 [[nodiscard]] bool buffers_overlap(std::span<S, NS> send, std::span<R, NR> recv) noexcept {
     // Empty buffers do not occupy memory.
@@ -78,7 +104,13 @@ template<class S, std::size_t NS, class R, std::size_t NR>
            before(recv.data(), send.data() + send.size());
 }
 
-/// @brief Validates a variable-block layout locally when assertions are enabled.
+/// @brief Validates counts and displacements for a variable-block collective in debug builds.
+/// @details Compiled out when `NDEBUG` is defined. Checks array lengths equal `comm.size()`,
+///          nonnegative entries, and that every non-empty block fits within `[0, capacity]`.
+/// @param comm Live communicator defining the peer count.
+/// @param counts Per-peer element counts.
+/// @param displacements Per-peer starting offsets in elements.
+/// @param capacity Total buffer capacity in elements.
 inline void collective_layout(
     [[maybe_unused]] CommView comm,
     [[maybe_unused]] std::span<const int> counts,
@@ -99,12 +131,22 @@ inline void collective_layout(
 #endif
 }
 
+/// @brief True for integral types permitted in numeric, logical, and bitwise MPI reductions.
+/// @tparam T Unqualified candidate type (excludes `bool`, `char`, and `wchar_t`).
 template<class T> inline constexpr bool reduction_integer =
     std::is_integral_v<T> && !std::same_as<T, bool> && !std::same_as<T, char> && !std::same_as<T, wchar_t>;
+
+/// @brief True when `T` is a `std::complex` specialization.
+/// @tparam T Unqualified candidate type.
 template<class T> inline constexpr bool reduction_complex = false;
+/// @brief Specialization matching `std::complex<T>`.
+/// @tparam T Underlying real component type.
 template<class T> inline constexpr bool reduction_complex<std::complex<T>> = true;
 
 // These checks run at compile time and add no runtime work.
+/// @brief Compile-time compatibility predicate between a `Reduction` operation and a C++ type.
+/// @tparam Op Predefined reduction operation.
+/// @tparam T Value type (cvref qualifiers are stripped).
 template<Reduction Op, class T>
 inline constexpr bool reduction_supported = [] {
     using U = std::remove_cvref_t<T>;
@@ -123,7 +165,9 @@ inline constexpr bool reduction_supported = [] {
     }
 }();
 
-/// @brief Maps a compile-time reduction choice to its MPI operation.
+/// @brief Maps a compile-time `Reduction` enumerator to its predefined `MPI_Op` handle.
+/// @tparam Op Reduction operation to convert.
+/// @return Borrowed predefined `MPI_Op` handle.
 template<Reduction Op>
 [[nodiscard]] MPI_Op reduction_operation() noexcept {
     // Only the selected operation is compiled into the wrapper.
@@ -139,7 +183,18 @@ template<Reduction Op>
     else return MPI_BXOR;
 }
 
-/// @brief Performs one variable-block exchange for a supplied MPI datatype.
+/// @brief Performs one `MPI_Alltoallv` call for a caller-supplied MPI datatype.
+/// @param comm Live intracommunicator.
+/// @param send Source buffer pointer.
+/// @param send_size Source buffer capacity in elements (used by debug layout checks).
+/// @param send_counts Number of elements sent to each rank.
+/// @param send_displacements Element offset in `send` for each destination rank.
+/// @param recv Destination buffer pointer.
+/// @param recv_size Destination buffer capacity in elements (used by debug layout checks).
+/// @param recv_counts Number of elements received from each rank.
+/// @param recv_displacements Element offset in `recv` for each source rank.
+/// @param type Committed or predefined `MPI_Datatype` describing one element.
+/// @param where Source location reported on failure.
 inline void alltoallv_buffers(
     CommView comm, const void* send, std::size_t send_size,
     std::span<const int> send_counts, std::span<const int> send_displacements,
@@ -156,10 +211,20 @@ inline void alltoallv_buffers(
 
 } // namespace detail
 
+/// @brief Pairs a `Reduction` operation with a type that supports both MPI transport and that operator.
+/// @details Compatibility by operation (excluding `bool`, `char`, `wchar_t` from integers):
+///          - `sum`, `product`: integers, floating-point types, `std::complex`.
+///          - `min`, `max`: integers, floating-point types.
+///          - `logical_and`, `logical_or`, `logical_xor`: integers, `bool`.
+///          - `bit_and`, `bit_or`, `bit_xor`: integers, `std::byte`.
+/// @tparam Op Predefined reduction operation.
+/// @tparam T Element type satisfying `MpiDatatype`.
 template<Reduction Op, class T>
 concept MpiReduction = MpiDatatype<T> && detail::reduction_supported<Op, T>;
 
-/// @brief Synchronizes all participants with one MPI_Barrier.
+/// @brief Synchronizes all ranks in `comm` with one `MPI_Barrier`.
+/// @param comm Live intracommunicator.
+/// @param where Source location reported on failure.
 inline void barrier(
     CommView comm, std::source_location where = std::source_location::current()) noexcept {
     detail::collective_comm(comm, where);
@@ -167,7 +232,14 @@ inline void barrier(
     check(MPI_Barrier(comm.native()), "MPI_Barrier", where);
 }
 
-/// @brief Broadcasts a buffer; all ranks provide matching counts, types and root.
+/// @brief Broadcasts a contiguous buffer from `root` to all ranks in `comm`.
+/// @details All ranks must pass matching element count, type `T`, and `root`. Empty buffers are allowed.
+/// @tparam T Non-`const` element type satisfying `MpiDatatype`.
+/// @tparam N Static extent of `buffer` (or `std::dynamic_extent`).
+/// @param comm Live intracommunicator.
+/// @param buffer Input on `root`, output on all other ranks.
+/// @param root Sending rank index in `[0, comm.size())`.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t N> requires (!std::is_const_v<T>)
 void broadcast(
     CommView comm, std::span<T, N> buffer, int root = 0,
@@ -179,7 +251,12 @@ void broadcast(
           "MPI_Bcast", where);
 }
 
-/// @brief Broadcasts one scalar from the selected root.
+/// @brief Broadcasts a single scalar from `root` to all ranks in `comm`.
+/// @tparam T Non-`const` scalar type satisfying `MpiDatatype`.
+/// @param comm Live intracommunicator.
+/// @param value Value to send on `root`; overwritten with the broadcast value on all other ranks.
+/// @param root Sending rank index in `[0, comm.size())`.
+/// @param where Source location reported on failure.
 template<MpiDatatype T> requires (!std::is_const_v<T>)
 void broadcast(
     CommView comm, T& value, int root = 0,
@@ -188,7 +265,17 @@ void broadcast(
     broadcast(comm, std::span<T>{&value, 1}, root, where);
 }
 
-/// @brief Reduces equal-sized separate buffers into a result on every rank.
+/// @brief Reduces equal-sized separate buffers across `comm` and stores the result on every rank.
+/// @details `send` and `recv` must have the same size and must not overlap; use `allreduce_in_place()`
+///          for a single shared buffer.
+/// @tparam Op Reduction operation.
+/// @tparam T Element type satisfying `MpiReduction<Op, T>`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Input buffer contributed by this rank.
+/// @param recv Output buffer receiving the element-wise reduction on every rank.
+/// @param where Source location reported on failure.
 template<Reduction Op, MpiDatatype T, std::size_t NS, std::size_t NR>
     requires MpiReduction<Op, T>
 void allreduce(
@@ -204,7 +291,13 @@ void allreduce(
           "MPI_Allreduce", where);
 }
 
-/// @brief Reduces one scalar and returns the result on every rank.
+/// @brief Reduces a single scalar across `comm` and returns the result on every rank.
+/// @tparam Op Reduction operation.
+/// @tparam T Scalar type satisfying `MpiReduction<Op, T>`.
+/// @param comm Live intracommunicator.
+/// @param value Local value contributed by this rank.
+/// @param where Source location reported on failure.
+/// @return Reduced value across all ranks in `comm`.
 template<Reduction Op, MpiDatatype T> requires MpiReduction<Op, T>
 [[nodiscard]] T allreduce(
     CommView comm, T value,
@@ -215,7 +308,13 @@ template<Reduction Op, MpiDatatype T> requires MpiReduction<Op, T>
     return result;
 }
 
-/// @brief Replaces a buffer with its element-wise reduction on every rank.
+/// @brief Reduces `buffer` element-wise across `comm` in place using `MPI_IN_PLACE`.
+/// @tparam Op Reduction operation.
+/// @tparam T Non-`const` element type satisfying `MpiReduction<Op, T>`.
+/// @tparam N Static extent of `buffer`.
+/// @param comm Live intracommunicator.
+/// @param buffer Input values on entry; replaced with reduced values on every rank.
+/// @param where Source location reported on failure.
 template<Reduction Op, MpiDatatype T, std::size_t N>
     requires MpiReduction<Op, T> && (!std::is_const_v<T>)
 void allreduce_in_place(
@@ -229,7 +328,18 @@ void allreduce_in_place(
           "MPI_Allreduce(in place)", where);
 }
 
-/// @brief Reduces into root's receive buffer; other ranks may pass an empty span.
+/// @brief Reduces separate buffers across `comm` into `recv` on `root`.
+/// @details On `root`, `recv` must match `send.size()` and must not overlap `send`.
+///          Non-root ranks may pass an empty `recv` span.
+/// @tparam Op Reduction operation.
+/// @tparam T Element type satisfying `MpiReduction<Op, T>`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Input buffer contributed by this rank.
+/// @param recv Output buffer (significant only on `root`).
+/// @param root Receiving rank index in `[0, comm.size())`.
+/// @param where Source location reported on failure.
 template<Reduction Op, MpiDatatype T, std::size_t NS, std::size_t NR>
     requires MpiReduction<Op, T>
 void reduce(
@@ -247,7 +357,14 @@ void reduce(
           "MPI_Reduce", where);
 }
 
-/// @brief Returns the reduced scalar on root and nullopt elsewhere.
+/// @brief Reduces a single scalar across `comm` onto `root`.
+/// @tparam Op Reduction operation.
+/// @tparam T Scalar type satisfying `MpiReduction<Op, T>`.
+/// @param comm Live intracommunicator.
+/// @param value Local value contributed by this rank.
+/// @param root Receiving rank index in `[0, comm.size())`.
+/// @param where Source location reported on failure.
+/// @return Reduced value on `root`, or `std::nullopt` on all other ranks.
 template<Reduction Op, MpiDatatype T> requires MpiReduction<Op, T>
 [[nodiscard]] std::optional<T> reduce(
     CommView comm, T value, int root = 0,
@@ -259,7 +376,15 @@ template<Reduction Op, MpiDatatype T> requires MpiReduction<Op, T>
     return std::nullopt;
 }
 
-/// @brief Gathers equal-sized blocks in rank order on every participant.
+/// @brief Gathers equal-sized blocks from every rank in rank order onto every rank.
+/// @details `recv.size()` must equal `send.size() * comm.size()`, and buffers must not overlap.
+/// @tparam T Element type satisfying `MpiDatatype`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Block contributed by this rank.
+/// @param recv Output buffer receiving one block per rank in rank order.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t NS, std::size_t NR>
 void allgather(
     CommView comm, std::span<T, NS> send, std::span<std::remove_const_t<T>, NR> recv,
@@ -273,7 +398,18 @@ void allgather(
                         datatype<T>(), comm.native()), "MPI_Allgather", where);
 }
 
-/// @brief Gathers variable-sized blocks into disjoint receive regions.
+/// @brief Gathers variable-sized blocks from every rank onto every rank.
+/// @details Receive regions described by `recv_counts` and `recv_displacements` must be disjoint
+///          and must not overlap `send`. All counts and displacements are in elements.
+/// @tparam T Element type satisfying `MpiDatatype`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Block contributed by this rank (`send.size()` must match `recv_counts[comm.rank()]`).
+/// @param recv Output buffer receiving all ranks' blocks.
+/// @param recv_counts Number of elements received from each rank (`size() == comm.size()`).
+/// @param recv_displacements Starting element offset in `recv` for each rank (`size() == comm.size()`).
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t NS, std::size_t NR>
 void allgatherv(
     CommView comm, std::span<T, NS> send, std::span<std::remove_const_t<T>, NR> recv,
@@ -290,7 +426,16 @@ void allgatherv(
                          comm.native()), "MPI_Allgatherv", where);
 }
 
-/// @brief Exchanges equal-sized blocks; count is the number of elements per peer.
+/// @brief Exchanges equal-sized blocks between every pair of ranks in `comm`.
+/// @details Both `send` and `recv` must hold `count * comm.size()` elements and must not overlap.
+/// @tparam T Element type satisfying `MpiDatatype`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Contiguous array of `comm.size()` outgoing blocks, one per destination rank.
+/// @param recv Contiguous array of `comm.size()` incoming blocks, one per source rank.
+/// @param count Number of elements exchanged with each peer.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t NS, std::size_t NR>
 void alltoall(
     CommView comm, std::span<T, NS> send, std::span<std::remove_const_t<T>, NR> recv,
@@ -305,7 +450,14 @@ void alltoall(
                        mpi_count, datatype<T>(), comm.native()), "MPI_Alltoall", where);
 }
 
-/// @brief Exchanges equal-sized blocks in place on every rank.
+/// @brief Exchanges equal-sized blocks between every pair of ranks in place (`MPI_IN_PLACE`).
+/// @details `buffer` must hold `count * comm.size()` elements.
+/// @tparam T Non-`const` element type satisfying `MpiDatatype`.
+/// @tparam N Static extent of `buffer`.
+/// @param comm Live intracommunicator.
+/// @param buffer Outgoing blocks on entry; overwritten with incoming blocks on return.
+/// @param count Number of elements exchanged with each peer.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t N> requires (!std::is_const_v<T>)
 void alltoall_in_place(
     CommView comm, std::span<T, N> buffer, std::size_t count = 1,
@@ -318,7 +470,20 @@ void alltoall_in_place(
                        datatype<T>(), comm.native()), "MPI_Alltoall(in place)", where);
 }
 
-/// @brief Exchanges variable blocks with matching pairwise counts and disjoint outputs.
+/// @brief Exchanges variable-sized blocks across `comm` with one `MPI_Alltoallv`.
+/// @details Pairwise send/receive counts must agree across ranks. Receive regions must be disjoint
+///          and must not overlap `send`. All counts and displacements are in elements.
+/// @tparam T Element type satisfying `MpiDatatype`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Outgoing buffer.
+/// @param send_counts Number of elements sent to each rank.
+/// @param send_displacements Element offset in `send` for each destination rank.
+/// @param recv Incoming buffer.
+/// @param recv_counts Number of elements received from each rank.
+/// @param recv_displacements Element offset in `recv` for each source rank.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t NS, std::size_t NR>
 void alltoallv(
     CommView comm, std::span<T, NS> send,
@@ -334,7 +499,16 @@ void alltoallv(
                              datatype<T>(), where);
 }
 
-/// @brief Exchanges variable blocks in place; counts must be pairwise symmetric.
+/// @brief Exchanges variable-sized blocks in place using `MPI_IN_PLACE`.
+/// @details Counts must be pairwise symmetric between ranks; `counts` and `displacements` describe
+///          both the outgoing and incoming layout.
+/// @tparam T Non-`const` element type satisfying `MpiDatatype`.
+/// @tparam N Static extent of `buffer`.
+/// @param comm Live intracommunicator.
+/// @param buffer Shared send/receive buffer.
+/// @param counts Symmetric per-peer element counts.
+/// @param displacements Per-peer element offsets in `buffer`.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, std::size_t N> requires (!std::is_const_v<T>)
 void alltoallv_in_place(
     CommView comm, std::span<T, N> buffer,
@@ -348,17 +522,24 @@ void alltoallv_in_place(
           "MPI_Alltoallv(in place)", where);
 }
 
-// Raw records require identical ABI/representation and no process-local pointers.
+/// @brief Struct/class type safe to exchange as raw contiguous bytes (`sizeof(T)` `MPI_BYTE`s).
+/// @details Requires identical ABI and memory representation on all ranks and no process-local pointers.
+///          Must be a non-cv-qualified, trivially copyable, standard-layout class type.
+/// @tparam T Candidate record type.
 template<class T>
 concept RawRecord = std::is_class_v<T> && std::is_trivially_copyable_v<T> &&
     std::is_standard_layout_v<T> && !std::is_const_v<T> && !std::is_volatile_v<T>;
 
-/// @brief Owns a reusable byte datatype for a raw record; creation and freeing are local.
-/// The datatype must be destroyed before MPI_Finalize.
+/// @brief Owns a committed contiguous byte `MPI_Datatype` covering `sizeof(T)` bytes.
+/// @details Creation and freeing are local MPI calls (no communicator required).
+///          Reuse one instance across repeated exchanges and destroy or `close()` it before `MPI_Finalize`.
+/// @tparam T Record type satisfying `RawRecord`.
 template<RawRecord T>
 class RecordDatatype final {
 public:
-    /// @brief Creates a committed datatype covering exactly sizeof(T) bytes.
+    /// @brief Creates and commits a contiguous `sizeof(T)`-byte datatype.
+    /// @details MPI must be active and `sizeof(T)` must fit in `int`.
+    /// @param where Source location reported on failure.
     explicit RecordDatatype(
         std::source_location where = std::source_location::current()) noexcept {
         // Datatypes are local MPI resources and need no communicator.
@@ -369,7 +550,7 @@ public:
         check(MPI_Type_commit(&type_), "MPI_Type_commit(record)", where);
     }
 
-    /// @brief Frees the owned datatype locally.
+    /// @brief Frees the committed datatype locally via `close()`.
     ~RecordDatatype() noexcept {
         // Empty and moved-from objects do not enter MPI.
         close();
@@ -381,7 +562,8 @@ public:
     /// @brief Datatype ownership cannot be copy-assigned.
     RecordDatatype& operator=(const RecordDatatype&) = delete;
 
-    /// @brief Transfers ownership locally and leaves the source empty.
+    /// @brief Transfers ownership locally and leaves `other` empty.
+    /// @param other Source owner to move from.
     RecordDatatype(RecordDatatype&& other) noexcept
         : type_(std::exchange(other.type_, MPI_DATATYPE_NULL)) {
         // The committed MPI datatype itself remains unchanged.
@@ -390,7 +572,9 @@ public:
     /// @brief Datatype ownership cannot be move-assigned.
     RecordDatatype& operator=(RecordDatatype&&) = delete;
 
-    /// @brief Borrows the committed datatype handle.
+    /// @brief Borrows the committed `MPI_Datatype` handle; aborts if this owner is empty.
+    /// @param where Source location reported if empty.
+    /// @return Borrowed `MPI_Datatype` handle.
     [[nodiscard]] MPI_Datatype native(
         std::source_location where = std::source_location::current()) const & noexcept {
         // Reject use of an empty or moved-from owner.
@@ -398,10 +582,12 @@ public:
         return type_;
     }
 
-    /// @brief Prevents borrowing from a temporary owner.
+    /// @brief Prevents borrowing a handle from a temporary owner.
     MPI_Datatype native(std::source_location = std::source_location::current()) const && = delete;
 
-    /// @brief Frees the datatype locally; an empty owner is a no-op.
+    /// @brief Frees the committed datatype locally; no-op if already empty.
+    /// @details Aborts if a non-empty datatype is closed after MPI has shut down.
+    /// @param where Source location reported on failure.
     void close(std::source_location where = std::source_location::current()) noexcept  {
         if (type_ == MPI_DATATYPE_NULL) return;
         // Do not free a datatype after MPI has shut down.
@@ -410,10 +596,24 @@ public:
     }
 
 private:
-    MPI_Datatype type_ = MPI_DATATYPE_NULL;
+    MPI_Datatype type_ = MPI_DATATYPE_NULL; ///< Owned committed handle, or `MPI_DATATYPE_NULL` when empty.
 };
 
-/// @brief Exchanges raw records with a previously committed record datatype.
+/// @brief Exchanges variable-sized arrays of raw records using a reusable `RecordDatatype`.
+/// @details All counts and displacements are measured in records (not bytes). Pairwise counts must
+///          agree across ranks, and `send` must not overlap `recv`.
+/// @tparam T Record type whose unqualified form satisfies `RawRecord`.
+/// @tparam NS Static extent of `send`.
+/// @tparam NR Static extent of `recv`.
+/// @param comm Live intracommunicator.
+/// @param send Outgoing record buffer.
+/// @param send_counts Number of records sent to each rank.
+/// @param send_displacements Record offset in `send` for each destination rank.
+/// @param recv Incoming record buffer.
+/// @param recv_counts Number of records received from each rank.
+/// @param recv_displacements Record offset in `recv` for each source rank.
+/// @param record_type Committed datatype covering `sizeof(std::remove_const_t<T>)` bytes.
+/// @param where Source location reported on failure.
 template<class T, std::size_t NS, std::size_t NR> requires RawRecord<std::remove_const_t<T>>
 void alltoallv(
     CommView comm, std::span<T, NS> send,
@@ -430,18 +630,21 @@ void alltoallv(
                              record_type.native(where), where);
 }
 
-/// @brief Reuses metadata capacity for packed exchanges; use one workspace per active call.
-/// Returned views expire when the corresponding storage changes or is destroyed.
+/// @brief Reusable metadata buffers for `alltoallv_packed()`.
+/// @details Use one workspace per active call. Views returned by `received_counts()` and
+///          `received_displacements()` stay valid until the next exchange modifies or destroys the workspace.
 struct AlltoallvWorkspace final {
-    std::vector<int> send_counts;
-    std::vector<int> recv_counts;
-    std::vector<int> send_displacements;
-    std::vector<int> recv_displacements;
+    std::vector<int> send_counts;        ///< Snapshot of outgoing counts passed to the last call.
+    std::vector<int> recv_counts;        ///< Incoming counts received from each peer in the last call.
+    std::vector<int> send_displacements; ///< Packed element/record offsets computed for `send`.
+    std::vector<int> recv_displacements; ///< Packed element/record offsets computed for `recv`.
 
-    /// @brief Borrows the receive counts from the last packed exchange.
+    /// @brief Borrows the per-peer receive counts from the last packed exchange.
+    /// @return Read-only view of `recv_counts`.
     [[nodiscard]] std::span<const int> received_counts() const & noexcept { return recv_counts; }
 
-    /// @brief Borrows the receive displacements from the last packed exchange.
+    /// @brief Borrows the per-peer receive displacements from the last packed exchange.
+    /// @return Read-only view of `recv_displacements`.
     [[nodiscard]] std::span<const int> received_displacements() const & noexcept { return recv_displacements; }
 
     /// @brief Prevents borrowing metadata from a temporary workspace.
@@ -453,7 +656,13 @@ struct AlltoallvWorkspace final {
 
 namespace detail {
 
-/// @brief Builds packed offsets and returns the total number of elements.
+/// @brief Computes contiguous packed displacements from per-peer counts and returns the total size.
+/// @details Aborts on negative counts, displacements exceeding MPI 3.1 `INT_MAX`, or `std::size_t` overflow.
+///          Entries with count `0` receive displacement `0`.
+/// @param counts Per-peer element or record counts.
+/// @param displacements Output offsets (must match `counts.size()`).
+/// @param where Source location reported on error.
+/// @return Sum of all counts.
 inline std::size_t packed_offsets(
     std::span<const int> counts, std::span<int> displacements,
     std::source_location where) noexcept {
@@ -479,7 +688,19 @@ inline std::size_t packed_offsets(
     return total;
 }
 
-/// @brief Exchanges counts, allocates receive storage and transfers packed data.
+/// @brief Shared implementation for `alltoallv_packed()`: exchanges counts, resizes `recv`, and transfers data.
+/// @details Runs one `MPI_Alltoall` for counts and one `MPI_Alltoallv` for data, with no extra status
+///          collective. Any allocation exception calls `fatal()` immediately so peers do not deadlock.
+/// @tparam T Element or record type.
+/// @tparam Allocator Allocator used by the destination `std::vector`.
+/// @tparam N Static extent of `send`.
+/// @param comm Live intracommunicator.
+/// @param counts Per-peer outgoing counts (`size() == comm.size()`), summing to `send.size()`.
+/// @param send Packed outgoing buffer (must not overlap `recv` or `workspace` vectors).
+/// @param recv Destination vector, resized to match the total incoming count.
+/// @param workspace Reusable metadata buffers updated with send/receive counts and displacements.
+/// @param type Predefined or committed `MPI_Datatype` describing one element or record.
+/// @param where Source location reported on failure.
 template<class T, class Allocator, std::size_t N>
 void packed_exchange(
     CommView comm, std::span<const int> counts, std::span<T, N> send,
@@ -528,8 +749,18 @@ void packed_exchange(
 
 } // namespace detail
 
-/// @brief Exchanges packed blocks, resizes recv and retains receive metadata.
-/// Performs one counts Alltoall and one data Alltoallv; no status collectives.
+/// @brief Exchanges packed variable-sized blocks, resizing `recv` and keeping receive metadata in `workspace`.
+/// @details Performs one `MPI_Alltoall` for counts and one `MPI_Alltoallv` for data, with no extra
+///          status collective. Excludes `bool` because `std::vector<bool>` does not expose contiguous storage.
+/// @tparam T Element type satisfying `MpiDatatype` (not `bool`).
+/// @tparam Allocator Allocator for `recv`.
+/// @tparam N Static extent of `send`.
+/// @param comm Live intracommunicator.
+/// @param counts Per-peer outgoing element counts (`size() == comm.size()`), summing to `send.size()`.
+/// @param send Packed outgoing buffer.
+/// @param recv Output vector resized to total incoming elements.
+/// @param workspace Reusable metadata buffers retaining receive counts and displacements.
+/// @param where Source location reported on failure.
 template<MpiDatatype T, class Allocator, std::size_t N> requires (!std::same_as<std::remove_const_t<T>, bool>)
 void alltoallv_packed(
     CommView comm, std::span<const int> counts, std::span<T, N> send,
@@ -539,7 +770,19 @@ void alltoallv_packed(
     detail::packed_exchange(comm, counts, send, recv, workspace, datatype<T>(), where);
 }
 
-/// @brief Exchanges packed raw records using reusable datatype and metadata storage.
+/// @brief Exchanges packed variable-sized raw records using a reusable `RecordDatatype` and `AlltoallvWorkspace`.
+/// @details Performs one `MPI_Alltoall` for record counts and one `MPI_Alltoallv` for data, with no extra
+///          status collective. Counts and displacements are in records (each `sizeof(T)` bytes).
+/// @tparam T Record type whose unqualified form satisfies `RawRecord`.
+/// @tparam Allocator Allocator for `recv`.
+/// @tparam N Static extent of `send`.
+/// @param comm Live intracommunicator.
+/// @param counts Per-peer outgoing record counts (`size() == comm.size()`), summing to `send.size()`.
+/// @param send Packed outgoing record buffer.
+/// @param recv Output vector resized to total incoming records.
+/// @param workspace Reusable metadata buffers retaining receive counts and displacements.
+/// @param record_type Committed datatype covering `sizeof(std::remove_const_t<T>)` bytes.
+/// @param where Source location reported on failure.
 template<class T, class Allocator, std::size_t N> requires RawRecord<std::remove_const_t<T>>
 void alltoallv_packed(
     CommView comm, std::span<const int> counts, std::span<T, N> send,

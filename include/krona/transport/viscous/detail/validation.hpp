@@ -8,6 +8,14 @@
 
 namespace krona::transport::viscous::detail {
 
+/// @brief Checks BSR block width (5x5), memory accessibility, and entry-map extents.
+/// @tparam Exec Kokkos execution space that will write the matrix blocks.
+/// @tparam Blocks Writable rank-3 block view.
+/// @tparam Entries Face/row-to-entry index map.
+/// @tparam Sizes Local mesh sizes struct.
+/// @param blocks Matrix block storage to check.
+/// @param entries Index map matching the local mesh.
+/// @param sizes Local mesh counts (`n_own`, `n_inner_faces`, `n_internal_faces`).
 template<class Exec, class Blocks, class Entries, class Sizes>
 void validate_target(const Blocks& blocks, const Entries& entries, const Sizes& sizes) {
     using Value = typename Blocks::value_type;
@@ -21,6 +29,10 @@ void validate_target(const Blocks& blocks, const Entries& entries, const Sizes& 
                  "Viscous: Jacobian target does not match the mesh");
 }
 
+/// @brief Resolves and checks a half-open inner-face range (`end == -1` selects through `count`).
+/// @param faces Requested inner-face interval.
+/// @param count Number of local inner faces (`n_inner_faces`).
+/// @return Validated half-open face interval.
 inline FaceRange inner_range(FaceRange faces, LocalIndex count) {
     if (faces.end == -1) faces.end = count;
     mpi::require(faces.begin >= 0 && faces.end >= faces.begin && faces.end <= count,
@@ -28,6 +40,13 @@ inline FaceRange inner_range(FaceRange faces, LocalIndex count) {
     return faces;
 }
 
+/// @brief Checks boundary model traits, execution instance agreement, finite `time`, and shared mesh geometry.
+/// @tparam Plan Operator plan type borrowed by the viscous operator.
+/// @tparam Boundary Physical boundary manager type.
+/// @tparam R Scalar type of the evaluation time.
+/// @param plan Viscous/Euler operator plan serving as reference.
+/// @param boundary Finalized boundary manager to check.
+/// @param time Evaluation time for boundary profiles.
 template<class Plan, class Boundary, class R>
 void validate_boundary(const Plan& plan, const Boundary& boundary, R time) {
     static_assert(Boundary::model_type::compressible && Boundary::model_type::thermal);

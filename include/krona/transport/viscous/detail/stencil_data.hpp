@@ -7,6 +7,7 @@
 namespace krona::transport::viscous::detail {
 
 /// @brief Geometry of an inner face oriented from owner to neighbour.
+/// @tparam R Floating-point type of the geometry metrics.
 template<class R>
 struct InnerGeometry {
     Vector<R> normal;     ///< Unit normal pointing from owner to neighbour.
@@ -17,17 +18,24 @@ struct InnerGeometry {
 };
 
 /// @brief Borrows the device geometry and adjacency used by the owned-row kernels.
+/// @tparam Space Kokkos memory space holding the mesh arrays.
 template<class Space>
 struct StencilData {
-    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;
-    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;
-    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>;
+    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;    ///< Borrowed local-ID array.
+    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;  ///< Borrowed cell-to-face offsets.
+    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>; ///< Borrowed geometric array.
 
-    Index owner, neighbour, faces;
-    Offset offsets;
-    Metric area, nx, ny, nz;
-    Metric cell_x, cell_y, cell_z, face_x, face_y, face_z;
+    Index owner, neighbour, faces;                           ///< Face owner/neighbour IDs and flattened cell-to-face list.
+    Offset offsets;                                          ///< Start offset of each owned cell's face list, plus final end.
+    Metric area, nx, ny, nz;                                 ///< Face areas and owner-to-neighbour unit normals.
+    Metric cell_x, cell_y, cell_z, face_x, face_y, face_z;   ///< Cell and face centroid coordinates.
 
+    /// @brief Computes normal, connection, skew displacement, projected height, and owner weight for an inner face.
+    /// @tparam R Floating-point type of the returned metrics.
+    /// @param face Local inner face index.
+    /// @param left Owner cell index.
+    /// @param right Neighbour cell index.
+    /// @return `InnerGeometry<R>` (default-initialized with zero height if geometry is degenerate).
     template<class R>
     KOKKOS_INLINE_FUNCTION InnerGeometry<R> inner_geometry(std::size_t face, std::size_t left,
                                                            std::size_t right) const {
@@ -47,6 +55,11 @@ struct StencilData {
     }
 };
 
+/// @brief Captures the mesh and connectivity views needed by inner viscous kernels.
+/// @tparam Space Kokkos memory space shared by the mesh and connectivity.
+/// @param mesh Device mesh view with cell/face geometry and owner/neighbour arrays.
+/// @param connectivity `CellFaces` adjacency for the same mesh.
+/// @return `StencilData` borrowing those views.
 template<class Space>
 auto stencil_data(mesh::device::MeshView<Space> mesh, mesh::device::AuxConnectivityView<Space> connectivity) {
     const auto& g = mesh.geometry;
@@ -56,23 +69,38 @@ auto stencil_data(mesh::device::MeshView<Space> mesh, mesh::device::AuxConnectiv
         g.cell_centroid_z, g.face_centroid_x, g.face_centroid_y, g.face_centroid_z};
 }
 
-/// @brief Reads the p,u,v,w,T pack and gradients laid out as 3*primitive + axis.
+/// @brief Reads the `p, u, v, w, T` pack and gradients laid out as `3 * primitive + axis`.
+/// @tparam Values Five-component primitive pack type.
+/// @tparam Derivatives Fifteen-component gradient pack type.
 template<class Values, class Derivatives>
 struct Fields {
-    Values values;
-    Derivatives derivatives;
+    Values values;           ///< Readable 5-component primitive pack `(p, u, v, w, T)`.
+    Derivatives derivatives; ///< Readable 15-component gradient pack (`3 * primitive + axis`).
 
+    /// @brief Reads one cell's primitive state in `R`.
+    /// @tparam R Scalar type of the returned primitive state.
+    /// @param cell Local cell index.
+    /// @return Primitive state `(p, u, v, w, T)` at `cell`.
     template<class R>
     KOKKOS_INLINE_FUNCTION State<R> state(std::size_t cell) const {
         return transport::detail::read_primitive<R>(values, cell);
     }
 
+    /// @brief Reads one cell's velocity and temperature Cartesian gradients in `R`.
+    /// @tparam R Scalar type of the returned gradients.
+    /// @param cell Local cell index.
+    /// @return Gradients of `u, v, w, T` at `cell`.
     template<class R>
     KOKKOS_INLINE_FUNCTION Gradients<R> gradients(std::size_t cell) const {
         return {gradient<R>(cell, 3), gradient<R>(cell, 6), gradient<R>(cell, 9), gradient<R>(cell, 12)};
     }
 
 private:
+    /// @brief Reads three consecutive gradient components starting at `first`.
+    /// @tparam R Scalar type of the returned vector.
+    /// @param cell Local cell index.
+    /// @param first Index of the x-derivative component (`3*c`).
+    /// @return Cartesian gradient vector `(d/dx, d/dy, d/dz)`.
     template<class R>
     KOKKOS_INLINE_FUNCTION Vector<R> gradient(std::size_t cell, int first) const {
         return {static_cast<R>(derivatives(cell, first)), static_cast<R>(derivatives(cell, first + 1)),

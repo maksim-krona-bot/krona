@@ -21,15 +21,17 @@ namespace krona::transport::viscous::detail {
 template<bool Jacobian, class Space, class R, class A, class Target, class Inputs,
          class Properties, class EOS, class Flags>
 struct InnerRows {
-    StencilData<Space> stencil;
-    Target target;
-    Inputs inputs; // see stencil_data.hpp for example of ds
-    Properties properties;
-    EOS eos;
-    Flags flags;
-    FaceRange range;
-    R bulk;
+    StencilData<Space> stencil; ///< Borrowed mesh geometry and cell-to-face connectivity.
+    Target target;              ///< Writable 5-component residual pack or BSR block view with entry map.
+    Inputs inputs;              ///< Reader for cell primitive states and Cartesian gradients.
+    Properties properties;      ///< Molecular viscosity and thermal conductivity policy.
+    EOS eos;                    ///< Equation of state used for inner Jacobian conversion to conservative variables.
+    Flags flags;                ///< Writable batch diagnostics.
+    FaceRange range;            ///< Half-open local inner-face interval.
+    R bulk;                     ///< Uniform bulk viscosity.
 
+    /// @brief Accumulates inner-face viscous residual or Jacobian contributions for one owned cell row.
+    /// @param cell_id Local index of the owned cell row.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell_id) const {
         const std::size_t cell = static_cast<std::size_t>(cell_id);
         const auto state = inputs.template state<R>(cell);

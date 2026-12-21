@@ -21,15 +21,19 @@ namespace krona::transport::viscous::detail {
 template<bool Jacobian, class R, class A, class Target, class Inputs,
          class Properties, class Model, class Linearization, class Flags, class Areas>
 struct BoundaryFaces {
-    Target target;
-    Inputs inputs;
-    Properties properties;
-    Model model;
-    Linearization linearize;
-    Flags flags;
-    R bulk;
-    Areas areas;
+    Target target;           ///< Writable 5-component residual pack or BSR block view with entry map.
+    Inputs inputs;           ///< Reader for owner primitive state and Cartesian gradients.
+    Properties properties;   ///< Molecular viscosity and thermal conductivity policy.
+    Model model;             ///< Physical boundary model active on the patch.
+    Linearization linearize; ///< Boundary flux derivative policy (used when `Jacobian` is true).
+    Flags flags;             ///< Writable batch diagnostics.
+    R bulk;                  ///< Uniform bulk viscosity.
+    Areas areas;             ///< Face areas indexed by local face ID.
 
+    /// @brief Dispatches one boundary face using either a per-face model or the shared patch model.
+    /// @tparam Condition Typed boundary condition assigned to the patch.
+    /// @param context Face geometry and evaluation time.
+    /// @param condition Boundary condition for this face.
     template<class Condition>
     KOKKOS_INLINE_FUNCTION void operator()(const boundary::FaceContext<R>& context, const Condition& condition) const {
         const std::size_t owner = static_cast<std::size_t>(context.owner);
@@ -42,6 +46,15 @@ struct BoundaryFaces {
     }
 
 private:
+    /// @brief Prepares the boundary face and atomically adds its residual or Jacobian contribution.
+    /// @tparam Condition Typed boundary condition assigned to the patch.
+    /// @tparam LocalModel Physical model active on this face.
+    /// @param context Face geometry and evaluation time.
+    /// @param condition Boundary condition for this face.
+    /// @param local Local or shared physical boundary model.
+    /// @param owner Local index of the adjacent owned cell.
+    /// @param state Owner cell primitive state.
+    /// @param gradients Owner cell Cartesian gradients.
     template<class Condition, class LocalModel>
     KOKKOS_INLINE_FUNCTION void apply(const boundary::FaceContext<R>& context, const Condition& condition,
                                       const LocalModel& local, std::size_t owner,

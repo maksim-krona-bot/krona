@@ -7,6 +7,10 @@
 namespace krona::transport::viscous::detail {
 
 /// @brief Maps an increment of velocity normal derivative to an increment of traction.
+/// @tparam R Scalar type used for viscosity and geometry.
+/// @param face Prepared face data providing normal, viscosity, bulk viscosity, and slip flag.
+/// @param du_dn Perturbation of the outward normal derivative of velocity.
+/// @return Resulting traction perturbation vector (projected onto the normal for slip/symmetry walls).
 template<class R>
 KOKKOS_INLINE_FUNCTION Vector<R> traction_increment(const FaceData<R>& face, Vector<R> du_dn) {
     const auto n = face.normal;
@@ -16,6 +20,14 @@ KOKKOS_INLINE_FUNCTION Vector<R> traction_increment(const FaceData<R>& face, Vec
 }
 
 /// @brief Writes one primitive derivative column of the outward flux density.
+/// @tparam R Scalar type of the matrix entries.
+/// @param block 5x5 Jacobian matrix in primitive variables to update.
+/// @param column Column index being written (`1..3` for velocity components, `4` for temperature).
+/// @param face Prepared face data providing the face velocity for viscous work.
+/// @param traction Base traction vector on the face.
+/// @param d_traction Derivative of traction with respect to `column`.
+/// @param d_velocity Derivative of face velocity with respect to `column`.
+/// @param d_heat Derivative of outward heat flux with respect to `column`.
 template<class R>
 KOKKOS_INLINE_FUNCTION void flux_column(math::Matrix5<R>& block, std::size_t column, const FaceData<R>& face,
                                         Vector<R> traction, Vector<R> d_traction, Vector<R> d_velocity, R d_heat) {
@@ -25,12 +37,22 @@ KOKKOS_INLINE_FUNCTION void flux_column(math::Matrix5<R>& block, std::size_t col
     block(4, column) = d_heat - face.velocity.dot(d_traction) - d_velocity.dot(traction);
 }
 
+/// @brief Returns the Cartesian unit basis vector for axis `index` (`0 = x, 1 = y, 2 = z`).
+/// @tparam R Scalar type of the vector components.
+/// @param index Axis index in `{0, 1, 2}`.
+/// @return Unit basis vector along `index`.
 template<class R>
 KOKKOS_INLINE_FUNCTION Vector<R> axis(std::size_t index) {
     return {R(index == 0), R(index == 1), R(index == 2)};
 }
 
 /// @brief Differentiates one side of the two-point term, with explicit gradients and coefficients fixed.
+/// @tparam R Scalar type of the matrix entries.
+/// @param face Prepared face data providing normal, velocity, and frozen material coefficients.
+/// @param traction Base traction vector on the face.
+/// @param normal_slope Derivative of the normal jump term with respect to this cell's value (`+-1 / h`).
+/// @param value_weight Interpolation weight of this cell in the face velocity.
+/// @return 5x5 Jacobian block with respect to this cell's primitive variables.
 template<class R>
 KOKKOS_INLINE_FUNCTION math::Matrix5<R> inner_primitive_block(const FaceData<R>& face, Vector<R> traction,
                                                               R normal_slope, R value_weight) {
@@ -44,6 +66,14 @@ KOKKOS_INLINE_FUNCTION math::Matrix5<R> inner_primitive_block(const FaceData<R>&
     return block;
 }
 
+/// @brief Converts a primitive-variable Jacobian block to conservative variables via `dW/dU`.
+/// @tparam R Scalar type of the matrix entries and state.
+/// @tparam EOS Equation-of-state type providing `from_pT` (or `try_acoustic_from_pT`) and `rhoe_derivatives`.
+/// @param primitive 5x5 Jacobian block with respect to `(p, u, v, w, T)`.
+/// @param state Cell primitive state where `dW/dU` is evaluated.
+/// @param eos Equation of state used for thermodynamic state and derivatives.
+/// @param block Output 5x5 Jacobian block with respect to conservative densities.
+/// @return True when thermodynamics succeeded and all entries of `block` are finite.
 template<class R, class EOS>
 KOKKOS_INLINE_FUNCTION bool conservative_block(const math::Matrix5<R>& primitive, State<R> state,
                                                 const EOS& eos, math::Matrix5<R>& block) {

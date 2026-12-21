@@ -10,32 +10,48 @@ namespace krona::transport::viscous {
 /// @tparam R Scalar used for primitive states, face physics and derivatives.
 template<class R>
 struct BoundaryLinearizationInput {
-    boundary::FaceContext<R> context;
-    detail::State<R> owner;
-    detail::Gradients<R> gradients; ///< Frozen Cartesian gradients in the owner cell.
-    detail::BoundaryFace<R> face;   ///< Base flux data, including frozen transport coefficients.
+    boundary::FaceContext<R> context; ///< Face geometry and evaluation time.
+    detail::State<R> owner;           ///< Owner cell primitive state `(p, u, v, w, T)`.
+    detail::Gradients<R> gradients;   ///< Frozen Cartesian gradients in the owner cell.
+    detail::BoundaryFace<R> face;     ///< Base flux data, including frozen transport coefficients.
 };
 
 /// @brief Unit-area derivative with respect to the five owner conservative densities.
+/// @tparam R Scalar type of the matrix entries.
 template<class R>
 struct BoundaryJacobian {
-    math::Matrix5<R> block;
-    bool valid = false;
+    math::Matrix5<R> block; ///< Outward viscous flux derivative with respect to owner conservative variables.
+    bool valid = false;     ///< True when `block` is valid and can be assembled.
 };
 
 namespace detail {
 
+/// @brief Wrapper matching the flux-sample interface expected by `differentiate_flux_column`.
+/// @tparam R Scalar type of the flux components.
 template<class R>
 struct FluxSample {
-    flow::Flux<R> flux;
-    bool usable = false;
+    flow::Flux<R> flux;  ///< Sampled outward viscous flux per unit area.
+    bool usable = false; ///< True when `flux` was computed successfully.
+
+    /// @brief Reports whether this sample can be used in a difference quotient.
+    /// @return Value of `usable`.
     KOKKOS_INLINE_FUNCTION bool valid() const { return usable; }
 };
 
 } // namespace detail
 
-/// @brief Probes the boundary flux in p,u,v,w,T with fixed material, gradients and reconstruction order.
+/// @brief Probes the boundary flux in `p, u, v, w, T` with fixed material, gradients and reconstruction order.
 struct FiniteDifferenceBoundary {
+    /// @brief Computes the boundary Jacobian via finite differences in owner primitives and the chain rule.
+    /// @tparam R Scalar type used for perturbations and derivatives.
+    /// @tparam Condition Typed boundary condition from the patch manager.
+    /// @tparam Model Physical boundary model active on this face.
+    /// @tparam Properties Molecular viscosity and thermal conductivity policy.
+    /// @param input Base face context, owner state, frozen gradients, and frozen material/order.
+    /// @param condition Condition assigned to this boundary patch.
+    /// @param model Physical model supplying thermodynamics, EOS, and boundary evaluation.
+    /// @param properties Property policy forwarded to boundary reconstruction.
+    /// @return Unit-area Jacobian block with respect to owner conservative variables and validity flag.
     template<class R, class Condition, class Model, class Properties>
     KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> operator()(const BoundaryLinearizationInput<R>& input,
                                                           const Condition& condition, const Model& model,
@@ -74,6 +90,16 @@ struct FiniteDifferenceBoundary {
 
 /// @brief Uses affine wall relations for standard walls and probes the remaining conditions.
 struct WallLinearization {
+    /// @brief Linearizes no-slip, slip, and symmetry walls analytically; falls back to finite differences otherwise.
+    /// @tparam R Scalar type used for states and derivatives.
+    /// @tparam Condition Typed boundary condition from the patch manager.
+    /// @tparam Model Physical boundary model active on this face.
+    /// @tparam Properties Molecular viscosity and thermal conductivity policy.
+    /// @param input Base face context, owner state, frozen gradients, and frozen material/slopes.
+    /// @param condition Condition assigned to this boundary patch.
+    /// @param model Physical model supplying EOS for the chain rule and fallback evaluation.
+    /// @param properties Property policy forwarded to the finite-difference fallback.
+    /// @return Unit-area Jacobian block with respect to owner conservative variables and validity flag.
     template<class R, class Condition, class Model, class Properties>
     KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> operator()(const BoundaryLinearizationInput<R>& input,
                                                           const Condition& condition, const Model& model, 

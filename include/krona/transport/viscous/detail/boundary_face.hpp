@@ -8,15 +8,22 @@ namespace krona::transport::viscous::detail {
 
 namespace physical = boundary::physical;
 
+/// @brief True for isothermal, adiabatic, and prescribed heat-flux walls.
+/// @tparam Condition Sampled numeric boundary condition type.
+/// @tparam R Scalar type of the condition parameters.
 template<class Condition, class R>
 inline constexpr bool no_slip_wall = std::is_same_v<Condition, physical::IsothermalWall<R>> ||
     std::is_same_v<Condition, physical::AdiabaticWall<R>> || std::is_same_v<Condition, physical::HeatFluxWall<R>>;
 
+/// @brief True for slip walls and symmetry planes.
+/// @tparam Condition Sampled numeric boundary condition type.
+/// @tparam R Scalar type of the condition parameters.
 template<class Condition, class R>
 inline constexpr bool slip_wall = std::is_same_v<Condition, physical::SlipWall<R>> ||
     std::is_same_v<Condition, physical::Symmetry>;
 
 /// @brief Prepared boundary face data and the slopes used in wall linearization.
+/// @tparam R Scalar type used for face physics and derivative slopes.
 template<class R>
 struct BoundaryFace {
     FaceData<R> data;                       ///< Face data used to evaluate the viscous flux.
@@ -26,18 +33,45 @@ struct BoundaryFace {
     bool first_order = false;               ///< Whether this face dropped the explicit extrapolation from the owner.
 };
 
+/// @brief Error sink used during boundary reconstruction attempts.
 struct TrialErrors {
-    bool* bad;
+    bool* bad; ///< Set to true when boundary evaluation fails.
+
+    /// @brief Records a boundary evaluation failure.
     KOKKOS_INLINE_FUNCTION void fail(physical::Error, const char*) const { *bad = true; }
+
+    /// @brief Reports whether a failure was recorded.
+    /// @return True if `fail()` was called.
     KOKKOS_INLINE_FUNCTION bool failed() const { return *bad; }
 };
 
 /// @brief Replaces just the outward normal derivative of a cell gradient.
+/// @tparam R Scalar type of the gradient and normal.
+/// @param gradient Cell gradient vector whose tangential part is kept.
+/// @param n Outward unit face normal.
+/// @param derivative Prescribed outward normal derivative.
+/// @return Adjusted face gradient vector.
 template<class R>
 KOKKOS_INLINE_FUNCTION Vector<R> wall_gradient(Vector<R> gradient, Vector<R> n, R derivative) {
     return gradient + n * ((derivative - gradient.dot(n)) / n.norm2());
 }
 
+/// @brief Attempts to build viscous boundary face data for one reconstruction order.
+/// @tparam R Scalar type used for states, gradients, and material properties.
+/// @tparam Condition Typed boundary condition from the patch manager.
+/// @tparam Model Physical boundary model active on this face.
+/// @tparam Properties Molecular viscosity and thermal conductivity policy.
+/// @param context Face geometry and evaluation time.
+/// @param condition Condition assigned to this boundary patch.
+/// @param model Physical model used to evaluate non-wall boundary traces.
+/// @param owner Owner cell primitive state `(p, u, v, w, T)`.
+/// @param gradients Frozen Cartesian gradients in the owner cell.
+/// @param properties Property policy evaluated when `frozen` is null.
+/// @param bulk Uniform bulk viscosity.
+/// @param result Output boundary face data and analytic wall slopes.
+/// @param first_order If true, drops tangential extrapolation from the owner cell.
+/// @param frozen Optional frozen material used during Jacobian finite-difference probes.
+/// @return True when face state, material coefficients, and gradients are all valid.
 template<class R, class Condition, class Model, class Properties>
 KOKKOS_INLINE_FUNCTION bool try_boundary_reconstruction(const boundary::FaceContext<R>& context,
     const Condition& condition, const Model& model, State<R> owner, Gradients<R> gradients,
@@ -131,7 +165,20 @@ KOKKOS_INLINE_FUNCTION bool try_boundary_reconstruction(const boundary::FaceCont
 }
 
 /// @brief Prepares a viscous face, retrying with cell-centred inputs if extrapolation is inadmissible.
-/// @param base Supplies the accepted reconstruction order and frozen material for a Jacobian probe.
+/// @tparam R Scalar type used for states, gradients, and material properties.
+/// @tparam Condition Typed boundary condition from the patch manager.
+/// @tparam Model Physical boundary model active on this face.
+/// @tparam Properties Molecular viscosity and thermal conductivity policy.
+/// @param context Face geometry and evaluation time.
+/// @param condition Condition assigned to this boundary patch.
+/// @param model Physical model used to evaluate non-wall boundary traces.
+/// @param owner Owner cell primitive state `(p, u, v, w, T)`.
+/// @param gradients Frozen Cartesian gradients in the owner cell.
+/// @param properties Property policy evaluated when `base` is null.
+/// @param bulk Uniform bulk viscosity.
+/// @param result Output boundary face data and analytic wall slopes.
+/// @param base When non-null, reuses its reconstruction order and frozen material for a Jacobian probe.
+/// @return True when valid boundary face data were produced.
 template<class R, class Condition, class Model, class Properties>
 KOKKOS_INLINE_FUNCTION bool prepare_boundary(const boundary::FaceContext<R>& context, const Condition& condition,
     const Model& model, State<R> owner, Gradients<R> gradients, const Properties& properties, R bulk,

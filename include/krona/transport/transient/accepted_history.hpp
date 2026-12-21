@@ -52,6 +52,7 @@ public:
     AcceptedHistory& operator=(const AcceptedHistory&) = delete;
 
     /// @brief Returns how many accepted layers are available.
+    /// @return Number of stored levels (0 up to the configured capacity).
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
 
     /// @brief Copies owned values of an accepted step. All levels share the same multiplier.
@@ -145,6 +146,7 @@ private:
     }
 
     /// @brief Selects the first slot or the slot replacing the oldest accepted level.
+    /// @return Slot index (0 or 1) to overwrite with the next accepted step.
     [[nodiscard]] std::size_t next_slot() const noexcept {
         return size_ == 0 || capacity_ == 1 ? 0 : 1 - latest_;
     }

@@ -17,6 +17,7 @@ struct UniformMass {
 
     /// @brief Returns the prescribed mass for any owned cell.
     /// @param cell Local index of the owned cell, unused for a uniform multiplier.
+    /// @return Constant multiplier `value`.
     KOKKOS_INLINE_FUNCTION Real operator()([[maybe_unused]] std::size_t cell) const { return value; }
 };
 
@@ -28,6 +29,7 @@ struct CellMass {
 
     /// @brief Returns the multiplier of the selected owned cell.
     /// @param cell Local index of the owned cell.
+    /// @return Multiplier stored at `values(cell)`.
     KOKKOS_INLINE_FUNCTION auto operator()(std::size_t cell) const { return values(cell); }
 };
 
@@ -58,6 +60,7 @@ struct DensityVolumeMass {
 private:
     /// @brief Reads the uniform or cell-dependent density.
     /// @param cell Local index of the owned cell.
+    /// @return Scalar density value for `cell`.
     KOKKOS_INLINE_FUNCTION auto density_at(std::size_t cell) const {
         if constexpr (std::is_arithmetic_v<Density>)
             return density;
@@ -73,6 +76,7 @@ namespace detail {
 /// @tparam Mass Device-callable provider of integrated mass.
 /// @param mass Provider for the selected time level.
 /// @param cell Local index of the owned cell.
+/// @return Multiplier converted to `Real`.
 template<class Real, class Mass>
 KOKKOS_INLINE_FUNCTION Real mass_value(const Mass& mass, std::size_t cell) {
     return static_cast<Real>(mass(cell));
@@ -84,6 +88,7 @@ KOKKOS_INLINE_FUNCTION Real mass_value(const Mass& mass, std::size_t cell) {
 /// @tparam Density Uniform density or a cell density view.
 /// @param mass Density-volume provider for the selected time level.
 /// @param cell Local index of the owned cell.
+/// @return `rho * volume` computed in `Real`, or quiet NaN if either factor is invalid.
 template<class Real, class Volumes, class Density>
 KOKKOS_INLINE_FUNCTION Real mass_value(const DensityVolumeMass<Volumes, Density>& mass, std::size_t cell) {
     return mass.template operator()<Real>(cell);
@@ -96,6 +101,7 @@ KOKKOS_INLINE_FUNCTION Real mass_value(const DensityVolumeMass<Volumes, Density>
 /// @param mass Provider for the time level being read.
 /// @param cell Local index of the owned cell.
 /// @param flags Device flags for the open assembly batch.
+/// @return Validated positive multiplier in `Real`, or zero if `BadMass` was flagged.
 template<class Real, class Mass, class Flags>
 KOKKOS_INLINE_FUNCTION Real read_mass(const Mass& mass, std::size_t cell, Flags flags) {
     const Real value = mass_value<Real>(mass, cell);

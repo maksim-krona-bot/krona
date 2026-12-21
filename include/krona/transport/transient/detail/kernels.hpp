@@ -18,6 +18,7 @@ struct PhysicalDiagonal {
 
     /// @brief Computes the physical-time diagonal coefficient of an owned cell.
     /// @param cell Local index of the owned cell.
+    /// @return Leading weight times the cell multiplier (`weight * mass(cell)`).
     KOKKOS_INLINE_FUNCTION Real operator()(std::size_t cell) const {
         return weight * read_mass<Real>(mass, cell, flags);
     }

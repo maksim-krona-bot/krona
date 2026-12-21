@@ -21,6 +21,7 @@ namespace detail {
 /// @tparam Field Readable scalar view, field view or component pack.
 /// @param field Field supplying the value.
 /// @param cell Local index of the owned cell.
+/// @return Component value at `cell` from `field`.
 template<std::size_t C, class Field>
 KOKKOS_INLINE_FUNCTION decltype(auto) field_value(const Field& field, std::size_t cell) {
     if constexpr (Kokkos::is_view<Field>::value) return field(cell);
@@ -54,6 +55,7 @@ struct NoHistory {
     /// @param cell Owned cell whose history is being read.
     /// @param scales Signed coefficients for the accepted levels.
     /// @param flags Diagnostics for the open batch.
+    /// @return Zero contribution from the empty tail.
     template<std::size_t C, std::size_t J, class Real, class Array, class Flags>
     KOKKOS_INLINE_FUNCTION Real rhs([[maybe_unused]] std::size_t cell, [[maybe_unused]] const Array& scales,
                                      [[maybe_unused]] Flags flags) const { return Real{0}; }
@@ -106,6 +108,7 @@ struct History {
 } // namespace detail
 
 /// @brief Returns an empty history descriptor.
+/// @return `NoHistory` sentinel terminating a history sequence.
 inline auto time_history() { return detail::NoHistory{}; }
 
 /// @brief Binds accepted levels newest first. Keep their backing allocations alive through assembly.

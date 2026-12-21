@@ -147,8 +147,10 @@ public:
     }
 
     /// @brief Returns the number of owned cells processed by the operator.
+    /// @return Owned cell count passed at construction.
     [[nodiscard]] std::size_t local_size() const noexcept { return owned_; }
     /// @brief Returns the execution instance used to submit the kernels.
+    /// @return Const reference to the stored execution instance.
     [[nodiscard]] const Exec& execution_space_instance() const noexcept { return exec_; }
 
 private:

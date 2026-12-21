@@ -21,14 +21,16 @@ namespace krona::transport::euler::detail {
 /// @tparam Flags Writable batch diagnostics.
 template<class Space, class R, class A, class Target, class Primitives, class StateLaw, class Linearization, class Flags>
 struct InnerJacobianRows {
-    StencilData<Space> data;
-    Target target;
-    Primitives values;
-    StateLaw state_law;
-    Linearization linearization;
-    Flags flags;
-    FaceRange range;
+    StencilData<Space> data;     ///< Borrowed mesh connectivity, normals, and face areas.
+    Target target;               ///< Writable BSR blocks and face/row entry map.
+    Primitives values;           ///< Cell-centre primitive pack (`p, u, v, w, T`).
+    StateLaw state_law;          ///< Primitive-to-Riemann-state conversion policy.
+    Linearization linearization; ///< Inner-face flux derivative policy.
+    Flags flags;                 ///< Writable batch diagnostics.
+    FaceRange range;             ///< Half-open local inner-face interval.
 
+    /// @brief Assembles all inner-face Jacobian blocks incident to one owned cell row.
+    /// @param cell Local index of the owned cell row.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const {
         const auto current = prepare_state(state_law, transport::detail::read_primitive<R>(values, cell));
         if (!state_valid(current)) {

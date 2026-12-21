@@ -25,12 +25,14 @@ namespace detail {
 /// @tparam Rule CentroidIntegration or prepared quadrature indexed by local face.
 template<class Space, class R, class A, class Output, class Physics, class Rule>
 struct InnerResidualRows {
-    StencilData<Space> data;
-    Output output;
-    Physics physics;
-    FaceRange range;
-    [[no_unique_address]] Rule quadrature;
+    StencilData<Space> data;                ///< Borrowed mesh connectivity, normals, and face areas.
+    Output output;                          ///< Initialized owned conservative residual pack to increment.
+    Physics physics;                        ///< Trace, state conversion, Riemann solver, and diagnostics.
+    FaceRange range;                        ///< Half-open local inner-face interval.
+    [[no_unique_address]] Rule quadrature;  ///< `CentroidIntegration` or prepared face quadrature rule.
 
+    /// @brief Accumulates the negative outward inner-face fluxes for one owned cell row.
+    /// @param cell Local index of the owned cell row.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const {
         const auto current = physics.base(cell);
         if (!state_valid(current.state)) {
@@ -84,16 +86,18 @@ struct InnerResidualRows {
 template<class Space, class R, class A, class Output, class Physics, class Model, class Condition, class Closure,
          class Rule>
 struct BoundaryResidualFaces {
-    boundary::GeometryView<Space> geometry;
-    Output output;
-    Physics physics;
-    Model model;
-    Condition condition;
-    Closure closure;
-    numerics::reconstruction::CellRange cells;
-    R time;
-    [[no_unique_address]] Rule quadrature;
+    boundary::GeometryView<Space> geometry;    ///< Borrowed geometry for boundary face contexts.
+    Output output;                             ///< Initialized owned conservative residual pack to increment.
+    Physics physics;                           ///< Trace, state conversion, Riemann solver, and diagnostics.
+    Model model;                               ///< Physical boundary model active on this patch.
+    Condition condition;                       ///< Boundary condition assigned to this patch.
+    Closure closure;                           ///< Exterior-state closure policy.
+    numerics::reconstruction::CellRange cells; ///< Owned-cell filter; only faces with owners here contribute.
+    R time;                                    ///< Evaluation time for boundary profiles.
+    [[no_unique_address]] Rule quadrature;     ///< `CentroidIntegration` or prepared face quadrature rule.
 
+    /// @brief Atomically subtracts one boundary face's outward flux from its owner row.
+    /// @param face Local index of a face on this boundary patch.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const auto c = geometry.template context<R>(face, time);
         const std::size_t cell = static_cast<std::size_t>(c.owner);

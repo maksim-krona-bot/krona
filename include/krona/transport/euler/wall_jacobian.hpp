@@ -5,6 +5,7 @@
 namespace krona::transport::euler {
 
 /// @brief Partial derivatives of the reflected numerical wall pressure.
+/// @tparam R Floating-point type of the derivative entries.
 template<class R>
 struct WallPressureDerivative {
     R pressure{};        ///< Derivative with respect to the interior pressure.
@@ -15,9 +16,16 @@ struct WallPressureDerivative {
 
 /// @brief Differentiates Rusanov pressure at a stationary reflecting wall for an ideal gas.
 struct RusanovWallPressure {
-    /// @param trace Interior primitive state (p, u, v, w, T) at the face.
-    /// The boundary Jacobian evaluates it at the centroid and uses the owner-cell
-    /// state for first order or when the reconstructed state is invalid.
+    /// @brief Computes partial derivatives of the reflected Rusanov wall pressure.
+    /// @tparam R Scalar type used for states and derivatives.
+    /// @tparam Parameter Scalar parameter type of `IdealGas`.
+    /// @tparam Domain Domain guard type stored in `Thermodynamics`.
+    /// @param trace Interior primitive state `(p, u, v, w, T)` at the face.
+    /// @param normal Unit outward face normal.
+    /// @param state_law Ideal-gas thermodynamics policy used to evaluate state quantities.
+    /// @return Partial derivatives with respect to pressure, outward normal velocity, and temperature.
+    /// @details The boundary Jacobian evaluates this at the face centroid, using the owner cell state
+    /// for first order or after reconstruction fallback.
     template<class R, class Parameter, class Domain>
     KOKKOS_INLINE_FUNCTION WallPressureDerivative<R> operator()(flow::Primitive<R, true> trace, 
                                                                 numerics::riemann::Vector<R> normal,
@@ -39,16 +47,29 @@ struct RusanovWallPressure {
 
 namespace detail {
 
+/// @brief True when a boundary closure reflects velocity at stationary slip/symmetry walls.
+/// @tparam Closure Exterior-state closure type.
 template<class Closure>
 inline constexpr bool uses_wall_reflection = false;
 
+/// @brief `PreparedExterior` uses standard wall reflection.
 template<>
 inline constexpr bool uses_wall_reflection<PreparedExterior> = true;
 
+/// @brief `EvaluatedExterior` uses standard wall reflection.
+/// @tparam Law Flux law type stored by `EvaluatedExterior`.
+/// @tparam Correction Correction type stored by `EvaluatedExterior`.
 template<class Law, class Correction>
 inline constexpr bool uses_wall_reflection<EvaluatedExterior<Law, Correction>> = true;
 
 /// @brief Applies the owner-state chain rule with the reconstruction increment held fixed.
+/// @tparam R Scalar type used for derivatives.
+/// @tparam EOS Equation-of-state type providing derivatives for `dW/dU`.
+/// @param slope Wall pressure derivatives with respect to interior primitive variables.
+/// @param normal Unit outward face normal.
+/// @param owner Owner cell Riemann state used for `dW_cell/dU_cell`.
+/// @param eos Equation of state for the chain rule.
+/// @return Unit-area Jacobian block acting on owner conservative variables, with validity flag.
 template<class R, class EOS>
 KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> wall_pressure_block(const WallPressureDerivative<R>& slope,
                                                                numerics::riemann::Vector<R> normal, 
@@ -78,8 +99,23 @@ KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> wall_pressure_block(const WallPressur
 /// An unavailable or invalid derivative selects finite differences of the supplied numerical flux.
 template<class WallPressure = RusanovWallPressure>
 struct WallLinearization {
-    [[no_unique_address]] WallPressure wall_pressure{};
+    [[no_unique_address]] WallPressure wall_pressure{}; ///< Callable returning wall pressure derivatives.
 
+    /// @brief Linearizes a stationary reflecting wall analytically, falling back to finite differences elsewhere.
+    /// @tparam R Scalar type used for states and derivatives.
+    /// @tparam Condition Typed boundary condition from the patch manager.
+    /// @tparam Model Physical boundary model active on this face.
+    /// @tparam Closure Exterior-state closure used by the residual.
+    /// @tparam StateLaw Primitive-to-Riemann-state policy.
+    /// @tparam Solver Riemann solver used for the finite-difference fallback.
+    /// @param context Face geometry and evaluation time.
+    /// @param condition Condition assigned to this patch.
+    /// @param model Physical boundary model or face-specific data.
+    /// @param closure Policy producing the exterior state.
+    /// @param states Owner state, interior trace, and optional prepared face value.
+    /// @param state_law State preparation policy.
+    /// @param solver Numerical flux used when falling back to finite differences.
+    /// @return Unit-area boundary Jacobian block and validity flag.
     template<class R, class Condition, class Model, class Closure, class StateLaw, class Solver>
     KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> operator()(const boundary::FaceContext<R>& context,
                                                           const Condition& condition, const Model& model, 
@@ -115,6 +151,8 @@ struct WallLinearization {
 
 namespace detail {
 
+/// @brief `WallLinearization` reads the prepared face slot only through the closure policy when falling back.
+/// @tparam WallPressure Wall pressure derivative policy type.
 template<class WallPressure>
 inline constexpr bool linearization_uses_prepared_face<WallLinearization<WallPressure>> = false;
 

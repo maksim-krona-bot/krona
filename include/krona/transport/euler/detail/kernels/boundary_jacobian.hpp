@@ -21,16 +21,18 @@ namespace krona::transport::euler::detail {
 template<class Space, class R, class A, class Target, class Physics, class Model, class Condition,
          class Closure, class Linearization>
 struct BoundaryJacobianFaces {
-    boundary::GeometryView<Space> geometry;
-    Target target;
-    Physics physics;
-    Model model;
-    Condition condition;
-    Closure closure;
-    Linearization linearization;
-    numerics::reconstruction::CellRange cells;
-    R time;
+    boundary::GeometryView<Space> geometry;    ///< Borrowed geometry for boundary face contexts.
+    Target target;                             ///< Writable BSR blocks and diagonal entry map.
+    Physics physics;                           ///< Trace, state conversion, Riemann solver, and diagnostics.
+    Model model;                               ///< Physical boundary model active on this patch.
+    Condition condition;                       ///< Boundary condition assigned to this patch.
+    Closure closure;                           ///< Exterior-state closure policy.
+    Linearization linearization;               ///< Boundary flux derivative policy.
+    numerics::reconstruction::CellRange cells; ///< Owned-cell filter; only faces with owners here contribute.
+    R time;                                    ///< Evaluation time for boundary profiles.
 
+    /// @brief Computes and atomically adds one boundary face's 5x5 Jacobian block to its owner diagonal.
+    /// @param face Local index of a face on this boundary patch.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const auto c = geometry.template context<R>(face, time);
         const std::size_t cell = static_cast<std::size_t>(c.owner);

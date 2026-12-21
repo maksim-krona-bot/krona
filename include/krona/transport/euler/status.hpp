@@ -6,7 +6,7 @@
 
 namespace krona::transport::euler {
 
-/// @brief Status for euler assembly.
+/// @brief Status for Euler assembly.
 /// @tparam Exec Kokkos execution space that runs the kernels.
 template<class Exec = execution::ExecutionSpace>
 using AssemblyStatus = diagnostics::Status<Exec, DiagnosticGroup>;

@@ -5,17 +5,36 @@
 namespace krona::transport::euler {
 
 namespace detail {
-// Custom closures can use the prepared face argument.
+/// @brief True when a boundary closure may read the prepared face slot (`extended_index`).
+/// @tparam Closure Exterior-state closure type.
 template<class Closure>
 inline constexpr bool uses_prepared_face = true;
 
 /// @brief Maps physical-closure errors to the Euler exterior-state check.
 struct ExteriorErrors {
-    bool* invalid;
+    bool* invalid; ///< Flag set to true when the boundary closure reports an error.
+
+    /// @brief Records a boundary closure failure.
     KOKKOS_INLINE_FUNCTION void fail(boundary::physical::Error, const char*) const { *invalid = true; }
+
+    /// @brief Reports whether a failure was recorded.
+    /// @return True if `fail()` was called.
     KOKKOS_INLINE_FUNCTION bool failed() const { return *invalid; }
 };
 
+/// @brief Calls `boundary::physical::evaluate_exterior` and marks failures with NaN pressure.
+/// @tparam C Typed boundary condition from the patch.
+/// @tparam R Scalar type used for states and geometry.
+/// @tparam Model Physical boundary model supplying EOS and policies.
+/// @tparam Law Optional flux law forwarded to custom exterior methods.
+/// @tparam Correction Optional gradient corrections forwarded to boundary evaluation.
+/// @param condition Condition assigned to the patch.
+/// @param context Face geometry and evaluation time.
+/// @param inside Reconstructed interior primitive state.
+/// @param model Physical model active on this face.
+/// @param law Flux law forwarded to custom exterior methods.
+/// @param correction Corrections forwarded to boundary evaluation.
+/// @return Exterior primitive state, or one with quiet NaN pressure if evaluation failed.
 template<class C, class R, class Model, class Law, class Correction>
 KOKKOS_INLINE_FUNCTION auto evaluated_exterior(const C& condition, const boundary::FaceContext<R>& context,
                                                flow::Primitive<R, true> inside, const Model& model,
@@ -30,17 +49,18 @@ KOKKOS_INLINE_FUNCTION auto evaluated_exterior(const C& condition, const boundar
 } // namespace detail
 
 /// @brief Uses prepared primitive face values for inlets, pressure outlets and far-field conditions.
-/// Other conditions use the physical module's inviscid closure with the interior trace.
+/// @details Other conditions use `boundary::physical::evaluate_exterior()` with the interior trace.
 struct PreparedExterior {
     /// @brief Constructs an exterior state using the face slot when the condition calls for it.
-    /// @param face Prepared primitive value stored at context.extended_index.
     /// @tparam R Scalar type used for states and geometry.
     /// @tparam C Typed boundary condition from the patch.
     /// @tparam Model Physical model for this face.
     /// @param context Face geometry and time for sampling profiles.
     /// @param condition Condition assigned to the patch.
     /// @param inside Reconstructed interior trace, or the cell value after fallback.
+    /// @param face Prepared primitive value stored at `context.extended_index`.
     /// @param model Supplies the EOS and physical boundary policies.
+    /// @return Exterior primitive state for the right side of the Riemann problem.
     template<class R,class C,class Model>
     KOKKOS_INLINE_FUNCTION auto operator()(const boundary::FaceContext<R>& context, const C& condition,
                                            flow::Primitive<R,true> inside,
@@ -59,18 +79,19 @@ struct PreparedExterior {
 /// @tparam Correction Supplies corrections to the boundary evaluation.
 template<class Law=boundary::scalar::NoFluxLaw,class Correction=boundary::physical::Corrections<>>
 struct EvaluatedExterior {
-    Law law{};
-    Correction correction{};
+    Law law{};               ///< Optional flux law forwarded to custom exterior methods.
+    Correction correction{}; ///< Optional gradient corrections forwarded to boundary evaluation.
 
     /// @brief Evaluates the boundary condition at the current interior trace.
-    /// @param face Placeholder accepted for the closure interface.
     /// @tparam R Scalar type used for states and geometry.
     /// @tparam C Typed boundary condition from the patch.
     /// @tparam Model Physical model for this face.
     /// @param context Face geometry and time for sampling profiles.
     /// @param condition Condition assigned to the patch.
     /// @param inside Reconstructed interior trace, or the cell value after fallback.
+    /// @param face Unused placeholder kept for the common closure interface.
     /// @param model Supplies the EOS and physical boundary policies.
+    /// @return Exterior primitive state for the right side of the Riemann problem.
     template<class R,class C,class Model>
     KOKKOS_INLINE_FUNCTION auto operator()(const boundary::FaceContext<R>& context, const C& condition,
                                            flow::Primitive<R,true> inside,
@@ -82,6 +103,9 @@ struct EvaluatedExterior {
 
 namespace detail {
 
+/// @brief `EvaluatedExterior` derives its exterior state from the interior trace and never reads face slots.
+/// @tparam Law Flux law type stored by `EvaluatedExterior`.
+/// @tparam Correction Correction type stored by `EvaluatedExterior`.
 template<class Law, class Correction>
 inline constexpr bool uses_prepared_face<EvaluatedExterior<Law, Correction>> = false;
 

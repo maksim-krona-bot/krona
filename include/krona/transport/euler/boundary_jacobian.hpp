@@ -22,7 +22,7 @@ struct BoundaryLinearizationState {
 /// @tparam R Scalar type of the matrix entries.
 template<class R>
 struct BoundaryJacobian {
-    math::Matrix5<R> block;
+    math::Matrix5<R> block;  ///< Outward flux Jacobian per unit area with respect to owner conservative variables.
     bool valid = false;      ///< True when the block is valid and can be assembled.
 };
 
@@ -43,6 +43,7 @@ struct FiniteDifferenceBoundary {
     /// @param states Owner state, interior trace and optional prepared boundary value.
     /// @param state_law Primitive-to-Riemann-state conversion.
     /// @param solver Numerical flux to differentiate.
+    /// @return Unit-area Jacobian block with respect to owner conservative variables and validity flag.
     template<class R, class Condition, class Model, class Closure, class StateLaw, class Solver>
     KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> operator()(const boundary::FaceContext<R>& context,
                                                           const Condition& condition, const Model& model, const Closure& closure,
@@ -93,13 +94,18 @@ struct FiniteDifferenceBoundary {
 };
 
 namespace detail {
-// User-defined Jacobians may read the prepared state directly.
+/// @brief True when a boundary linearization policy may read the prepared face slot directly.
+/// @tparam Linearization Boundary linearization policy type.
 template<class Linearization>
 inline constexpr bool linearization_uses_prepared_face = true;
 
+/// @brief `FiniteDifferenceBoundary` delegates prepared-face reads to the closure policy.
 template<>
 inline constexpr bool linearization_uses_prepared_face<FiniteDifferenceBoundary> = false;
 
+/// @brief True when either the closure or the linearization needs physical-face slots in the primitive pack.
+/// @tparam Closure Exterior-state closure type.
+/// @tparam Linearization Boundary linearization policy type.
 template<class Closure, class Linearization>
 inline constexpr bool jacobian_uses_prepared_face =
     uses_prepared_face<Closure> || linearization_uses_prepared_face<Linearization>;

@@ -8,9 +8,9 @@ namespace krona::transport::euler::detail {
 /// @tparam Space Kokkos memory space holding the mesh arrays.
 template<class Space>
 struct StencilData {
-    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;
-    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;
-    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>;
+    using Index = mesh::device::detail::MeshArray<LocalIndex, Space, false>;    ///< Borrowed local-ID array.
+    using Offset = mesh::device::detail::MeshArray<std::size_t, Space, false>;  ///< Borrowed cell-to-face offsets.
+    using Metric = mesh::device::detail::MeshArray<GeometryReal, Space, false>; ///< Borrowed geometric array.
 
     Index owner, neighbour; ///< Cell indices in the direction of the stored face normal.
     Index faces;            ///< Local face IDs in the owned-cell adjacency list.
@@ -23,6 +23,7 @@ struct StencilData {
 /// @tparam Space Memory space of the borrowed mesh and connectivity.
 /// @param mesh Device mesh with grouped face connectivity, normals and areas.
 /// @param connectivity CellFaces adjacency for the same owned-cell numbering.
+/// @return `StencilData` borrowing the mesh and connectivity views.
 template<class Space>
 auto stencil_data(mesh::device::MeshView<Space> mesh, mesh::device::AuxConnectivityView<Space> connectivity) {
     return StencilData<Space>{mesh.connectivity.face_owner, mesh.connectivity.face_neigh,

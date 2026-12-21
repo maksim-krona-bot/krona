@@ -11,12 +11,13 @@ namespace krona::transport::euler {
 /// @tparam Values Primitive samples read by the trace formulas.
 template <class Traces, class Values>
 struct Reconstruction {
-    Traces traces;
-    Values primitives;
-    using inner_formula = decltype(Traces::inner.formula);
-    using boundary_formula = decltype(Traces::boundary.formula);
+    Traces traces;                                                 ///< Bound trace formulas for inner and boundary faces.
+    Values primitives;                                             ///< Primitive pack (`p, u, v, w, T`) read by the formulas.
+    using inner_formula = decltype(Traces::inner.formula);         ///< Formula type used on inner faces.
+    using boundary_formula = decltype(Traces::boundary.formula);   ///< Formula type used on physical boundary faces.
 
     /// @brief Returns the primitive pack shared by both formulas.
+    /// @return Const reference to `primitives`.
     [[nodiscard]] KOKKOS_INLINE_FUNCTION const auto& values() const {
         return primitives;
     }
@@ -24,12 +25,16 @@ struct Reconstruction {
     /// @brief Evaluates both traces at the centroid of an inner face.
     /// @tparam Real Scalar used to evaluate the formulas.
     /// @param f Local face index in the inner range.
+    /// @return Owner and neighbour reconstructed primitive arrays `(p, u, v, w, T)`.
     template <class Real>
     KOKKOS_INLINE_FUNCTION auto interior(std::size_t f) const {
         return interior<Real>(numerics::reconstruction::FacePoint<>{f});
     }
 
     /// @brief Evaluates both traces at a supplied point on an inner face.
+    /// @tparam Real Scalar used to evaluate the formulas.
+    /// @param point Face index and quadrature-point slot.
+    /// @return Owner and neighbour reconstructed primitive arrays `(p, u, v, w, T)`.
     template <class Real>
     KOKKOS_INLINE_FUNCTION auto interior(const numerics::reconstruction::FacePoint<>& point) const {
         return traces.template inner_values<Real>(primitives, point);
@@ -38,12 +43,16 @@ struct Reconstruction {
     /// @brief Evaluates the owner's trace at an exterior boundary face centroid.
     /// @tparam Real Scalar used to evaluate the formula.
     /// @param f Local face index in the boundary range.
+    /// @return Reconstructed primitive array `(p, u, v, w, T)` on the interior side.
     template <class Real>
     KOKKOS_INLINE_FUNCTION auto boundary(std::size_t f) const {
         return boundary<Real>(numerics::reconstruction::FacePoint<>{f});
     }
 
     /// @brief Evaluates the owner's trace at a supplied point on a physical boundary face.
+    /// @tparam Real Scalar used to evaluate the formula.
+    /// @param point Boundary face index and quadrature-point slot.
+    /// @return Reconstructed primitive array `(p, u, v, w, T)` on the interior side.
     template <class Real>
     KOKKOS_INLINE_FUNCTION auto boundary(const numerics::reconstruction::FacePoint<>& point) const {
         return traces.template boundary_values<Real>(primitives, point);
@@ -63,6 +72,9 @@ struct Reconstruction {
     }
 
     /// @brief Visits the fields read by the requested trace formulas.
+    /// @tparam Visitor Callable invoked for each input view held by the trace formulas.
+    /// @param visit Visitor forwarded to `traces.visit_inputs()`.
+    /// @param with_boundary Whether to include inputs used by the boundary formula.
     template <class Visitor>
     void visit_inputs(const Visitor& visit, bool with_boundary) const {
         traces.visit_inputs(visit, with_boundary);

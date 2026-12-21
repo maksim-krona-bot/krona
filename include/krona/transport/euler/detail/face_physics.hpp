@@ -13,8 +13,8 @@ namespace krona::transport::euler::detail {
 /// @tparam R Scalar type of both states.
 template<class R>
 struct CellState {
-    flow::Primitive<R, true> primitive;
-    numerics::riemann::State<R> state;
+    flow::Primitive<R, true> primitive; ///< Primitive state `(p, u, v, w, T)`.
+    numerics::riemann::State<R> state;  ///< Corresponding Riemann state produced by the state law.
 };
 
 /// @brief Shared state preparation and face flux evaluation used by the assembly kernels.
@@ -25,23 +25,30 @@ struct CellState {
 /// @tparam Flags Writable batch diagnostics.
 template<class R, class Reconstruction, class StateLaw, class Solver, class Flags>
 struct Physics {
-    Reconstruction reconstruction;
-    StateLaw state_law;
-    Solver solver;
-    Flags flags;
+    Reconstruction reconstruction; ///< Bound face reconstruction formulas and primitive values.
+    StateLaw state_law;            ///< Primitive-to-Riemann-state conversion policy.
+    Solver solver;                 ///< Riemann solver returning unit-area fluxes.
+    Flags flags;                   ///< Writable diagnostics for errors and fallback counts.
 
-    /// @brief Returns riemann state from corresponding primitive state
+    /// @brief Converts a primitive state into a Riemann state via `state_law`.
+    /// @param q Primitive state `(p, u, v, w, T)`.
+    /// @return Prepared Riemann state, or an invalid default state on failure.
     KOKKOS_INLINE_FUNCTION auto prepare(flow::Primitive<R, true> q) const {
         return prepare_state(state_law, q);
     }
 
-    /// @brief Returns base CellState computed by cell values (not reconstructed) 
+    /// @brief Reads a cell-centre primitive state and prepares its Riemann state.
+    /// @param cell Local cell index.
+    /// @return Paired primitive and Riemann states at `cell`.
     KOKKOS_INLINE_FUNCTION auto base(std::size_t cell) const {
         const auto q = transport::detail::read_primitive<R>(reconstruction.values(), cell);
         return CellState<R>{q, prepare(q)};
     }
 
-    /// @brief Fall back on the entire trace so the solver receives a consistent thermodynamic state.
+    /// @brief Converts a reconstructed primitive array, falling back to the whole cell state if invalid.
+    /// @param values Reconstructed primitives `{p, u, v, w, T}`.
+    /// @param cell Fallback cell-centre state (also provides the base thermodynamic state).
+    /// @return Valid Riemann state for the face side (increments `ReconstructionFallbacks` on fallback).
     KOKKOS_INLINE_FUNCTION auto reconstructed(const Kokkos::Array<R, 5>& values, const CellState<R>& cell) const {
         const auto result = prepare(primitive(values));
         if (state_valid(result)) return result;
@@ -55,6 +62,7 @@ struct Physics {
     /// @param f Local face ID.
     /// @param cell Cell whose row is being assembled.
     /// @param current Prepared state of that row's cell, reused across all its faces.
+    /// @return `SidePair` with owner state in `left` and neighbour state in `right`.
     template<class Space>
     KOKKOS_INLINE_FUNCTION auto inner_bases(const StencilData<Space>& data, std::size_t f, std::size_t cell,
                                             const CellState<R>& current) const {
@@ -64,7 +72,10 @@ struct Physics {
                                                   neighbour == cell ? current : base(neighbour)};
     }
 
-    /// @brief Checks the cell states shared by every sample on an inner face.
+    /// @brief Checks both base cell states before evaluating inner-face samples.
+    /// @param left Owner cell state.
+    /// @param right Neighbour cell state.
+    /// @return True if both states are valid; otherwise flags `BadState`.
     KOKKOS_INLINE_FUNCTION bool valid_inner_bases(const CellState<R>& left, const CellState<R>& right) const {
         if (!state_valid(left.state) || !state_valid(right.state)) {
             flags.set(BadState);
@@ -81,6 +92,7 @@ struct Physics {
     /// @param point Location used to evaluate both reconstructed states.
     /// @param left Prepared owner cell state.
     /// @param right Prepared neighbour cell state.
+    /// @return Riemann solver result oriented from owner to neighbour.
     template<class Space, class Point>
     KOKKOS_INLINE_FUNCTION auto inner_flux(const StencilData<Space>& data, std::size_t face, const Point& point,
                                            const CellState<R>& left, const CellState<R>& right) const {
@@ -98,6 +110,12 @@ struct Physics {
     }
 
     /// @brief Evaluates the oriented flux at the centroid of an inner face.
+    /// @tparam Space Memory space of the mesh arrays.
+    /// @param data Owner, neighbour, and normal arrays.
+    /// @param f Local face index.
+    /// @param cell Cell whose row is being assembled.
+    /// @param current Prepared state of `cell`, reused across its incident faces.
+    /// @return Riemann solver result oriented from owner to neighbour.
     template<class Space>
     KOKKOS_INLINE_FUNCTION auto inner(const StencilData<Space>& data, std::size_t f, std::size_t cell,
                                       const CellState<R>& current) const {
@@ -110,6 +128,8 @@ struct Physics {
         return inner_flux(data, f, f, left, right);
     }
 
+    /// @brief Flags invalid Riemann results and counts solver fallbacks.
+    /// @param result Result returned by the Riemann solver.
     KOKKOS_INLINE_FUNCTION void check_flux(const numerics::riemann::Result<R>& result) const {
         if (!result.valid()) flags.set(BadFlux);
         else if (result.used_fallback()) flags.add(RiemannFallbacks);
@@ -161,6 +181,7 @@ struct Physics {
     /// @brief Loads a physical-face slot only when the consuming policy needs it.
     /// @tparam Read Whether the policy uses the prepared face argument.
     /// @param slot Index of the face value in the extended primitive pack.
+    /// @return Loaded primitive face state, or a default placeholder when `Read` is false.
     template<bool Read>
     KOKKOS_INLINE_FUNCTION auto prepared_face(std::size_t slot) const {
         if constexpr (Read) return transport::detail::read_primitive<R>(reconstruction.values(), slot);
@@ -178,6 +199,7 @@ struct Physics {
     /// @param closure Policy used to build the exterior trace.
     /// @param current Owner's prepared cell-centre state.
     /// @param point Location at which to evaluate the interior trace.
+    /// @return Riemann solver result oriented along the outward boundary normal.
     template<class Model, class Condition, class Closure, class Point>
     KOKKOS_INLINE_FUNCTION auto boundary_flux(const boundary::FaceContext<R>& c, const Condition& condition,
                                               const Model& model, const Closure& closure, const CellState<R>& current,

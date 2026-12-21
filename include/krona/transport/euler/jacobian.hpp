@@ -17,13 +17,14 @@ struct FaceJacobians {
 /// @tparam EOS Provides the thermodynamic derivatives for the physical flux Jacobian.
 template<class EOS>
 struct FrozenRusanov {
-    EOS eos;
+    EOS eos; ///< Equation of state providing thermodynamic derivatives for the physical flux Jacobian.
 
     /// @brief Returns the two Jacobian blocks for a face with owner-to-neighbour normal.
     /// @tparam R Scalar used for the states and derivatives.
     /// @param left State at the owner centre.
     /// @param right State at the neighbour centre.
     /// @param unit_normal Unit normal from owner to neighbour.
+    /// @return Left (owner) and right (neighbour) flux-density Jacobian blocks.
     template<class R>
     KOKKOS_INLINE_FUNCTION FaceJacobians<R> operator()(numerics::riemann::State<R> left,
                                                        numerics::riemann::State<R> right, 

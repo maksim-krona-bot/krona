@@ -27,14 +27,14 @@ template<class StateLaw, class Solver = numerics::riemann::Hllc<>, class Exec = 
          class Real = ComputeReal, class Accumulator = AccumulationReal>
 class EulerOperator {
     static_assert(std::is_floating_point_v<Real> && std::is_floating_point_v<Accumulator>);
-    using Space = typename Exec::memory_space;
-    using Flags = diagnostics::DeviceFlags<DiagnosticGroup>;                       ///< Writable flags for Euler kernels.
-    using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
-    using FacePolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>;
+    using Space = typename Exec::memory_space;                                ///< Memory space of borrowed mesh views.
+    using Flags = diagnostics::DeviceFlags<DiagnosticGroup>;                  ///< Writable flags for Euler kernels.
+    using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>; ///< Owned-cell iteration policy.
+    using FacePolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>; ///< Boundary-face iteration policy.
 public:
-    using execution_space = Exec;
-    using memory_space = Space;
-    using plan_type = EulerPlan<Exec, Real>;
+    using execution_space = Exec;            ///< Execution space used for submissions.
+    using memory_space = Space;              ///< Memory space accessible to the operator.
+    using plan_type = EulerPlan<Exec, Real>; ///< Validated stencil and patch plan type.
 
     /// @brief Stores the mesh plan, state preparation policy and flux solver.
     /// @param plan Validated mesh, incident face lists and patch ranges.
@@ -211,14 +211,19 @@ public:
     }
 
     /// @brief Returns the mesh plan used by all assembly paths.
+    /// @return Const reference to the stored Euler plan.
     [[nodiscard]] const plan_type& plan() const noexcept { return plan_; }
     /// @brief Returns the instance on which contributions are queued.
+    /// @return Const reference to the plan's execution instance.
     [[nodiscard]] const Exec& execution_space_instance() const noexcept { return plan_.execution_space_instance(); }
 private:
-    plan_type plan_;
-    StateLaw law_;
-    Solver solver_;
+    plan_type plan_; ///< Validated mesh stencil, patch ranges, and execution instance.
+    StateLaw law_;   ///< Primitive-to-Riemann-state conversion policy.
+    Solver solver_;  ///< Riemann solver returning unit-area fluxes.
 
+    /// @brief Resolves and checks a half-open inner-face range (`end == -1` selects through `n_inner_faces`).
+    /// @param range Requested inner-face interval.
+    /// @return Validated half-open face interval.
     FaceRange inner_range(FaceRange range) const {
         const auto count = plan_.mesh_view().sizes.n_inner_faces;
         if (range.end == -1) range.end = count;
@@ -226,6 +231,11 @@ private:
         return range;
     }
 
+    /// @brief Checks BSR block width (5x5), memory accessibility, and entry-map extents.
+    /// @tparam Blocks Writable rank-3 block view.
+    /// @tparam Entries Face/row-to-entry index map.
+    /// @param blocks Matrix block storage.
+    /// @param entries Index map matching the local mesh.
     template<class Blocks, class Entries>
     void validate_jacobian_target(const Blocks& blocks, const Entries& entries) const {
         using Value = typename Blocks::value_type;
@@ -241,6 +251,11 @@ private:
                      "Euler: Jacobian target dimensions do not match the mesh");
     }
 
+    /// @brief Checks that the boundary manager is compressible/thermal, `time` is finite, and geometry matches.
+    /// @tparam Closure Exterior-state closure type (guarded against passing `time` in the closure slot).
+    /// @tparam Boundary Physical boundary manager type.
+    /// @param boundary Manager to check against the plan.
+    /// @param time Evaluation time for boundary profiles.
     template<class Closure, class Boundary>
     void validate_boundary_request(const Boundary& boundary, Real time) const {
         using Model = typename Boundary::model_type;
@@ -250,6 +265,11 @@ private:
         validate_boundary(boundary);
     }
 
+    /// @brief Validates reconstruction inputs for the requested face sets and prepared-face requirement.
+    /// @tparam Reconstruction Bound face-trace adapter type.
+    /// @param reconstruction Reconstruction object to check.
+    /// @param with_boundary Whether to also validate boundary trace inputs.
+    /// @param needs_prepared Whether the primitive pack must include physical-face slots.
     template<class Reconstruction>
     void validate_reconstruction(const Reconstruction& reconstruction, bool with_boundary, bool needs_prepared) const {
         const auto sizes = plan_.mesh_view().sizes;
@@ -258,6 +278,10 @@ private:
         reconstruction.template validate<Exec>(cells, cells + boundary_slots, with_boundary);
     }
 
+    /// @brief Checks face quadrature compatibility with the closure and local face count.
+    /// @tparam Closure Exterior-state closure type (quadrature rejects `PreparedExterior`).
+    /// @tparam Rule `CentroidIntegration` or a prepared face quadrature rule.
+    /// @param rule Rule instance to check.
     template<class Closure = void, class Rule>
     void validate_residual_rule(const Rule& rule) const {
         if constexpr (!std::is_same_v<Rule, CentroidIntegration>) {
@@ -271,7 +295,16 @@ private:
         }
     }
 
-    // Submission helpers assume that all host checks have already passed.
+    /// @brief Launches the inner-face residual kernel (assumes host checks already passed).
+    /// @tparam Reconstruction Bound face-trace adapter type.
+    /// @tparam Output Writable conservative residual pack.
+    /// @tparam Rule `CentroidIntegration` or prepared face quadrature rule.
+    /// @param reconstruction Primitive fields and inner-face trace formulas.
+    /// @param output Initialized owned residual pack to increment.
+    /// @param flags Writable flags for Euler diagnostics.
+    /// @param faces Validated half-open inner-face interval.
+    /// @param cells Validated half-open owned-cell interval.
+    /// @param rule Face integration rule.
     template<class Reconstruction, class Output, class Rule>
     void submit_inner_residual(Reconstruction reconstruction, Output output, Flags flags,
                                FaceRange faces, numerics::reconstruction::CellRange cells, 
@@ -286,6 +319,20 @@ private:
         });
     }
 
+    /// @brief Launches one boundary residual kernel per nonempty patch (assumes host checks already passed).
+    /// @tparam Reconstruction Bound face-trace adapter type.
+    /// @tparam Output Writable conservative residual pack.
+    /// @tparam Boundary Physical boundary manager type.
+    /// @tparam Closure Exterior-state closure type.
+    /// @tparam Rule `CentroidIntegration` or prepared face quadrature rule.
+    /// @param reconstruction Primitive fields and boundary trace formulas.
+    /// @param output Initialized owned residual pack to increment.
+    /// @param boundary Manager providing patch ranges, conditions, and model.
+    /// @param flags Writable flags for Euler diagnostics.
+    /// @param closure Policy producing the exterior state.
+    /// @param time Evaluation time for boundary profiles.
+    /// @param cells Validated half-open owned-cell interval.
+    /// @param rule Face integration rule.
     template<class Reconstruction, class Output, class Boundary, class Closure, class Rule>
     void submit_boundary_residual(Reconstruction reconstruction, Output output, const Boundary& boundary,
                                   Flags flags, Closure closure, Real time, numerics::reconstruction::CellRange cells,
@@ -363,6 +410,9 @@ private:
         });
     }
 
+    /// @brief Resolves and checks a half-open owned-cell range (`end == max` selects through `n_own`).
+    /// @param range Requested owned-cell interval.
+    /// @return Validated half-open owned-cell interval.
     numerics::reconstruction::CellRange cell_range(numerics::reconstruction::CellRange range) const {
         const auto count = static_cast<std::size_t>(plan_.mesh_view().sizes.n_own);
         if (range.end == std::numeric_limits<std::size_t>::max()) range.end = count;
@@ -370,7 +420,13 @@ private:
         return range;
     }
 
-    // Check shape and then reject obvious aliases between the data read and written by the kernels.
+    /// @brief Checks input/output shapes and rejects exact pointer aliases with the residual pack.
+    /// @tparam Reconstruction Bound face-trace adapter type.
+    /// @tparam Output Writable conservative residual pack.
+    /// @param reconstruction Reconstruction object whose inputs must not alias `output`.
+    /// @param output Residual pack to validate.
+    /// @param with_boundary Whether boundary trace inputs are included in the launch.
+    /// @param needs_prepared Whether the primitive pack must cover physical-face slots.
     template<class Reconstruction, class Output>
     void validate_residual(const Reconstruction& reconstruction, const Output& output,
                            bool with_boundary, bool needs_prepared) const {
@@ -389,7 +445,9 @@ private:
             }
         }, with_boundary);
     }
-    // Euler and the boundary manager must agree on device geometry and host patch ranges.
+    /// @brief Verifies that the boundary manager shares device geometry and host patch ranges with the plan.
+    /// @tparam Boundary Physical boundary manager type.
+    /// @param boundary Manager to compare against `plan_`.
     template<class Boundary>
     void validate_boundary(const Boundary& boundary) const {
         transport::detail::validate_face_boundary(plan_, boundary);

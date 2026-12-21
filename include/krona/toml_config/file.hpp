@@ -16,6 +16,9 @@
 namespace krona::toml_config {
 namespace detail {
 
+/// @brief Validates that `comm` is live and `master` is a valid rank in `[0, comm.size())`.
+/// @param comm Communicator view to validate.
+/// @param master Rank index designated to read the file.
 inline void file_root(mpi::CommView comm, int master) {
     if (comm.is_null()) mpi::fatal("Configuration file: communicator is empty");
     if (master < 0 || master >= comm.size())
@@ -24,8 +27,14 @@ inline void file_root(mpi::CommView comm, int master) {
 
 } // namespace detail
 
-/// @brief Reads raw file text on master; other ranks return an empty string.
-/// Local and blocking; file is inspected only on master.
+/// @brief Reads a file as raw bytes into a `std::string` on `master`; other ranks return an empty string.
+/// @details Local and blocking; only `master` accesses the filesystem. Uses sequential 8192-byte reads
+///          so non-seekable inputs work too. Aborts via `mpi::fatal` if `comm` is null, `master` is out
+///          of range, or opening/reading fails on `master`.
+/// @param file Path to read (inspected only on `master`).
+/// @param comm Live intracommunicator containing `master`.
+/// @param master Rank that reads the file (default `0`).
+/// @return File contents on `master`, or an empty string on all other ranks.
 [[nodiscard]] inline std::string read_master(const std::filesystem::path& file, mpi::CommView comm, int master = 0) noexcept {
     return mpi::guarded([&] {
         detail::file_root(comm, master);
@@ -45,8 +54,13 @@ inline void file_root(mpi::CommView comm, int master) {
     });
 }
 
-/// @brief Broadcasts master's text, replacing the string on every other rank.
-/// Blocking collective: all ranks supply the same communicator and master.
+/// @brief Broadcasts `text` from `master` to all ranks in `comm`, replacing non-master contents.
+/// @details Blocking collective: every rank must pass the same live `comm` and `master`.
+///          Broadcasts the byte length as `std::uint64_t`, resizes non-master strings, and transfers
+///          the payload in `INT_MAX`-byte chunks to stay within MPI 3.1 count limits.
+/// @param text Input string on `master`; overwritten with the broadcast bytes on all other ranks.
+/// @param comm Live intracommunicator shared by all ranks.
+/// @param master Sending rank in `[0, comm.size())` (default `0`).
 inline void broadcast(std::string& text, mpi::CommView comm, int master = 0) noexcept {
     mpi::guarded([&] {
         detail::file_root(comm, master);
@@ -72,8 +86,13 @@ inline void broadcast(std::string& text, mpi::CommView comm, int master = 0) noe
     });
 }
 
-/// @brief Reads on master and returns identical text on all ranks.
-/// Blocking collective; the file path is used only on master.
+/// @brief Reads `file` on `master` and broadcasts its raw contents to all ranks in `comm`.
+/// @details Blocking collective equivalent to `read_master()` followed by `broadcast()`.
+///          Only `master` opens or reads `file`.
+/// @param file Path to read (inspected only on `master`).
+/// @param comm Live intracommunicator shared by all ranks.
+/// @param master Rank that reads and sends the file (default `0`).
+/// @return Identical file contents on every rank in `comm`.
 [[nodiscard]] inline std::string read_broadcast(const std::filesystem::path& file, mpi::CommView comm, int master = 0) noexcept {
     auto text = read_master(file, comm, master);
     broadcast(text, comm, master);

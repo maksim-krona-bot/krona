@@ -83,7 +83,7 @@ cell_limiter = "barth_jespersen"
 
 With `-v`, the application reports how many cells use constant, linear and quadratic fits.
 
-For the formulas and the order of field preparation in C++, see [reconstruction](../numerics/numerics-reconstruction.md#1-formulas-and-their-inputs) and the [Euler example](../transport/transport-euler.md#3-configure-higher-order-reconstruction).
+For the formulas and the order of field preparation in C++, see [reconstruction](../numerics/numerics-reconstruction.md#1-formulas-and-their-inputs) and the [Euler example](../transport/transport-euler.md#3-higher-order-reconstruction-and-quadrature).
 
 With `quadrature = "gauss"`, the solver evaluates the inviscid numerical flux and checks the cell limiter at each quadrature point. The compact boundary Jacobian evaluates the interior trace at the centroid using the same cell limiter factors as the residual. Viscous fluxes retain their usual integration. The app samples CSV boundary parameters once per face at its centroid and uses those parameter values at all quadrature points on that face.
 

@@ -27,7 +27,7 @@ cmake -S . -B build/serial-fp64 -G Ninja \
     -DBUILD_TESTING=ON
 ```
 
-`OMPI_CXX` tells Open MPI's `mpicxx` which C++ compiler to invoke. With the CUDA-enabled dependency build from `SETUP.md`, keep `nvcc_wrapper` for both configuration and compilation, including when KRONA selects Serial or OpenMP. If you followed the [CPU-only recipe](setup.md#cpu-only), use the `deps/install/trilinos-17.2.1-cpu` prefix and omit `OMPI_CXX` in both steps.
+`OMPI_CXX` tells Open MPI's `mpicxx` which C++ compiler to invoke. With the CUDA-enabled dependency build from `SETUP.md`, keep `nvcc_wrapper` for both configuration and compilation, including when KRONA selects Serial or OpenMP. If you followed the [CPU-only recipe](setup.md), use the `deps/install/trilinos-17.2.1-cpu` prefix and omit `OMPI_CXX` in both steps.
 
 To select another execution space with Trilinos, rerun the configure command with the corresponding build directory and execution space.
 
@@ -35,7 +35,7 @@ To select another execution space with Trilinos, rerun the configure command wit
 | --- | --- | --- |
 | `build/openmp-fp64` | `OPENMP` | Kokkos and Tpetra with OpenMP enabled. The unified installation above supports it. |
 | `build/cuda-fp64` | `CUDA` | CUDA-enabled Kokkos and Tpetra. The same unified installation supports it. |
-| `build/hip-fp64` | `HIP` | Use the `deps/install/trilinos-17.2.1-hip` prefix and set `OMPI_CXX` to the matching ROCm compiler. See the [HIP recipe](setup.md#hip). |
+| `build/hip-fp64` | `HIP` | Use the `deps/install/trilinos-17.2.1-hip` prefix and set `OMPI_CXX` to the matching ROCm compiler. See the [HIP recipe](setup.md#79-switching-from-cuda-to-hip). |
 
 KRONA selects one execution space at compile time. Install dependencies with the desired backend and GPU architecture before configuring KRONA. Use a fresh build directory when changing the compiler or dependency installation.
 

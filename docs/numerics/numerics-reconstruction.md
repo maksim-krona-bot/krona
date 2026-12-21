@@ -110,7 +110,7 @@ const auto inside = traces.template boundary_values<Real>(values, rec::FacePoint
 - **Inner faces (`LineSides`):** intersects the owner-to-neighbor segment with the plane through the evaluation point (`dot(span, normal) != 0`, `0 <= t <= 1`) and assigns complementary fractions `t` and `1 - t`. An explicit `LineSide` with default `fraction = -1` projects `offset` onto `span`.
 - **Boundary faces (`LineSides`):** uses the stored boundary sample at index `n_cells + (face - n_inner_faces)` (`n_cells` includes ghosts) with `fraction = 1` and shifts to `.offset` via skew. Use `PointSides` on boundaries to extrapolate from the owner cell alone.
 
-See [scalar convection](../transport/scalar/transport-scalar-convection.md#8-reconstruction) and [Euler](../transport/transport-euler.md#3-configure-higher-order-reconstruction) for operator integration.
+See [scalar convection](../transport/scalar/transport-scalar-convection.md#7-reconstruction-and-quadrature) and [Euler](../transport/transport-euler.md#3-higher-order-reconstruction-and-quadrature) for operator integration.
 
 ## 3. Prepare and use cell factors
 

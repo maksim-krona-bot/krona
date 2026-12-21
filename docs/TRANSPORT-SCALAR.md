@@ -8,7 +8,7 @@ $$\frac{\partial(\rho\phi)}{\partial t} + \nabla\cdot(\rho\mathbf u\phi) - \nabl
 
 `krona_scalar_transport` runs on a static, partitioned 3D mesh with a prescribed velocity, uniform density `rho`, and uniform isotropic diffusion coefficient `Gamma`. Convection and diffusion can be enabled independently, steady mode omits the time derivative, and `s` is a source per unit volume.
 
-Related guides: [scalar solver API](SOLVER-SCALAR.md), [convection](TRANSPORT-SCALAR-CONVECTION.md), [diffusion](TRANSPORT-SCALAR-DIFFUSION.md), [volume source](TRANSPORT-SOURCE.md), and [time integration](TRANSPORT-SCALAR-TRANSIENT.md).
+Related guides: [scalar solver API](SOLVER-SCALAR.md), [convection](TRANSPORT-SCALAR-CONVECTION.md), [diffusion](TRANSPORT-SCALAR-DIFFUSION.md), [volume source](TRANSPORT-SOURCE.md), and [time integration](TRANSPORT-TRANSIENT.md).
 
 ## Contents
 

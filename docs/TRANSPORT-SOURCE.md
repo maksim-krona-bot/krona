@@ -1,18 +1,19 @@
 # Scalar volume source operator
 
-`krona::transport::scalar::SourceOperator` adds a scalar source to an existing finite-volume RHS or residual. For each owned cell $i$ it adds $s_i V_i$, where the provider returns the source density $s_i$ per unit volume and the operator reads the cell volume $V_i$ from the mesh. A positive value adds to the scalar equation and a negative value removes from it. Pass the density directly. The operator accounts for volume once.
+`krona::transport::scalar::SourceOperator` adds a volumetric source term to an existing finite-volume RHS or residual: for each owned cell $i$, it adds $s_i V_i$, where $s_i$ is the source density per unit volume and $V_i$ is the cell volume from the mesh.
 
-Include `<krona/transport/scalar/source.hpp>` and link `krona::transport_scalar`. The source kernel works with Kokkos views in builds with or without Trilinos.
+Include `<krona/transport/scalar/source.hpp>` and link `krona::transport_scalar`. It depends only on Kokkos views and works with or without Trilinos.
 
 ## Contents
 
-- [1. Inputs and submission](#1-inputs-and-submission)
-- [2. Choose a source provider](#2-choose-a-source-provider)
-- [3. Add the source to a system or solver](#3-add-the-source-to-a-system-or-solver)
+- [1. Quick start](#1-quick-start)
+- [2. Source providers](#2-source-providers)
+- [3. Use with a system or solver](#3-use-with-a-system-or-solver)
+- [4. Completion and diagnostics](#4-completion-and-diagnostics)
 
-## 1. Inputs and submission
+## 1. Quick start
 
-Construct `SourceOperator<Exec, Real>` with a device mesh view that has `MeshData::CellGeometry` and with the execution instance used by the other contributions. The operator borrows the volume view. The output is a writable rank-one floating-point Kokkos view accessible from `Exec`, with at least `n_own` entries in local cell order. Strided views are supported. The operator updates the owned prefix. Its built-in providers need only owned values, so this operation needs no halo exchange or boundary samples.
+Construct `SourceOperator<Exec, Real>` from a device mesh view with `MeshData::CellGeometry` and the execution instance shared with your assembly status. The operator borrows `cell_volume`, updates only owned cells `[0, n_own)`, and needs no halo exchange or boundary samples.
 
 ```cpp
 #include <krona/transport/scalar/source.hpp>
@@ -22,7 +23,6 @@ using Exec = krona::execution::ExecutionSpace;
 using Real = krona::ComputeReal;
 using Space = typename Exec::memory_space;
 
-// m is the prepared mesh view, and exec is the execution instance.
 ts::SourceOperator<Exec, Real> sources(m, exec);
 ts::AssemblyStatus<Exec> status(exec);
 Kokkos::View<Real*, Space> residual("residual", static_cast<std::size_t>(m.sizes.n_own));
@@ -33,30 +33,28 @@ sources.add_async(residual, status, ts::UniformSource<Real>{Real{3}});
 (void)status.check();
 ```
 
-Initialize a fresh target once, then add each contribution in the same diagnostic batch. `begin_async()` resets the flags. `add_async()` queues the kernel and adds to the current output. `check()` waits for the local batch and checks the flags. It reports nonfinite source values, invalid volumes, and nonfinite or unrepresentable output contributions through `mpi::require`. Keep the mesh, provider data and output alive until completion. Order work on `exec` or complete work on other execution instances before this kernel reads their data.
+`output` must be a writable rank-1 floating-point Kokkos view accessible from `Exec` with at least `n_own` entries (strided views are supported). `add_async()` increments existing entries — initialize the target once before the batch.
 
-## 2. Choose a source provider
-
-Choose one of these providers for the `add_async()` call in the batch above.
+## 2. Source providers
 
 | Provider | What it returns |
 | --- | --- |
-| `UniformSource<Real>{s}` | The same density `s` for each owned cell. Omitting the provider selects zero. |
-| `CellSource{values}` | The density in `values(cell)`. Use an accessible rank-one Kokkos view with at least `n_own` entries. |
-| Custom functor | The density returned by a device-callable `operator()(std::size_t cell) const`. The caller ensures the functor's inputs and storage are valid on the selected execution space. |
+| `UniformSource<Real>{s}` | Constant source density `s` for every owned cell (default `0`). |
+| `CellSource{values}` | `values(cell)` from an accessible rank-1 Kokkos view with at least `n_own` entries. |
+| Custom functor | Device-callable `operator()(std::size_t cell) const`. Storage and validation are up to the caller. |
 
-### Source from an existing field
+Pass the source density directly; `SourceOperator` multiplies by cell volume once.
 
-Pass the component view of the field containing the source density. Submit it inside an open batch with an initialized target.
+### From an existing field
 
 ```cpp
 const auto from_field = ts::CellSource{source_field.view().component(0)};
 sources.add_async(residual, status, from_field);
 ```
 
-### Source from coordinates and time
+### Space- or time-dependent source
 
-The provider receives the local owned cell index. Include any data it needs, such as cell coordinates and evaluation time, in the functor. Define the type at namespace scope.
+Define the functor at namespace scope and capture the cell coordinates and evaluation time:
 
 ```cpp
 template<class XView, class Real>
@@ -69,21 +67,16 @@ struct SourceAtTime {
         return amplitude * (Real{1} + static_cast<Real>(x(cell))) * Kokkos::exp(-time);
     }
 };
-```
 
-Construct a provider for the time at which the equation is being assembled. For example, `time` below can be the value from `solver.next_time()`.
-
-```cpp
 const auto source = SourceAtTime{m.geometry.cell_centroid_x, time, Real{0.1}};
 sources.add_async(residual, status, source);
 ```
 
-## 3. Add the source to a system or solver
+## 3. Use with a system or solver
 
-For a native CSR system or a component of a BSR system, pass the rank-one `target.rhs` returned by `transport::scalar::make_system_view()`. For BSR, the adapter selects the RHS entries of one equation. The source adds only to the RHS. Any implicit source coefficient or Jacobian belongs in the caller's separate matrix assembly.
+For a CSR system or one component of a BSR system, pass `target.rhs` from `transport::scalar::make_system_view()`. The source updates only the RHS; put any implicit source linearization in your matrix assembly.
 
 ```cpp
-// target is an initialized system slice for the selected scalar.
 status.begin_async();
 diffusion.add_system_async(target, boundary, status, law);
 sources.add_async(target.rhs, status, source);
@@ -92,6 +85,13 @@ matrix.commit();
 rhs.commit();
 ```
 
-With the [scalar solver](SOLVER-SCALAR.md), pass your provider as the last argument to `solve_steady(boundary, flux, law, source)` or `advance(boundary, flux, law, mass, source)`. The solver evaluates the source when it assembles the base RHS. It reuses that contribution across the outer correction passes for the current solve or time step.
+With [solvers::scalar::Solver](SOLVER-SCALAR.md), pass your provider as the last argument to `solve_steady(boundary, flux, law, source)` or `advance(boundary, flux, law, mass, source)`. The solver evaluates it once when assembling the base RHS (using `next_time()` for transient steps and `0` for steady solves).
 
-For the command-line app, set `[scalars.<field>.source].value` for a uniform source. For a spatial or time-dependent source in `--case custom`, edit `source_density()` in [apps/scalar_transport/source.hpp](../apps/scalar_transport/source.hpp) and rebuild. See [TRANSPORT-SCALAR.md](TRANSPORT-SCALAR.md) for app setup.
+In `krona_scalar_transport`, set `[scalars.<field>.source].value` for a uniform source. For a custom space- or time-dependent source with `--case custom`, edit `source_density()` in [apps/scalar_transport/source.hpp](../apps/scalar_transport/source.hpp) and rebuild (see [TRANSPORT-SCALAR.md](TRANSPORT-SCALAR.md)).
+
+## 4. Completion and diagnostics
+
+- `SourceOperator(...)` validates `CellGeometry` and the owned `cell_volume` view on the host; it launches no kernels.
+- `add_async()` validates the output and built-in provider views, then queues the kernel on `exec` without a fence.
+- `status.check()` fences `exec` and aborts via `mpi::require` if any source density is nonfinite, any owned cell volume is nonpositive/nonfinite, or any contribution overflows or becomes nonfinite.
+- Keep the mesh, provider inputs, and output alive until `status.check()` completes.

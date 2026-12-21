@@ -14,7 +14,7 @@ enum AssemblyFlag {
     BadDiffusion,      ///< A diffusion coefficient or inner face conductance is unusable.
     BadBoundary,       ///< A diffusive boundary flux relation is invalid.
     BadCorrection,     ///< A correction is invalid or changes a boundary matrix slope.
-    HasAnchor,         ///< A diffusive boundary flux has a positive owner coefficient.
+    HasAnchor,         ///< Informational: a diffusive boundary flux has a positive owner coefficient.
     BadSystem,         ///< A contribution or target entry is invalid or unrepresentable.
     BadMassFlux,       ///< A convective face mass flux is nonfinite.
     BadInflow,         ///< A required boundary inflow value is missing or nonfinite.
@@ -26,9 +26,10 @@ enum AssemblyFlag {
 
 /// @brief Flags for scalar assembly.
 struct DiagnosticGroup : diagnostics::Layout<detail::StatusCount, std::int32_t> {
-    /// @brief Reports the first error found in this group.
+    /// @brief Reports the first error flag set in this group.
     /// @tparam Read Callable that reads a slot from the completed batch.
     /// @param read Reads a host flag by its enum value.
+    /// @details `HasAnchor` is informational and is not treated as an error; read it via `has_local_diffusion_anchor()`.
     template<class Read>
     static void check(Read read) {
         mpi::require(read(detail::BadSource) == 0, "Scalar transport: source density must be finite");

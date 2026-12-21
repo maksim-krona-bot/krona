@@ -35,7 +35,6 @@ template<class Matrix, class Assembly, class Exec = typename Matrix::execution_s
 }
 
 /// @brief Opens native read-write views for additive scalar assembly.
-/// Native access may synchronize host changes. The caller initializes new targets and commits both wrappers.
 /// @tparam Matrix KRONA CSR or BSR matrix storing the coefficients.
 /// @tparam Vector Owned RHS with cell components stored together.
 /// @tparam Assembly Plan exposing the graph and the corresponding entry map.
@@ -44,7 +43,9 @@ template<class Matrix, class Assembly, class Exec = typename Matrix::execution_s
 /// @param rhs Right-hand side on the matrix's point distribution.
 /// @param assembly Entry map with the same local cell and face numbering as the spatial operator.
 /// @param exec Execution instance on which the views will be used.
-/// @param component Equation and variable selected within each BSR block. Use zero for CSR.
+/// @param component Equation and variable selected within each BSR block, or zero for CSR.
+/// @return Writable matrix coefficients, component RHS view, and their entry map.
+/// @details Native access may synchronize host changes. The caller initializes new targets and commits both wrappers.
 template<class Matrix, class Vector, class Assembly, class Exec = typename Matrix::execution_space>
 [[nodiscard]] auto make_system_view(Matrix& matrix, Vector& rhs, const Assembly& assembly,
                                     const Exec& exec = {}, int component = 0) {

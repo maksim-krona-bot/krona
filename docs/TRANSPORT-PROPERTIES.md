@@ -1,6 +1,11 @@
 # Transport properties and isotropic diffusion
 
-This document covers `transport/properties` and `transport/diffusion/isotropic.hpp`. The first evaluates molecular transport coefficients; the second supplies coefficient providers and the local scalar law relating normal gradient to diffusive flux. Neither assembles a mesh operator.
+This guide covers two header-only modules:
+
+- `transport/properties` (CMake target `krona::transport_properties`): evaluates molecular dynamic viscosity and thermal conductivity at a local state.
+- `transport/diffusion/isotropic.hpp` (CMake target `krona::transport_diffusion`): provides face diffusion coefficients and the scalar law linking a normal gradient to a diffusive flux.
+
+Neither module assembles a mesh operator, exchanges halos, or owns field arrays.
 
 ```cpp
 #include <krona/transport/properties/properties.hpp>
@@ -21,16 +26,14 @@ namespace tr = krona::transport;
 
 ## 1. Evaluate transport properties
 
-CMake target: `krona::transport_properties`. It depends on KRONA execution/types, Kokkos and MPI error handling; it does not depend on an EOS, mesh or transport operator.
-
-`TransportProperties<Viscosity, Conductivity>` stores two policies by value. It evaluates viscosity once, passes that value to the conductivity policy, and returns `Coefficients<Real>`:
+`TransportProperties<Viscosity, Conductivity>` stores both policies by value. It evaluates viscosity once, passes that value to the conductivity policy, and returns `Coefficients<Real>`:
 
 | Member | Meaning | SI units |
 |---|---|---|
-| `dynamic_viscosity` | Dynamic viscosity `mu`, not kinematic viscosity `mu/rho` | Pa·s |
+| `dynamic_viscosity` | Dynamic viscosity `mu` (not kinematic `mu / rho`) | Pa·s |
 | `thermal_conductivity` | Thermal conductivity `lambda` | W/(m·K) |
 
-`Coefficients::valid()` requires both values to be finite and nonnegative; zero is allowed. Evaluation does not call `valid()` automatically. The module performs no unit conversion and imposes no specific state class: each policy reads only the state members it needs.
+`Coefficients::valid()` returns `true` when both values are finite and nonnegative (zero is allowed). Evaluation does not call `valid()` for you, and the module does no unit conversion. Each policy reads only the fields it needs from `state`.
 
 ```cpp
 struct TemperatureState { double temperature; };
@@ -42,28 +45,30 @@ model.validate();
 
 const auto coefficients = model.evaluate<double>(TemperatureState{300.0});
 krona::mpi::require(coefficients.valid(), "Invalid transport properties");
-// Read coefficients.dynamic_viscosity and coefficients.thermal_conductivity.
 ```
 
-Call `validate()` on the host before using configured parameters. Aggregate construction does not validate them. Revalidate after parameter changes. Supplied host validators are `noexcept`: invalid built-in parameters call `mpi::require`, and exceptions from optional user-policy validators are converted to `mpi::fatal` through `mpi::guarded`. User validators should still report contract violations through KRONA MPI helpers.
+Notes:
+- Call `validate()` on the host before using the model in kernels, and again after changing parameters. Construction does not validate parameters.
+- `validate()` is `noexcept`: built-in checks call `mpi::require`, and exceptions from optional custom validators are converted to `mpi::fatal` via `mpi::guarded`.
+- `model.evaluate<Real>(state)` picks the arithmetic and return type explicitly. `model(state)` always uses `ComputeReal`. Built-in parameter types default to `ComputeReal` and can be deduced from constructor arguments.
 
-`model.evaluate<Real>(state)` selects floating-point arithmetic/output type explicitly. `model(state)` always uses `ComputeReal`, regardless of state or parameter storage types. The built-in policies also support `evaluate<Real>()` directly. Their parameter type defaults to `ComputeReal`; constructor deduction can select another type from the arguments.
-
-For a ready rank-one `temperature` view with `count` entries accessible to `Exec`, evaluate a field as follows:
+Evaluating over a rank-1 `temperature` view with `count` entries:
 
 ```cpp
 using Exec = krona::execution::ExecutionSpace;
 using Real = krona::ComputeReal;
 using Space = typename Exec::memory_space;
+using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
+
 Exec exec{};
 Kokkos::View<props::Coefficients<Real>*, Space> values("properties", count);
-using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
 Kokkos::parallel_for("properties/evaluate", Policy(exec, 0, count),
     KOKKOS_LAMBDA(std::size_t i) {
         values(i) = model.template evaluate<Real>(
             TemperatureState{static_cast<double>(temperature(i))});
     });
 exec.fence("properties ready");
+
 const auto observed = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, values);
 for (std::size_t i = 0; i < count; ++i)
     krona::mpi::require(observed(i).valid(), "Invalid transport properties");
@@ -71,50 +76,51 @@ for (std::size_t i = 0; i < count; ++i)
 
 ## 2. Supplied property models
 
-| Policy | Inputs / formula | Parameter validation |
+| Policy | Formula / state read | Host `validate()` checks |
 |---|---|---|
-| `ConstantViscosity{mu}` | Returns constant dynamic viscosity; ignores the state | Finite `mu >= 0` |
+| `ConstantViscosity{mu}` | Returns `mu`; ignores `state` | Finite `mu >= 0` |
 | `SutherlandViscosity{mu_ref, T_ref, S}` | Reads `state.temperature`; formula below | Finite `mu_ref > 0`, `T_ref > 0`, `S >= 0` |
-| `ConstantConductivity{lambda}` | Returns constant conductivity; ignores state and supplied viscosity | Finite `lambda >= 0` |
-| `ConstantHeatCapacity{cp}` | Specific heat at constant pressure, in J/(kg·K); ignores the state | Finite `cp > 0` |
-| `ConstantPrandtl{Pr, heat_capacity}` | `lambda = mu * heat_capacity.evaluate<Real>(state) / Pr` | Finite `Pr > 0`; calls heat-capacity validation if available |
+| `ConstantConductivity{lambda}` | Returns `lambda`; ignores `state` and `mu` | Finite `lambda >= 0` |
+| `ConstantHeatCapacity{cp}` | Returns `cp` (J/(kg·K) in SI); ignores `state` | Finite `cp > 0` |
+| `ConstantPrandtl{Pr, heat_capacity}` | `lambda = mu * heat_capacity.evaluate<Real>(state) / Pr` | Finite `Pr > 0`, plus `heat_capacity.validate()` if present |
 
-Sutherland's law is
+Sutherland's law:
 
 $$\mu(T)=\mu_{\rm ref}\left(\frac{T}{T_{\rm ref}}\right)^{3/2} \frac{T_{\rm ref}+S}{T+S}.$$
 
-The implementation uses an equivalent form that avoids explicitly forming `T^(3/2)`. Temperatures are absolute. Nonfinite/nonpositive evaluation temperatures return NaN; there is no temperature clipping or automatic check of the empirical fit's applicable range.
+The implementation writes this as `mu_ref * sqrt(T / T_ref) * (1 + S / T_ref) / (1 + S / T)` to avoid computing `T^(3/2)` directly. Temperature must be absolute; nonfinite or nonpositive `T` returns `NaN` with no clipping or fit-range check.
 
-`ConstantPrandtl` evaluates heat capacity once. A nonfinite/nonpositive `cp` returns NaN conductivity, even when viscosity is zero. Constant policies do not inspect unused state fields: for example, constant viscosity/conductivity require no temperature member.
+`ConstantPrandtl` evaluates `heat_capacity` once and returns `NaN` if `cp` is nonfinite or nonpositive, even when `mu == 0`.
 
 ### Using an EOS
 
-A thermodynamic state can be used directly when it provides the needed members. An EOS is not stored or queried automatically. For a validated `IdealGas` object named `gas`:
+Any thermodynamic state with the required members can be passed directly. The property model does not store or query an EOS. For a validated `IdealGas` named `gas`:
 
 ```cpp
 const auto gas_model = props::TransportProperties{
     props::SutherlandViscosity{1.716e-5, 273.15, 110.4},
     props::ConstantPrandtl{0.72, props::ConstantHeatCapacity{gas.cp()}}};
 gas_model.validate();
+
 const auto thermo_state = gas.from_pT(101325.0, 300.0);
 const auto gas_coefficients = gas_model.evaluate<double>(thermo_state);
 ```
 
-`ConstantHeatCapacity{gas.cp()}` copies the current value; changing `gas` later does not update the policy. For temperature-dependent heat capacity, supply a state-dependent policy.
+`ConstantHeatCapacity{gas.cp()}` copies the value at construction time; changing `gas` later does not update `gas_model`.
 
 ## 3. Add a custom property model
 
-No inheritance or registration is required. Supply a value/device-copyable object with these `const` methods:
+No base class or registration is needed. Provide a device-copyable struct with these `const` methods marked `KOKKOS_INLINE_FUNCTION`:
 
-| Policy role | Device-callable interface |
+| Role | Required signature |
 |---|---|
 | Viscosity | `template<class Real, class State> Real evaluate(const State&) const` |
 | Conductivity | `template<class Real, class State> Real evaluate(const State&, Real viscosity) const` |
-| Heat capacity for `ConstantPrandtl` | Same signature as viscosity; returns `cp` |
+| Heat capacity (for `ConstantPrandtl`) | `template<class Real, class State> Real evaluate(const State&) const` |
 
-Use `KOKKOS_INLINE_FUNCTION` on device evaluation. Host `void validate() const` is optional; `TransportProperties::validate()` calls it on each policy if present. Define the state members and admissible domain your model requires. Built-in runtime domain failures propagate NaNs for the caller to detect through `Coefficients::valid()`.
+Host `void validate() const` is optional; `TransportProperties::validate()` calls it if present. Return `NaN` on runtime domain errors so callers catch them via `Coefficients::valid()`.
 
-For example, a custom heat-capacity law can be combined with the existing models:
+Example — linear temperature-dependent heat capacity combined with built-in models:
 
 ```cpp
 struct LinearHeatCapacity {
@@ -124,65 +130,64 @@ struct LinearHeatCapacity {
         const Real T = static_cast<Real>(state.temperature);
         if (!Kokkos::isfinite(T) || !(T > Real{0}))
             return Kokkos::quiet_NaN_v<Real>;
-        return Real{1000} + static_cast<Real>(0.1)*(T - Real{300});
+        return Real{1000} + static_cast<Real>(0.1) * (T - Real{300});
     }
 };
 
 const auto custom_model = props::TransportProperties{
     props::SutherlandViscosity{1.716e-5, 273.15, 110.4},
     props::ConstantPrandtl{0.72, LinearHeatCapacity{}}};
-custom_model.validate(); // LinearHeatCapacity has no configurable parameters.
+custom_model.validate(); // LinearHeatCapacity has no parameters to validate.
 ```
 
 ## 4. Isotropic diffusion law
 
-CMake target: `krona::transport_diffusion`. This local law is independent of a mesh, boundary manager and algebra backend.
-
-`IsotropicDiffusion<Coefficient>` uses a callable `coefficient(context)` to implement
+`IsotropicDiffusion<Coefficient>` wraps a callable `coefficient(context)` and implements:
 
 $$q_n=-\Gamma\frac{\partial\phi}{\partial n}.$$
 
-The normal and flux follow the context's orientation. On an exterior boundary use the outward normal: positive `q_n` means transport out of the domain. For temperature with `Gamma = lambda`, heat entering the domain has negative outward flux. These are flux densities, with **no face-area multiplier**.
+On a boundary, use the outward normal: positive `q_n` leaves the domain (so heat entering a domain has negative outward flux). Both flux and gradient are per unit area — no face area factor is included.
 
 ```cpp
 struct EmptyContext {};
 const EmptyContext context;
 const auto law = tr::IsotropicDiffusion{tr::UniformCoefficient{2.0}};
 
-const double flux = law.outward_flux(context, 3.0);      // -2 * 3 = -6.
-const double gradient = law.normal_gradient(context, -6.0); // -(-6) / 2 = 3.
+const double flux = law.outward_flux(context, 3.0);         // -2 * 3 = -6
+const double gradient = law.normal_gradient(context, -6.0); // -(-6) / 2 = 3
 ```
 
-`outward_flux(context, gradient)` requires finite `Gamma >= 0`. `normal_gradient(context, flux)` divides by the coefficient and requires finite `Gamma > 0`. Thus zero conductivity can produce zero flux but cannot be inverted to determine a gradient. These coefficient checks use `KOKKOS_ASSERT`, which may be disabled; the law has no host `validate()` or runtime status object. Validate coefficient data through the application's error/status handling before use. It does not itself validate the supplied flux or gradient.
-
-Diffusion arithmetic uses the common type of the coefficient result and the supplied flux/gradient argument.
+- `outward_flux(context, gradient)` expects finite `Gamma >= 0`.
+- `normal_gradient(context, flux)` divides by `Gamma`, so it expects finite `Gamma > 0`.
+- Both checks use `KOKKOS_ASSERT` (which may be disabled in Release builds), and the law has no `validate()` method or status flag. Validate coefficients before use; the law does not validate the flux or gradient arguments either.
+- Arithmetic uses the common type of `coefficient(context)` and the flux/gradient argument.
 
 ## 5. Coefficient providers
 
-| Provider | Context / storage contract |
+| Provider | What it reads / context needed |
 |---|---|
-| `UniformCoefficient{value}` | Returns one scalar for any context; default value is `1`. No automatic validation. |
-| `FaceCoefficient{view}` | Reads `view(context.face)`. Supply valid local face indices and a rank-one coefficient view. |
-| `OwnerCellCoefficient{view}` | Reads `view(context.owner)` for an exterior face. If the context has `neighbour`, asserts that it is negative; this provider is not two-sided interior interpolation. |
-| `InterpolatedCellCoefficient{view}` | Default harmonic interpolation on interior faces; owner extrapolation on exterior faces. Interior contexts need `owner`, `neighbour >= 0`, `owner_weight`, and `distance`. Values include current ghost coefficients. |
-| `InterpolatedCellCoefficient{view, ArithmeticCoefficient{}}` | Same interface, with arithmetic interpolation. |
+| `UniformCoefficient{value}` | Returns `value` for any context (default `1`). No validation. |
+| `FaceCoefficient{view}` | Reads `view(context.face)` from a rank-1 view. |
+| `OwnerCellCoefficient{view}` | Reads `view(context.owner)` on an exterior face. Asserts `neighbour < 0` if `context` has a `neighbour` member. |
+| `InterpolatedCellCoefficient{view}` | Harmonic interpolation on interior faces (when `neighbour` and `owner_weight` exist and `neighbour >= 0`); owner value on exterior faces. |
+| `InterpolatedCellCoefficient{view, ArithmeticCoefficient{}}` | Same as above, using arithmetic interpolation. |
 
-View providers require rank-one Kokkos views and support strides. The application supplies accessible buffers with sufficient extents and valid indices; the providers do not validate array lengths or exchange ghosts. `InterpolatedCellCoefficient` uses the common type of the view scalar and `context.distance`. It takes the two-sided branch only when the context supplies both `neighbour` and `owner_weight` and the neighbour is nonnegative; otherwise it returns the owner value.
+View-based providers accept rank-1 Kokkos views (including strided subviews) and do not check array extents or exchange ghosts. `InterpolatedCellCoefficient` computes in the common type of the view scalar and `context.distance`.
 
-For an inner face, let `w = owner_weight`, the weight used in `phi_f = w*phi_owner + (1-w)*phi_neighbour`. With positive owner/neighbor distances to the face plane, `w = d_neighbour/(d_owner + d_neighbour)`:
+For an interior face with `w = owner_weight` in `[0, 1]` (where `phi_f = w * phi_owner + (1 - w) * phi_neighbour`, so `w = d_neighbour / (d_owner + d_neighbour)`):
 
 | Interpolation | Formula |
 |---|---|
-| Arithmetic | `Gamma_f = w*Gamma_owner + (1-w)*Gamma_neighbour` |
-| Harmonic, series resistance | `Gamma_f = 1 / ((1-w)/Gamma_owner + w/Gamma_neighbour)` |
+| `ArithmeticCoefficient` | `Gamma_f = w * Gamma_owner + (1 - w) * Gamma_neighbour` |
+| `HarmonicCoefficient` (default) | `Gamma_f = 1 / ((1 - w) / Gamma_owner + w / Gamma_neighbour)` |
 
-The reversed distance weights in the harmonic denominator are intentional: it adds owner- and neighbour-side resistances. Supply finite `w` in `[0,1]`; these helpers do not check it. At `w = 0.5`, harmonic interpolation gives `2*Gamma_owner*Gamma_neighbour/(Gamma_owner+Gamma_neighbour)`.
+The swapped weights in harmonic interpolation are intentional — they add the owner-side and neighbour-side resistances in series. At `w = 0.5`, this reduces to `2 * Gamma_owner * Gamma_neighbour / (Gamma_owner + Gamma_neighbour)`.
 
-For the interior branch, `InterpolatedCellCoefficient` requires **both cell coefficients strictly positive and finite**, even with arithmetic interpolation. Invalid values are propagated rather than repaired. Exterior owner values are returned directly. These provider contracts are stricter than `Coefficients::valid()`, which permits zero molecular coefficients.
+On interior faces, `InterpolatedCellCoefficient` requires **both cell values to be finite and strictly positive** (even for arithmetic interpolation) and returns an invalid input unchanged instead of averaging it away. Note this is stricter than `Coefficients::valid()`, which allows zero.
 
 ## 6. Evaluate conductivity directly at a face
 
-A provider can evaluate a property model instead of reading a precomputed conductivity array. This example reads an already prepared **face-temperature** view; temperature interpolation/boundary filling remains the application's responsibility.
+A coefficient provider can evaluate a property model directly instead of reading a precomputed cell array. This example reads a ready **face-temperature** view (interpolation and boundary filling are up to the caller):
 
 ```cpp
 template<class TemperatureView, class Properties>
@@ -201,23 +206,18 @@ struct ConductivityAtFace {
                                     : Kokkos::quiet_NaN_v<R>;
     }
 };
-```
 
-For a validated `model` and a ready rank-one `face_temperature` view:
-
-```cpp
 const auto provider = ConductivityAtFace{face_temperature, model};
 const auto heat_law = tr::IsotropicDiffusion{provider};
 // Inside a face kernel:
 // auto q_n = heat_law.outward_flux(face_context, dT_dn);
 ```
 
-This evaluates the model at the face temperature. Interpolating precomputed cell conductivities with `InterpolatedCellCoefficient` is a different operation and can produce a different result for nonlinear models. Select the intended operation explicitly. The diffusion law is scalar; it does not implement the full viscous stress tensor or construct a Laplacian discretization.
+Evaluating the model at `T_face` can differ from interpolating precomputed cell conductivities when the model is nonlinear — choose whichever matches your discretization. `IsotropicDiffusion` is scalar only; it does not build a viscous stress tensor or Laplacian operator.
 
 ## 7. Ownership and execution
 
-Built-in property models own scalar parameters; `TransportProperties` owns its policies by value and `Coefficients` owns its two results. No EOS, field arrays or cached evaluations are created. View-based coefficient providers store view descriptors by value: managed views retain their allocation, while unmanaged views borrow storage. Custom policies define the ownership of any additional buffers.
-
-Property `validate()` performs local host checks, with no kernel launch, fence or collective communication. Built-in failures use `mpi::require`; calls to custom policy validators use `mpi::guarded` so exceptions cannot escape through the supplied validators. Evaluation, `valid()`, interpolation and diffusion-law methods calculate inline in their caller's host/device context: no allocation, independent launch, fence, MPI exchange or implicit field update.
-
-To process fields, capture a validated model/provider in a Kokkos kernel, evaluate per cell or face, and write coefficients/fluxes to caller-owned outputs or consume them immediately. That enclosing launch may be asynchronous. Order dependent work on the same execution instance or establish completion before unrelated instances, host access, external MPI, or buffer destruction/reallocation. Keep all required ghost values current. The models do not synchronize or communicate on the caller's behalf.
+- Built-in models own their scalar parameters; `TransportProperties` owns its two policies by value. View-based coefficient providers store Kokkos views by value (managed views keep the allocation alive; unmanaged views borrow storage).
+- `validate()` runs only on the host (no kernels, fences, or MPI).
+- Evaluation, `valid()`, interpolation, and diffusion-law calls run inline wherever called, with no allocations, launches, fences, or MPI communication.
+- Order dependent kernels on the same execution instance (or fence explicitly) before reading results on the host, exchanging halos, or destroying buffers. Keep ghost coefficients up to date for interior interpolation.

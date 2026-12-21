@@ -18,6 +18,7 @@ using scalar::detail::BadSystem;
 /// @param flux Provider of the integrated rate.
 /// @param c Face and time at which to sample it.
 /// @param flags Batch to mark if the rate is nonfinite.
+/// @return Signed mass flow rate, or zero if the sample was nonfinite.
 template<class Real, class Flux, class Context, class Flags>
 KOKKOS_INLINE_FUNCTION Real mass_flux(const Flux& flux, const Context& c, Flags flags) {
     const Real m = static_cast<Real>(flux(c));
@@ -34,6 +35,7 @@ KOKKOS_INLINE_FUNCTION Real mass_flux(const Flux& flux, const Context& c, Flags 
 /// @tparam Flags Device view holding the batch's error flags.
 /// @param m Nonzero mass flow rate.
 /// @param flags Batch to mark if conversion overflows or rounds the rate to zero.
+/// @return True if `m` converts to a finite nonzero `Value`.
 template<class Value, class Real, class Flags>
 KOKKOS_INLINE_FUNCTION bool representable_flux(Real m, Flags flags) {
     const auto value = static_cast<Value>(m);
@@ -49,10 +51,13 @@ KOKKOS_INLINE_FUNCTION bool representable_flux(Real m, Flags flags) {
 /// @tparam R Face reconstruction policy or NoReconstruction.
 /// @tparam Context Inner face context accepted by the policy.
 /// @tparam Flags Device view holding the batch's error flags.
+/// @tparam Point `CentroidIntegration` tag or a `FacePoint` quadrature slot.
 /// @param reconstruction Provider of increments relative to the donor cell.
 /// @param c Face whose donor trace is needed.
 /// @param m Nonzero mass rate in the face's owner-outward direction.
 /// @param flags Batch to mark if the increment is nonfinite.
+/// @param point Centroid tag or quadrature point passed to `reconstruction`.
+/// @return Donor-side increment, or zero when disabled or nonfinite.
 template<class Real, class R, class Context, class Flags, class Point>
 KOKKOS_INLINE_FUNCTION Real interior_increment(const R& reconstruction, const Context& c, Real m, Flags flags,
                                                const Point& point) {
@@ -78,9 +83,12 @@ KOKKOS_INLINE_FUNCTION Real interior_increment(const R& reconstruction, const Co
 /// @tparam R Face reconstruction policy or NoReconstruction.
 /// @tparam Context Boundary face context accepted by the policy.
 /// @tparam Flags Device view holding the batch's error flags.
+/// @tparam Point `CentroidIntegration` tag or a `FacePoint` quadrature slot.
 /// @param reconstruction Provider of the outflow trace increment.
 /// @param c Boundary face whose cell-side trace is needed.
 /// @param flags Batch to mark if the increment is nonfinite.
+/// @param point Centroid tag or quadrature point passed to `reconstruction`.
+/// @return Outflow cell-side increment, or zero when disabled or nonfinite.
 template<class Real, class R, class Context, class Flags, class Point>
 KOKKOS_INLINE_FUNCTION Real boundary_increment(const R& reconstruction, const Context& c, Flags flags,
                                                const Point& point) {
@@ -111,6 +119,7 @@ KOKKOS_INLINE_FUNCTION Real boundary_increment(const R& reconstruction, const Co
 /// @param c Face and time at which to sample it.
 /// @param condition Condition from the face's boundary patch.
 /// @param flags Batch to mark if the policy returns a nonfinite value.
+/// @return Prescribed inflow scalar value, or zero if the sample was nonfinite.
 template<class Real, class Inflow, class Context, class Condition, class Flags>
 KOKKOS_INLINE_FUNCTION Real inflow_value(const Inflow& inflow, const Context& c, const Condition& condition,
                                          Flags flags) {

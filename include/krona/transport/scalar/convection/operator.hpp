@@ -38,6 +38,7 @@ public:
     }
 
     /// @brief Returns the rule used by flux assembly and any matching limiter checks.
+    /// @return Const reference to the stored integration rule.
     [[nodiscard]] const Rule& integration_rule() const noexcept { return quadrature_; }
 
     /// @brief Adds the matrix and RHS contributions from all local faces.
@@ -306,9 +307,11 @@ public:
     }
 
     /// @brief Returns the validated plan used by this operator.
+    /// @return Const reference to the stored convection plan.
     [[nodiscard]] const plan_type& plan() const noexcept { return plan_; }
 
     /// @brief Returns the execution instance on which the kernels are queued.
+    /// @return Const reference to the plan's execution instance.
     [[nodiscard]] const Exec& execution_space_instance() const noexcept { return plan_.execution_space_instance(); }
 
 private:
@@ -399,21 +402,25 @@ private:
     [[no_unique_address]] Rule quadrature_; ///< Face integration rule used in spatial assembly.
 
     /// @brief Builds the borrowed mesh descriptor used by the inner-face kernels.
+    /// @return `StencilData` borrowing mesh geometry and cell-to-face connectivity.
     auto stencil_data() const {
         return detail::stencil_data(plan_.mesh_view(), plan_.connectivity_view());
     }
 
     /// @brief Returns how many rows on this rank can be written.
+    /// @return Number of owned cells (`n_own`).
     std::size_t owned_rows() const {
         return static_cast<std::size_t>(plan_.mesh_view().sizes.n_own);
     }
 
     /// @brief Returns the number of real cells, including MPI ghosts.
+    /// @return Total real cell count (`n_cells`).
     std::size_t cell_count() const {
         return static_cast<std::size_t>(plan_.mesh_view().sizes.n_cells);
     }
 
     /// @brief Returns the half-open range of all local inner faces.
+    /// @return `{0, n_inner_faces}`.
     FaceRange all_inner_faces() const {
         return {0, plan_.mesh_view().sizes.n_inner_faces};
     }

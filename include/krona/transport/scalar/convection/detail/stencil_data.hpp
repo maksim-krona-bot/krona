@@ -25,6 +25,7 @@ struct StencilData {
 /// @tparam Space Memory space shared by the mesh and connectivity.
 /// @param mesh Mesh holding the face geometry and adjacent cell indices.
 /// @param connectivity Cell-to-face lists for the same mesh.
+/// @return `StencilData` borrowing those mesh and connectivity views.
 template<class Space>
 auto stencil_data(mesh::device::MeshView<Space> mesh, mesh::device::AuxConnectivityView<Space> connectivity) {
     const auto& g = mesh.geometry;
@@ -40,6 +41,7 @@ auto stencil_data(mesh::device::MeshView<Space> mesh, mesh::device::AuxConnectiv
 /// @param data Borrowed mesh arrays.
 /// @param face Local face index in the inner-face range.
 /// @param time Current time passed to face providers.
+/// @return `InteriorFaceContext<Real>` populated from `data` at `face`.
 template<class Real, class Space>
 KOKKOS_INLINE_FUNCTION auto context(const StencilData<Space>& data, LocalIndex face, Real time) {
     const std::size_t f = static_cast<std::size_t>(face);

@@ -16,6 +16,7 @@ struct FaceMassFlux {
     /// @brief Looks up the rate using the face index in either kind of context.
     /// @tparam Context InteriorFaceContext or boundary::FaceContext.
     /// @param c Context whose face index selects the entry.
+    /// @return Signed integrated mass flow rate stored for `c.face`.
     template<class Context>
     KOKKOS_INLINE_FUNCTION auto operator()(const Context& c) const
     { return values(static_cast<std::size_t>(c.face)); }
@@ -29,6 +30,7 @@ struct UniformMassFlux {
 
     /// @brief Returns the stored rate without reading the face geometry.
     /// @tparam Context InteriorFaceContext or boundary::FaceContext.
+    /// @return Constant signed mass flow rate `value`.
     template<class Context>
     KOKKOS_INLINE_FUNCTION Real operator()(const Context&) const { return value; }
 };
@@ -41,6 +43,7 @@ struct FixedValueInflow {
     /// @tparam Condition Scalar condition assigned to the face.
     /// @param c Boundary face and time used to sample a profile.
     /// @param condition Condition providing the inflow value.
+    /// @return Prescribed scalar value, or quiet NaN if `condition` is not `FixedValue`.
     template<class Real, class Condition>
     KOKKOS_INLINE_FUNCTION Real operator()(const boundary::FaceContext<Real>& c, const Condition& condition) const {
         if constexpr (boundary::scalar::is_fixed_value<Condition>)

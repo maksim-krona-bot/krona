@@ -10,8 +10,9 @@
 namespace krona::transport::scalar::convection::detail {
 
 /// @brief Fills in the default end and checks the interval against the inner face numbering.
-/// @param faces Half-open interval supplied by the caller.
+/// @param faces Half-open interval supplied by the caller (`end == -1` selects through `n_inner`).
 /// @param n_inner Number of local faces between two cells, including MPI interfaces.
+/// @return Validated half-open face interval with `end` resolved.
 inline FaceRange checked_inner_range(FaceRange faces, LocalIndex n_inner) {
     if (faces.end == -1)
         faces.end = n_inner;

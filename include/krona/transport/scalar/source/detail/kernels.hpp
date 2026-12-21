@@ -13,10 +13,10 @@ namespace krona::transport::scalar::detail {
 /// @tparam Flags Writable device view of assembly flags.
 template<class Real, class Volumes, class Output, class Source, class Flags>
 struct AddSource {
-    Volumes volumes;
-    Output output;
-    Source source;
-    Flags flags;
+    Volumes volumes; ///< Borrowed cell volumes indexed by owned cell ID.
+    Output output;   ///< Initialized owned RHS or residual to increment.
+    Source source;   ///< Device-callable source density provider.
+    Flags flags;     ///< Device diagnostics for the open assembly batch.
 
     /// @brief Adds the source contribution for the owned cell handled by this thread.
     /// @param i Local index of the owned cell.

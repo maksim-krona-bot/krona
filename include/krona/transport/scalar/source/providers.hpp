@@ -11,6 +11,7 @@ struct UniformSource {
     Real value = 0; ///< Source density. Positive values increase the right-hand side.
 
     /// @brief Returns the constant for any local cell index.
+    /// @return Uniform source density `value`.
     KOKKOS_INLINE_FUNCTION Real operator()(std::size_t) const { return value; }
 };
 
@@ -23,6 +24,7 @@ struct CellSource {
 
     /// @brief Reads the source density at the given owned cell.
     /// @param cell Local index of the owned cell.
+    /// @return Source density stored at `values(cell)`.
     KOKKOS_INLINE_FUNCTION auto operator()(std::size_t cell) const { return values(cell); }
 };
 

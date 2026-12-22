@@ -54,6 +54,17 @@ struct InitialOptions {
     std::filesystem::path snapshot; ///< HDF5 snapshot path; mutually exclusive with value.
 };
 
+/// @brief Optional Trilinos-specific overrides under `[scalars.<field>.linear_solver.trilinos]`.
+/// @details Ignored by non-Trilinos backends such as AmgX. Unset fields keep backend defaults.
+struct TrilinosLinearOptions {
+    std::optional<std::string> orthogonalization; ///< Belos orthogonalization policy (e.g. `"ICGS"`, `"IMGS"`, `"DGKS"`).
+    std::optional<std::string> relaxation_type;   ///< Ifpack2 `RELAXATION` method (e.g. `"Jacobi"`, `"Gauss-Seidel"`, `"Symmetric Gauss-Seidel"`).
+    std::optional<int> relaxation_sweeps;         ///< Positive sweep count for Ifpack2 `RELAXATION`.
+    std::optional<double> relaxation_damping;     ///< Positive damping factor for Ifpack2 `RELAXATION`.
+    std::optional<int> rbiluk_level_of_fill;      ///< Nonnegative fill level for Ifpack2 `RBILUK` (directly or inside `SCHWARZ`).
+    int preconditioner_update_every = 1;          ///< Number of matrix updates between numerical preconditioner refreshes (`>= 1`).
+};
+
 /// @brief Settings passed to the application's linear solver.
 struct LinearOptions {
     std::string method = "GMRES";              ///< Linear solver name.
@@ -63,6 +74,7 @@ struct LinearOptions {
     int maximum_iterations = 500;              ///< Iteration limit for one solve.
     int restart_length = 50;                   ///< GMRES restart length.
     bool verify_residual = false;              ///< Request an explicit check of the final residual.
+    TrilinosLinearOptions trilinos{};          ///< Optional Trilinos-specific settings (ignored by AmgX).
 };
 
 /// @brief Host settings for the scalar equation selected by [scalars.<field>].

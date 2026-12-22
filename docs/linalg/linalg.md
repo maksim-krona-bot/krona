@@ -283,7 +283,7 @@ KRONA enforces common stopping controls during `solve()` (disabling Belos residu
 | `rbiluk_level_of_fill` | Unset (`0`) | `RBILUK` (directly or inside `SCHWARZ`) | Nonnegative fill level (`fact: iluk level-of-fill`). |
 | `preconditioner_update_every` | `1` | All Trilinos preconditioners | Matrix revisions between numerical refreshes after initial setup (`>= 1`). |
 
-In `flow_solver`, these map directly to the optional `[flow.linear_solver.trilinos]` table in TOML (also ignored under AmgX). For example:
+In `flow_solver` and `scalar_transport`, these map directly to the optional `[flow.linear_solver.trilinos]` and `[scalars.<field>.linear_solver.trilinos]` tables in TOML (also ignored under AmgX). For example:
 
 - **CPU-focused BSR preset:** `method = "FGMRES"`, `preconditioner = "SCHWARZ"`, `rbiluk_level_of_fill = 0` (or `1`), `preconditioner_update_every = 10` (avoids refactoring `RBILUK` every pseudo-time step).
 - **Parallel/GPU-friendly relaxation preset:** `method = "FGMRES"`, `preconditioner = "RELAXATION"`, `relaxation_type = "Jacobi"`, `relaxation_sweeps = 2` (or `3`), `relaxation_damping = 0.9`.

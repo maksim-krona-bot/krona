@@ -67,6 +67,12 @@ linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
     options.maximum_iterations = input.maximum_iterations;
     options.restart_length = input.restart_length;
     options.verify_residual = input.verify_residual;
+    options.trilinos.orthogonalization = input.trilinos.orthogonalization;
+    options.trilinos.relaxation_type = input.trilinos.relaxation_type;
+    options.trilinos.relaxation_sweeps = input.trilinos.relaxation_sweeps;
+    options.trilinos.relaxation_damping = input.trilinos.relaxation_damping;
+    options.trilinos.rbiluk_level_of_fill = input.trilinos.rbiluk_level_of_fill;
+    options.trilinos.preconditioner_update_every = input.trilinos.preconditioner_update_every;
     return options;
 }
 

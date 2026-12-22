@@ -149,7 +149,7 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
 
     const auto& l = reader.table(t, "linear_solver");
     reader.check_keys(l, {"method", "preconditioner", "relative_tolerance", "absolute_tolerance",
-                          "maximum_iterations", "restart_length", "verify_residual"}, "linear_solver");
+                          "maximum_iterations", "restart_length", "verify_residual", "trilinos"}, "linear_solver");
     c.linear.method = reader.nonempty_string(l, "method", c.linear.method);
     c.linear.preconditioner = reader.nonempty_string(l, "preconditioner", c.linear.preconditioner);
     c.linear.relative_tolerance = reader.number(l, "relative_tolerance", c.linear.relative_tolerance);
@@ -158,6 +158,32 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     c.linear.restart_length = reader.positive_integer(l, "restart_length", c.linear.restart_length);
     c.linear.verify_residual = reader.boolean(l, "verify_residual", c.linear.verify_residual);
     validate_tolerances(reader, c.linear.relative_tolerance, c.linear.absolute_tolerance);
+
+    if (l.contains("trilinos")) {
+        const auto& tr = reader.table(l, "trilinos");
+        reader.check_keys(tr, {"orthogonalization", "relaxation_type", "relaxation_sweeps",
+                               "relaxation_damping", "rbiluk_level_of_fill", "preconditioner_update_every"},
+                          "linear_solver.trilinos");
+        auto& opts = c.linear.trilinos;
+        if (tr.contains("orthogonalization"))
+            opts.orthogonalization = reader.nonempty_string(tr, "orthogonalization");
+        if (tr.contains("relaxation_type"))
+            opts.relaxation_type = reader.nonempty_string(tr, "relaxation_type");
+        if (tr.contains("relaxation_sweeps"))
+            opts.relaxation_sweeps = reader.positive_integer(tr, "relaxation_sweeps", 1);
+        if (tr.contains("relaxation_damping")) {
+            const double damping = reader.number(tr, "relaxation_damping", 1.0);
+            if (!(damping > 0)) reader.error("linear_solver.trilinos.relaxation_damping must be positive");
+            opts.relaxation_damping = damping;
+        }
+        if (tr.contains("rbiluk_level_of_fill")) {
+            const int fill = reader.integer(tr, "rbiluk_level_of_fill", 0);
+            if (fill < 0) reader.error("linear_solver.trilinos.rbiluk_level_of_fill must be nonnegative");
+            opts.rbiluk_level_of_fill = fill;
+        }
+        opts.preconditioner_update_every =
+            reader.positive_integer(tr, "preconditioner_update_every", opts.preconditioner_update_every);
+    }
 
     const auto& s = reader.table(t, "source");
     reader.check_keys(s, {"type", "value"}, "source");

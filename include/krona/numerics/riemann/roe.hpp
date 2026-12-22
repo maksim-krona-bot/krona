@@ -33,17 +33,24 @@ struct Roe {
     /// @return Result containing the Roe (or fallback HLL) flux density and CFL speed, or a failure status.
     template<class R>
     KOKKOS_INLINE_FUNCTION Result<R> operator()(State<R> l,State<R> r,Vector<R> n) const {
-        const auto status=detail::input_status(l,r,n);
+        const R l_total_e=l.internal_energy+R{0.5}*l.velocity.norm2();
+        const R r_total_e=r.internal_energy+R{0.5}*r.velocity.norm2();
+        const flow::Conservative<R> cl{l.density,l.velocity*l.density,l.density*l_total_e};
+        const flow::Conservative<R> cr{r.density,r.velocity*r.density,r.density*r_total_e};
+        const auto status=detail::input_status(l,r,cl,cr,n);
         if(status!=Status::Success) return detail::failure<R>(status);
         const R g=static_cast<R>(gamma);
-        if(!compatible(l,g)||!compatible(r,g)) return detail::failure<R>(Status::IncompatibleModel);
+        const R p_over_rho_l=l.pressure/l.density,p_over_rho_r=r.pressure/r.density;
+        const R tol=R{128}*(Kokkos::epsilon_v<R>+static_cast<R>(Kokkos::epsilon_v<Parameter>));
+        if(!compatible(l,g,p_over_rho_l,tol)||!compatible(r,g,p_over_rho_r,tol))
+            return detail::failure<R>(Status::IncompatibleModel);
 
         // Roe weights the velocity and total enthalpy by the square roots of the densities.
-        const R rl=Kokkos::sqrt(l.density),rr=Kokkos::sqrt(r.density),sum=rl+rr;
-        const R wl=rl/sum,wr=rr/sum,rho=rl*rr;
+        const R rl=Kokkos::sqrt(l.density),rr=Kokkos::sqrt(r.density),inv_sum=R{1}/(rl+rr);
+        const R wl=rl*inv_sum,wr=rr*inv_sum,rho=rl*rr;
         const auto u=l.velocity*wl+r.velocity*wr;
-        const R hl=l.internal_energy+R{0.5}*l.velocity.norm2()+l.pressure/l.density;
-        const R hr=r.internal_energy+R{0.5}*r.velocity.norm2()+r.pressure/r.density;
+        const R hl=l_total_e+p_over_rho_l;
+        const R hr=r_total_e+p_over_rho_r;
         const R h=wl*hl+wr*hr,un=u.dot(n),kinetic=R{0.5}*u.norm2();
         const R a2=(g-R{1})*(h-kinetic);
         if(!Kokkos::isfinite(a2)||!(a2>R{0})) return fail(l,r,n);
@@ -51,45 +58,53 @@ struct Roe {
         // Split the jump into acoustic contributions from pressure and normal velocity,
         // a contact contribution from density, and shear contributions from tangential velocity.
         const R a=Kokkos::sqrt(a2),dp=r.pressure-l.pressure;
+        const R inv_a2=R{1}/a2,inv_2a2=R{0.5}*inv_a2;
         const auto du=r.velocity-l.velocity;
-        const R dun=du.dot(n),am=(dp-rho*a*dun)/(R{2}*a2),ap=(dp+rho*a*dun)/(R{2}*a2);
-        const R ac=r.density-l.density-dp/a2;
+        const R dun=du.dot(n),rho_a_dun=rho*a*dun;
+        const R am=(dp-rho_a_dun)*inv_2a2,ap=(dp+rho_a_dun)*inv_2a2;
+        const R ac=r.density-l.density-dp*inv_a2;
         const flow::Conservative<R> minus{am,(u-n*a)*am,(h-a*un)*am};
         const flow::Conservative<R> plus{ap,(u+n*a)*ap,(h+a*un)*ap};
 
         // Check density and internal energy in the two states just inside the acoustic waves.
-        if(!positive(conservative(l)+minus)||!positive(conservative(r)-plus)) return fail(l,r,n);
+        if(!positive(cl+minus)||!positive(cr-plus)) return fail(l,r,n);
 
         // The contact and both shear waves travel at the same speed, so group them in the flux.
         const R ul=l.velocity.dot(n),ur=r.velocity.dot(n);
         const R lm=acoustic(un-a,ul-l.sound_speed,ur-r.sound_speed);
         const R lp=acoustic(un+a,ul+l.sound_speed,ur+r.sound_speed),lc=Kokkos::abs(un);
-        const flow::Conservative<R> middle{ac,u*ac+(du-n*dun)*rho,
-                                           kinetic*ac+rho*u.dot(du-n*dun)};
+        const auto du_tan=du-n*dun;
+        const flow::Conservative<R> middle{ac,u*ac+du_tan*rho,
+                                           kinetic*ac+rho*u.dot(du_tan)};
         const auto diss=wave_flux(minus,lm)+wave_flux(middle,lc)+wave_flux(plus,lp);
-        auto result=detail::finish((physical_flux(l,n)+physical_flux(r,n)-diss)*R{0.5},
-            Kokkos::max(detail::endpoint_speed(l,r,n),Kokkos::max(lm,lp)));
+        const flow::Flux<R> fl{l.density*ul,cl.momentum*ul+n*l.pressure,(cl.total_energy_density+l.pressure)*ul};
+        const flow::Flux<R> fr{r.density*ur,cr.momentum*ur+n*r.pressure,(cr.total_energy_density+r.pressure)*ur};
+        const R max_speed=Kokkos::max(Kokkos::max(Kokkos::abs(ul)+l.sound_speed,Kokkos::abs(ur)+r.sound_speed),
+                                      Kokkos::max(lm,lp));
+        auto result=detail::finish((fl+fr-diss)*R{0.5},max_speed);
         return result.valid()?result:fail(l,r,n);
     }
 private:
-    /// @brief Compares values using a relative tolerance that accounts for both scalar types.
+    /// @brief Compares values using a precomputed combined rounding tolerance.
     /// @tparam R Floating-point arithmetic type.
     /// @param x,y Finite values to compare.
-    /// @return True if x and y agree within the combined rounding tolerance.
-    template<class R> KOKKOS_INLINE_FUNCTION static bool close(R x,R y) {
+    /// @param tol Combined relative rounding tolerance.
+    /// @return True if x and y agree within tol.
+    template<class R> KOKKOS_INLINE_FUNCTION static bool close(R x,R y,R tol) {
         return Kokkos::isfinite(x)&&Kokkos::isfinite(y)&&Kokkos::abs(x-y)<=
-            R{128}*(Kokkos::epsilon_v<R>+static_cast<R>(Kokkos::epsilon_v<Parameter>))*
-            Kokkos::max(Kokkos::abs(x),Kokkos::abs(y));
+            tol*Kokkos::max(Kokkos::abs(x),Kokkos::abs(y));
     }
 
     /// @brief Checks the pressure and sound speed relations needed by the Roe linearization.
     /// @tparam R Floating-point arithmetic type.
     /// @param s Candidate Euler state.
     /// @param g Ratio of specific heats converted to R.
+    /// @param p_over_rho Precomputed `s.pressure / s.density`.
+    /// @param tol Precomputed combined relative rounding tolerance.
     /// @return True if pressure and sound speed match ideal-gas relations for g.
-    template<class R> KOKKOS_INLINE_FUNCTION static bool compatible(State<R> s,R g) {
-        return Kokkos::isfinite(g)&&g>R{1}&&close(s.pressure,(g-R{1})*s.density*s.internal_energy)&&
-            close(s.sound_speed*s.sound_speed,g*s.pressure/s.density);
+    template<class R> KOKKOS_INLINE_FUNCTION static bool compatible(State<R> s,R g,R p_over_rho,R tol) {
+        return Kokkos::isfinite(g)&&g>R{1}&&close(s.pressure,(g-R{1})*s.density*s.internal_energy,tol)&&
+            close(s.sound_speed*s.sound_speed,g*p_over_rho,tol);
     }
 
     /// @brief Checks finite densities, positive mass density and positive internal energy density.

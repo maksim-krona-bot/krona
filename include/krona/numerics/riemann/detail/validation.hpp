@@ -65,6 +65,23 @@ KOKKOS_INLINE_FUNCTION bool unit(Vector<R> n) {
     return finite(n) && Kokkos::isfinite(norm) && Kokkos::abs(norm - R{1}) <= tolerance;
 }
 
+/// @brief Checks face geometry and both sides using precomputed conservative states.
+/// @tparam R Floating-point scalar type.
+/// @param l Left Riemann state.
+/// @param r Right Riemann state.
+/// @param cl Conservative densities matching `l`.
+/// @param cr Conservative densities matching `r`.
+/// @param n Unit normal from left to right.
+/// @return Status::Success, Status::InvalidNormal, or Status::InvalidState.
+template<class R>
+KOKKOS_INLINE_FUNCTION Status input_status(State<R> l, State<R> r, flow::Conservative<R> cl,
+                                           flow::Conservative<R> cr, Vector<R> n) {
+    if (!unit(n)) return Status::InvalidNormal;
+    if (!valid(l) || !valid(r) || !finite(cl) || !finite(cr))
+        return Status::InvalidState;
+    return Status::Success;
+}
+
 /// @brief Checks the face geometry and both sides, including the conversion to densities.
 /// @tparam R Floating-point scalar type.
 /// @param l Left Riemann state.

@@ -173,23 +173,24 @@ public:
 private:
     std::size_t extent_; ///< Common entity count valid across all stored descriptors.
 
-    /// @brief Dispatches runtime component index c across compile-time slots I.
-    /// @tparam I Zero-based component indices covering [0, components).
+    /// @brief Dispatches runtime component index c across compile-time slots starting at First.
+    /// @tparam First Leading compile-time component index.
+    /// @tparam Rest Remaining compile-time component indices covering `(First, components)`.
     /// @param entity Local index in [0, size()).
     /// @param c Runtime component index in [0, components).
     /// @return Reference for homogeneous packs, or converted common-type value for mixed packs.
-    template<std::size_t... I>
-    KOKKOS_INLINE_FUNCTION decltype(auto) access(std::size_t entity, std::size_t c,
-                                                std::index_sequence<I...>) const {
-        // Expand one comparison per component. Only the matching index accesses its values.
-        if constexpr (homogeneous) {
-            value_type* result = nullptr;
-            ((c == I ? result = &this->template get<I>(entity) : result), ...);
-            return (*result);
+    template<std::size_t First, std::size_t... Rest>
+    KOKKOS_INLINE_FUNCTION std::conditional_t<homogeneous, value_type&, Scalar>
+    access(std::size_t entity, std::size_t c, std::index_sequence<First, Rest...>) const {
+        if constexpr (sizeof...(Rest) == 0) {
+            if constexpr (homogeneous) return this->template get<First>(entity);
+            else return static_cast<Scalar>(this->template get<First>(entity));
         } else {
-            Scalar result{};
-            ((c == I ? (result = static_cast<Scalar>(this->template get<I>(entity)), 0) : 0), ...);
-            return result;
+            if (c == First) {
+                if constexpr (homogeneous) return this->template get<First>(entity);
+                else return static_cast<Scalar>(this->template get<First>(entity));
+            }
+            return access(entity, c, std::index_sequence<Rest...>{});
         }
     }
 

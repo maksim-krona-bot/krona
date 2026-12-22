@@ -92,19 +92,32 @@ struct Fields {
     /// @return Gradients of `u, v, w, T` at `cell`.
     template<class R>
     KOKKOS_INLINE_FUNCTION Gradients<R> gradients(std::size_t cell) const {
-        return {gradient<R>(cell, 3), gradient<R>(cell, 6), gradient<R>(cell, 9), gradient<R>(cell, 12)};
+        return {gradient<R, 3>(cell), gradient<R, 6>(cell), gradient<R, 9>(cell), gradient<R, 12>(cell)};
     }
 
 private:
-    /// @brief Reads three consecutive gradient components starting at `first`.
-    /// @tparam R Scalar type of the returned vector.
+    /// @brief Reads one scalar component using compile-time slot access when available.
+    /// @tparam Component Zero-based gradient component index.
+    /// @tparam R Scalar type of the returned value.
     /// @param cell Local cell index.
-    /// @param first Index of the x-derivative component (`3*c`).
+    /// @return Component value converted to `R`.
+    template<std::size_t Component, class R>
+    KOKKOS_INLINE_FUNCTION R read_derivative(std::size_t cell) const {
+        if constexpr (requires { derivatives.template get<Component>(cell); })
+            return static_cast<R>(derivatives.template get<Component>(cell));
+        else
+            return static_cast<R>(derivatives(cell, Component));
+    }
+
+    /// @brief Reads three consecutive gradient components starting at `First`.
+    /// @tparam R Scalar type of the returned vector.
+    /// @tparam First Compile-time index of the x-derivative component (`3*c`).
+    /// @param cell Local cell index.
     /// @return Cartesian gradient vector `(d/dx, d/dy, d/dz)`.
-    template<class R>
-    KOKKOS_INLINE_FUNCTION Vector<R> gradient(std::size_t cell, int first) const {
-        return {static_cast<R>(derivatives(cell, first)), static_cast<R>(derivatives(cell, first + 1)),
-                static_cast<R>(derivatives(cell, first + 2))};
+    template<class R, std::size_t First>
+    KOKKOS_INLINE_FUNCTION Vector<R> gradient(std::size_t cell) const {
+        return {read_derivative<First, R>(cell), read_derivative<First + 1, R>(cell),
+                read_derivative<First + 2, R>(cell)};
     }
 };
 

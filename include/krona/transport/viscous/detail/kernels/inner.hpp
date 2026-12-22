@@ -36,13 +36,21 @@ struct InnerRows {
         const std::size_t cell = static_cast<std::size_t>(cell_id);
         const auto state = inputs.template state<R>(cell);
         const auto gradients = inputs.template gradients<R>(cell);
+        const bool cell_valid = valid(state) && valid(gradients);
         Kokkos::Array<A, 5> residual{};
-        math::Matrix5<A> diagonal;
+        math::Matrix5<A> own_primitive_sum;
+        math::Matrix5<R> own_jacobian;
+        bool own_jacobian_ready = false;
+        bool own_jacobian_valid = false;
         bool touched = false;
 
         for (auto i = stencil.offsets(cell); i < stencil.offsets(cell + 1); ++i) {
             const auto face = stencil.faces(i);
             if (face < range.begin || face >= range.end) continue;
+            if (!cell_valid) {
+                flags.set(Error::InnerFace);
+                break;
+            }
 
             const std::size_t f = static_cast<std::size_t>(face);
             const std::size_t owner = static_cast<std::size_t>(stencil.owner(f));
@@ -71,14 +79,21 @@ struct InnerRows {
                     flags.set(Error::InnerFace);
                     continue;
                 }
+                if (!own_jacobian_ready) {
+                    own_jacobian_valid = primitive_to_conservative_matrix(state, eos, own_jacobian);
+                    own_jacobian_ready = true;
+                }
+                if (!own_jacobian_valid) {
+                    flags.set(Error::Jacobian);
+                    continue;
+                }
                 const R own_sign = on_owner ? R{-1} : R{1};
                 const R own_weight = on_owner ? geometry.owner_weight : R{1} - geometry.owner_weight;
                 const R slope = own_sign / geometry.height;
-                const auto own = inner_primitive_block(data, stress.value.traction, slope, own_weight);
-                const auto off = inner_primitive_block(data, stress.value.traction, -slope, R{1} - own_weight);
-                math::Matrix5<R> own_block, off_block;
-                if (!conservative_block(own, state, eos, own_block) ||
-                    !conservative_block(off, adjacent, eos, off_block)) {
+                math::Matrix5<R> own, off, off_jacobian, off_block;
+                inner_primitive_blocks(data, stress.value.traction, slope, own_weight, own, off);
+                if (!primitive_to_conservative_matrix(adjacent, eos, off_jacobian) ||
+                    !inner_conservative_block(off, off_jacobian, off_block)) {
                     flags.set(Error::Jacobian);
                     continue;
                 }
@@ -86,7 +101,8 @@ struct InnerRows {
                 const auto entry = on_owner ? target.entries.owner_entries(f) : target.entries.neighbour_entries(f);
                 if (!transport::detail::add_block(target.blocks, entry, off_block, outward_area))
                     flags.set(Error::Jacobian);
-                transport::detail::accumulate_block(diagonal, own_block, outward_area);
+                // Sum primitive own-side blocks first; dW/dU(cell) is constant across all incident faces.
+                transport::detail::accumulate_block(own_primitive_sum, own, outward_area);
             } else {
                 const auto flux = outward_flux(data);
                 if (!flux.valid()) {
@@ -100,7 +116,9 @@ struct InnerRows {
 
         if (!touched) return;
         if constexpr (Jacobian) {
-            if (!transport::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
+            math::Matrix5<A> diagonal;
+            if (!inner_conservative_block(own_primitive_sum, own_jacobian, diagonal) ||
+                !transport::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
                 flags.set(Error::Jacobian);
         } else {
             if (!transport::detail::add_row(target, cell, residual)) flags.set(Error::Residual);

@@ -30,7 +30,19 @@ struct RusanovWallPressure {
     KOKKOS_INLINE_FUNCTION WallPressureDerivative<R> operator()(flow::Primitive<R, true> trace, 
                                                                 numerics::riemann::Vector<R> normal,
                                                                 const Thermodynamics<thermodynamics::IdealGas<Parameter>, Domain>& state_law) const {
-        const auto state = detail::prepare_state(state_law, trace);
+        return evaluate(trace, detail::prepare_state(state_law, trace), normal);
+    }
+
+    /// @brief Computes partial derivatives reusing an already-prepared interior Riemann state.
+    /// @tparam R Scalar type used for states and derivatives.
+    /// @param trace Interior primitive state `(p, u, v, w, T)` at the face.
+    /// @param state Prepared Riemann state matching `trace`.
+    /// @param normal Unit outward face normal.
+    /// @return Partial derivatives with respect to pressure, outward normal velocity, and temperature.
+    template<class R>
+    KOKKOS_INLINE_FUNCTION WallPressureDerivative<R> evaluate(flow::Primitive<R, true> trace,
+                                                              const numerics::riemann::State<R>& state,
+                                                              numerics::riemann::Vector<R> normal) const {
         if (!detail::state_valid(state)) return {};
 
         const R un = state.velocity.dot(normal);
@@ -76,17 +88,30 @@ KOKKOS_INLINE_FUNCTION BoundaryJacobian<R> wall_pressure_block(const WallPressur
                                                                const numerics::riemann::State<R>& owner, const EOS& eos) {
     if (!slope.valid) return {};
 
-    const flow::InternalEnergyState<R> cell{owner.density, owner.velocity, owner.internal_energy};
-    const auto primitive = flow::primitive_from_conservative_jacobian(cell, eos);
+    const auto thermo = eos.rhoe_derivatives(owner.density, owner.internal_energy);
+    const auto& velocity = owner.velocity;
+    const R inv_density = R{1} / owner.density;
+    const R de_drho = (R{0.5} * velocity.norm2() - owner.internal_energy) * inv_density;
+    const R dp_dE = thermo.dp_de_rho * inv_density;
+    const R dT_dE = thermo.dT_de_rho * inv_density;
+    const R dp_drho = thermo.dp_drho_e + thermo.dp_de_rho * de_drho;
+    const R dT_drho = thermo.dT_drho_e + thermo.dT_de_rho * de_drho;
+    const R dp_wall_dE = slope.pressure * dp_dE + slope.temperature * dT_dE;
+    const R un = velocity.dot(normal);
+
+    const Kokkos::Array<R, 5> dp_wall{
+        slope.pressure * dp_drho - slope.normal_velocity * un * inv_density + slope.temperature * dT_drho,
+        slope.normal_velocity * normal.x * inv_density - dp_wall_dE * velocity.x,
+        slope.normal_velocity * normal.y * inv_density - dp_wall_dE * velocity.y,
+        slope.normal_velocity * normal.z * inv_density - dp_wall_dE * velocity.z,
+        dp_wall_dE};
+
     BoundaryJacobian<R> result;
     for (std::size_t column = 0; column < 5; ++column) {
-        const R du_normal = normal.x * primitive(1, column) + normal.y * primitive(2, column) +
-                            normal.z * primitive(3, column);
-        const R dp_wall = slope.pressure * primitive(0, column) + slope.normal_velocity * du_normal +
-                          slope.temperature * primitive(4, column);
-        if (!Kokkos::isfinite(dp_wall)) return {};
-        for (std::size_t axis = 0; axis < 3; ++axis)
-            result.block(axis + 1, column) = normal[axis] * dp_wall;
+        if (!Kokkos::isfinite(dp_wall[column])) return {};
+        result.block(1, column) = normal.x * dp_wall[column];
+        result.block(2, column) = normal.y * dp_wall[column];
+        result.block(3, column) = normal.z * dp_wall[column];
     }
     result.valid = true;
     return result;
@@ -140,7 +165,13 @@ struct WallLinearization {
                     return FiniteDifferenceBoundary{}(context, condition, model, closure, states, state_law, solver);
             }
             if (ri::detail::unit(normal)) {
-                const auto slope = wall_pressure(states.trace, normal, state_law);
+                const auto slope = [&] {
+                    if constexpr (requires { wall_pressure.evaluate(states.trace, states.trace_state, normal); }) {
+                        if (detail::state_valid(states.trace_state))
+                            return wall_pressure.evaluate(states.trace, states.trace_state, normal);
+                    }
+                    return wall_pressure(states.trace, normal, state_law);
+                }();
                 const auto block = detail::wall_pressure_block(slope, normal, states.cell, state_law.eos);
                 if (block.valid) return block;
             }

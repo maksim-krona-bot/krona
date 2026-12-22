@@ -38,6 +38,14 @@ struct InnerJacobianRows {
             return;
         }
 
+        constexpr bool caches_primitive = requires(const Linearization& lin,
+                                                   const numerics::riemann::State<R>& s,
+                                                   const numerics::riemann::Vector<R>& n) {
+            lin(s, s, n, lin.primitive_jacobian(s), true);
+        };
+        math::Matrix5<R> current_primitive;
+        if constexpr (caches_primitive) current_primitive = linearization.primitive_jacobian(current);
+
         math::Matrix5<A> diagonal;
         bool touched = false;
         for (auto k = data.offsets(cell); k < data.offsets(cell + 1); ++k) {
@@ -57,7 +65,13 @@ struct InnerJacobianRows {
             const numerics::riemann::Vector<R> normal{static_cast<R>(data.nx(f)), static_cast<R>(data.ny(f)),
                                                       static_cast<R>(data.nz(f))};
 
-            const auto derivative = linearization(owner ? current : adjacent, owner ? adjacent : current, normal);
+            const auto derivative = [&] {
+                if constexpr (caches_primitive)
+                    return linearization(owner ? current : adjacent, owner ? adjacent : current, normal,
+                                         current_primitive, owner);
+                else
+                    return linearization(owner ? current : adjacent, owner ? adjacent : current, normal);
+            }();
             const A area = static_cast<A>(data.area(f));
 
             // J is the derivative of outward flux, which is the negative of the assembled residual.

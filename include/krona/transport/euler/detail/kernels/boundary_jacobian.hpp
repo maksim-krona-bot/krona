@@ -49,7 +49,8 @@ struct BoundaryJacobianFaces {
         const auto trace = physics.boundary_trace(f, current);
 
         const BoundaryLinearizationState<R> states{current.state, trace.primitive,
-            physics.template prepared_face<jacobian_uses_prepared_face<Closure, Linearization>>(c.extended_index)};
+            physics.template prepared_face<jacobian_uses_prepared_face<Closure, Linearization>>(c.extended_index),
+            trace.state};
 
         const auto derivative = [&] {
             if constexpr (requires { model.at(c, condition); })
@@ -69,6 +70,7 @@ struct BoundaryJacobianFaces {
         for (std::size_t row = 0; row < 5; ++row)
             for (std::size_t column = 0; column < 5; ++column) {
                 const A contribution = area * static_cast<A>(derivative.block(row, column));
+                if (contribution == A{0}) continue;
                 if (!transport::detail::atomic_add(&target.blocks(entry, row, column), contribution))
                     physics.flags.set(BadJacobian);
             }

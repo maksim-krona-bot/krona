@@ -266,9 +266,28 @@ KRONA enforces common stopping controls during `solve()` (disabling Belos residu
 | --- | --- | --- | --- |
 | `""` or `"NONE"` | Disabled | — | No preconditioner is built or applied. |
 | `"AMG"` or `"MUELU"` | MueLu | **CSR:** `sa`, `V`-cycle, `CHEBYSHEV` smoother, `use kokkos refactor = true`. **BSR:** `unsmoothed`, `V`-cycle, `RELAXATION` (`Jacobi`) smoother & coarse solver (8 sweeps), `number of equations = block_size`, `use kokkos refactor = false`. | Default `reuse: type = "none"` (rebuilds hierarchy on coefficient changes). Set `reuse: type` to a supported MueLu policy to reuse it. BSR requires `use kokkos refactor = false` and `number of equations == block_size`. |
-| `"RELAXATION"` | Ifpack2 `RELAXATION` | `relaxation: type = "Jacobi"` | Override via `parameters` (e.g. Gauss-Seidel, Symmetric Gauss-Seidel). |
+| `"RELAXATION"` | Ifpack2 `RELAXATION` | `relaxation: type = "Jacobi"` | Override via `options.trilinos` or `parameters` (e.g. `Gauss-Seidel`, `Symmetric Gauss-Seidel`, sweeps, damping). Multi-threaded/two-stage GS variants require CSR, not BSR. |
 | `"SCHWARZ"` | Ifpack2 `SCHWARZ` | **BSR:** `inner preconditioner name = "RBILUK"`, `schwarz: overlap level = 0`. | Required wrapper for local subdomain solvers. **BSR on Trilinos 17.2.1 requires zero overlap.** |
-| Any other Ifpack2 name (e.g. `"RILUK"`, `"ILUT"`, `"CHEBYSHEV"`) | `Ifpack2::Factory::create<RowMatrix>()` | Passed straight through | Symbolic `initialize()` runs once per graph; `compute()` reruns on coefficient updates. |
+| Any other Ifpack2 name (e.g. `"RILUK"`, `"ILUT"`, `"CHEBYSHEV"`) | `Ifpack2::Factory::create<RowMatrix>()` | Passed straight through | Symbolic `initialize()` runs once per graph; `compute()` reruns on coefficient updates (or every `preconditioner_update_every` revisions). |
+
+#### Optional Trilinos tuning (`options.trilinos`)
+
+`SolverOptions::trilinos` exposes common Belos and Ifpack2 knobs without requiring `Teuchos::ParameterList` in calling code. Other backends (including AmgX) ignore these fields. Unset optional values keep backend defaults, and explicit entries in `trilinos::SolverParameters` take precedence.
+
+| Field (`options.trilinos`) | Default | Applies to | Notes |
+| --- | --- | --- | --- |
+| `orthogonalization` | Unset | Belos solvers exposing `"Orthogonalization"` | e.g. `"ICGS"`, `"IMGS"`, `"DGKS"`. Ignored by solvers without that parameter. |
+| `relaxation_type` | Unset (`"Jacobi"`) | Ifpack2 `RELAXATION` | e.g. `"Jacobi"`, `"Gauss-Seidel"`, `"Symmetric Gauss-Seidel"`. |
+| `relaxation_sweeps` | Unset (`1`) | Ifpack2 `RELAXATION` | Positive integer sweep count. |
+| `relaxation_damping` | Unset (`1.0`) | Ifpack2 `RELAXATION` | Finite positive damping factor. |
+| `rbiluk_level_of_fill` | Unset (`0`) | `RBILUK` (directly or inside `SCHWARZ`) | Nonnegative fill level (`fact: iluk level-of-fill`). |
+| `preconditioner_update_every` | `1` | All Trilinos preconditioners | Matrix revisions between numerical refreshes after initial setup (`>= 1`). |
+
+In `flow_solver`, these map directly to the optional `[flow.linear_solver.trilinos]` table in TOML (also ignored under AmgX). For example:
+
+- **CPU-focused BSR preset:** `method = "FGMRES"`, `preconditioner = "SCHWARZ"`, `rbiluk_level_of_fill = 0` (or `1`), `preconditioner_update_every = 10` (avoids refactoring `RBILUK` every pseudo-time step).
+- **Parallel/GPU-friendly relaxation preset:** `method = "FGMRES"`, `preconditioner = "RELAXATION"`, `relaxation_type = "Jacobi"`, `relaxation_sweeps = 2` (or `3`), `relaxation_damping = 0.9`.
+- **Standard `GMRES`:** setting `orthogonalization = "IMGS"` avoids extra `ICGS` orthogonalization cost.
 
 Pass native parameters via `trilinos::SolverParameters` (third argument to `Solver`), or supply a custom `Preconditioner::Factory` callback (fourth argument):
 

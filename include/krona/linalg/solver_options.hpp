@@ -12,6 +12,18 @@ enum class PreconditioningSide {
     Right      ///< Right preconditioning (`A M^-1`).
 };
 
+/// @brief Optional Trilinos-specific overrides interpreted when `KRONA_LINALG_BACKEND=TRILINOS`.
+/// @details Ignored by other backends (such as AmgX). Unset fields preserve backend defaults; explicit
+///          `trilinos::SolverParameters` entries passed to `Solver` take precedence over these fields.
+struct TrilinosOptions {
+    std::optional<std::string> orthogonalization; ///< Belos orthogonalization policy (e.g. `"ICGS"`, `"IMGS"`, `"DGKS"`).
+    std::optional<std::string> relaxation_type;   ///< Ifpack2 `RELAXATION` method (e.g. `"Jacobi"`, `"Gauss-Seidel"`, `"Symmetric Gauss-Seidel"`).
+    std::optional<int> relaxation_sweeps;         ///< Positive sweep count for Ifpack2 `RELAXATION`.
+    std::optional<double> relaxation_damping;     ///< Positive damping factor for Ifpack2 `RELAXATION`.
+    std::optional<int> rbiluk_level_of_fill;      ///< Nonnegative fill level for Ifpack2 `RBILUK` (directly or inside `SCHWARZ`).
+    int preconditioner_update_every = 1;          ///< Number of matrix revisions between numerical preconditioner refreshes (`>= 1`).
+};
+
 /// @brief Backend-independent solver selection and stopping controls.
 /// @details `method` and `preconditioner` names are case-insensitive and interpreted by the active
 ///          backend (Trilinos or AmgX). All participating ranks must pass matching options.
@@ -24,6 +36,7 @@ struct SolverOptions {
     int maximum_iterations = 500;                             ///< Iteration cap (`0` checks only the initial residual without iterating).
     int restart_length = 50;                                  ///< Krylov subspace restart length (`Num Blocks` / `gmres_n_restart`).
     PreconditioningSide side = PreconditioningSide::Automatic; ///< Preconditioning side policy.
+    TrilinosOptions trilinos{};                               ///< Optional Trilinos-only tuning overrides (ignored by AmgX).
 };
 
 } // namespace krona::linalg

@@ -24,6 +24,7 @@ struct PreconditionerOptions {
     // Other names are passed to the Ifpack2 factory.
     std::string type = "AMG";          ///< Preconditioner name (`""`/`"NONE"` disables, `"AMG"`/`"MUELU"` selects MueLu, else Ifpack2).
     Teuchos::ParameterList parameters; ///< Native parameter list forwarded to MueLu or Ifpack2.
+    int update_every = 1;              ///< Matrix revisions between numerical refreshes after initial setup (`>= 1`).
 };
 
 namespace detail {
@@ -82,7 +83,9 @@ public:
     explicit Preconditioner(const Matrix& matrix,
                             PreconditionerOptions options = {}, Factory factory = {})
         : matrix_(matrix), options_(std::move(options)), factory_(std::move(factory)),
-          type_(detail::upper_name(options_.type)) {}
+          type_(detail::upper_name(options_.type)) {
+        mpi::require(options_.update_every >= 1, "Linalg: preconditioner update interval must be at least 1");
+    }
     /// @brief Preconditioners cannot be copied.
     Preconditioner(const Preconditioner&) = delete;
     /// @brief Preconditioners cannot be copy-assigned.
@@ -108,7 +111,10 @@ public:
         return inner_;
     }
     /// @brief Marks the preconditioner stale so the next `prepare()` refreshes it.
-    void invalidate() noexcept { prepared_ = false; }
+    void invalidate() noexcept {
+        prepared_ = false;
+        skipped_revisions_ = 0;
+    }
 
     /// @brief Collectively builds or refreshes the native operator as needed.
     /// Commit matrix assembly before calling. A change on any rank triggers the refresh on all ranks.
@@ -122,10 +128,19 @@ public:
             }
             // The native setup routines can communicate. Every rank has to take the same path
             // even if only a subset received new coefficients.
-            const int dirty = !prepared_ || prepared_revision_ != matrix_.revision() ? 1 : 0;
-            int any_dirty = 0;
-            Teuchos::reduceAll(*matrix_.native()->getComm(), Teuchos::REDUCE_MAX, 1, &dirty, &any_dirty);
-            if (!any_dirty) return;
+            const int flags[2]{
+                !prepared_ || prepared_revision_ != matrix_.revision() ? 1 : 0,
+                !prepared_ ? 1 : 0
+            };
+            int reduced[2]{0, 0};
+            Teuchos::reduceAll(*matrix_.native()->getComm(), Teuchos::REDUCE_MAX, 2, flags, reduced);
+            if (!reduced[0]) return;
+            if (!reduced[1] && options_.update_every > 1 && skipped_revisions_ + 1 < options_.update_every) {
+                ++skipped_revisions_;
+                prepared_revision_ = matrix_.revision();
+                return;
+            }
+            skipped_revisions_ = 0;
 
             update_matrix();
             const auto previous = inner_.getRawPtr();
@@ -204,6 +219,7 @@ private:
     Teuchos::RCP<inner_operator_type> inner_;    ///< Prepared operator operating in `PrecScalar` precision.
     Teuchos::RCP<operator_type> operator_;       ///< Operator presented to Belos (wrapped in `PrecisionOperator` if precisions differ).
     std::uint64_t prepared_revision_ = 0, generation_ = 0; ///< Last prepared matrix revision and count of enabled refreshes.
+    int skipped_revisions_ = 0;                  ///< Consecutive dirty matrix revisions reused without refreshing.
     bool prepared_ = false;                      ///< True when `inner_` and `operator_` are ready for use.
 
     /// @brief Points to `matrix_.native()` or converts coefficients into a second matrix in `PrecScalar`.

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -77,6 +78,17 @@ struct PseudoTimeOptions {
     int maximum_iterations = 200;
 };
 
+/// @brief Optional Trilinos-specific overrides under `[flow.linear_solver.trilinos]`.
+/// @details Ignored by non-Trilinos backends such as AmgX. Unset fields keep backend defaults.
+struct TrilinosLinearOptions {
+    std::optional<std::string> orthogonalization; ///< Belos orthogonalization policy (e.g. `"ICGS"`, `"IMGS"`, `"DGKS"`).
+    std::optional<std::string> relaxation_type;   ///< Ifpack2 `RELAXATION` method (e.g. `"Jacobi"`, `"Gauss-Seidel"`, `"Symmetric Gauss-Seidel"`).
+    std::optional<int> relaxation_sweeps;         ///< Positive sweep count for Ifpack2 `RELAXATION`.
+    std::optional<double> relaxation_damping;     ///< Positive damping factor for Ifpack2 `RELAXATION`.
+    std::optional<int> rbiluk_level_of_fill;      ///< Nonnegative fill level for Ifpack2 `RBILUK` (directly or inside `SCHWARZ`).
+    int preconditioner_update_every = 1;          ///< Number of matrix updates between numerical preconditioner refreshes (`>= 1`).
+};
+
 /// @brief Host configuration of the Krylov solve and preconditioner.
 struct LinearOptions {
     std::string method = "GMRES";
@@ -86,6 +98,7 @@ struct LinearOptions {
     int maximum_iterations = 100;
     int restart_length = 30;
     bool verify_residual = false;
+    TrilinosLinearOptions trilinos{};             ///< Optional Trilinos-specific settings (ignored by AmgX).
 };
 
 /// @brief Host settings selected by [flow] in the solver TOML.

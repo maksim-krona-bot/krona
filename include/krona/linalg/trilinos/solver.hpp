@@ -45,7 +45,7 @@ public:
                     typename preconditioner_type::Factory custom_factory = {})
         : matrix_(matrix), options_(std::move(options)), solver_parameters_(std::move(backend_parameters.solver)),
           preconditioner_(matrix,
-              PreconditionerOptions{options_.preconditioner, std::move(backend_parameters.preconditioner)},
+              make_preconditioner_options(options_, std::move(backend_parameters.preconditioner)),
               std::move(custom_factory)) {
         mpi::guarded([&] {
             relative_tolerance_ = options_.relative_tolerance.value_or(std::is_same_v<Scalar, float> ? 1.0e-5 : 1.0e-10);
@@ -206,6 +206,12 @@ private:
             // CG/BICGSTAB give the legacy name priority when both names occur.
             if (valid->isParameter("Residual Scaling")) parameters->set("Residual Scaling", "None");
             if (valid->isParameter("Explicit Residual Scaling")) parameters->set("Explicit Residual Scaling", "None");
+            if (options_.trilinos.orthogonalization && !solver_parameters_.isParameter("Orthogonalization")) {
+                mpi::require(!options_.trilinos.orthogonalization->empty(),
+                             "Linalg: Trilinos orthogonalization must be nonempty");
+                if (valid->isParameter("Orthogonalization"))
+                    parameters->set("Orthogonalization", *options_.trilinos.orthogonalization);
+            }
             if (valid->isParameter("Num Blocks") && !solver_parameters_.isParameter("Num Blocks"))
                 parameters->set("Num Blocks", options_.restart_length);
             // Allow enough restart cycles to reach the common iteration limit.
@@ -226,6 +232,45 @@ private:
             Kokkos::fence("Linalg: solve complete");
             return result;
         });
+    }
+
+    /// @brief Merges `SolverOptions::trilinos` preconditioner fields into native parameters without overriding explicit entries.
+    /// @param options Solver options supplying the preconditioner name and optional Trilinos overrides.
+    /// @param parameters Caller-supplied native parameter list (takes precedence on conflicting keys).
+    /// @return `PreconditionerOptions` ready to construct `preconditioner_`.
+    static PreconditionerOptions make_preconditioner_options(const SolverOptions& options,
+                                                             Teuchos::ParameterList parameters) {
+        const auto& tr = options.trilinos;
+        mpi::require(tr.preconditioner_update_every >= 1,
+                     "Linalg: preconditioner_update_every must be at least 1");
+        if (tr.orthogonalization)
+            mpi::require(!tr.orthogonalization->empty(), "Linalg: Trilinos orthogonalization must be nonempty");
+        if (tr.relaxation_type)
+            mpi::require(!tr.relaxation_type->empty(), "Linalg: Trilinos relaxation_type must be nonempty");
+        if (tr.relaxation_sweeps)
+            mpi::require(*tr.relaxation_sweeps >= 1, "Linalg: Trilinos relaxation_sweeps must be at least 1");
+        if (tr.relaxation_damping)
+            mpi::require(std::isfinite(*tr.relaxation_damping) && *tr.relaxation_damping > 0,
+                         "Linalg: Trilinos relaxation_damping must be finite and positive");
+        if (tr.rbiluk_level_of_fill)
+            mpi::require(*tr.rbiluk_level_of_fill >= 0, "Linalg: Trilinos rbiluk_level_of_fill must be nonnegative");
+
+        const auto type = detail::upper_name(options.preconditioner);
+        if (type == "RELAXATION") {
+            if (tr.relaxation_type && !parameters.isParameter("relaxation: type"))
+                parameters.set("relaxation: type", *tr.relaxation_type);
+            if (tr.relaxation_sweeps && !parameters.isParameter("relaxation: sweeps"))
+                parameters.set("relaxation: sweeps", *tr.relaxation_sweeps);
+            if (tr.relaxation_damping && !parameters.isParameter("relaxation: damping factor"))
+                parameters.set("relaxation: damping factor", *tr.relaxation_damping);
+        } else if (type == "SCHWARZ" && tr.rbiluk_level_of_fill) {
+            auto& inner = parameters.sublist("inner preconditioner parameters");
+            if (!inner.isParameter("fact: iluk level-of-fill"))
+                inner.set("fact: iluk level-of-fill", *tr.rbiluk_level_of_fill);
+        } else if (type == "RBILUK" && tr.rbiluk_level_of_fill && !parameters.isParameter("fact: iluk level-of-fill")) {
+            parameters.set("fact: iluk level-of-fill", *tr.rbiluk_level_of_fill);
+        }
+        return PreconditionerOptions{options.preconditioner, std::move(parameters), tr.preconditioner_update_every};
     }
 
     const Matrix& matrix_;                  ///< Borrowed matrix object (must outlive this solver).

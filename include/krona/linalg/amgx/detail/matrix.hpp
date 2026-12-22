@@ -13,12 +13,17 @@ template<class> class Solver;
 
 namespace krona::linalg::amgx {
 
+/// @brief Functor copying flat or `(entry, row, col)` input coefficients into assembly-order storage.
+/// @tparam Input Rank-1 flat or rank-3 `(entry, row, col)` readable view.
+/// @tparam Output Writable rank-1 device coefficient view.
 template<class Input, class Output>
 struct SetMatrixValues {
-    Input input;
-    Output output;
-    std::size_t width;
+    Input input;       ///< Source coefficients in assembly order.
+    Output output;     ///< Destination flat row-major coefficient view.
+    std::size_t width; ///< Square block dimension (`1` for CSR, `B` for BSR).
 
+    /// @brief Copies coefficient at flat index `i` with scalar conversion.
+    /// @param i Flat entry index in `[0, entries * width * width)`.
     KOKKOS_INLINE_FUNCTION
     void operator()(std::size_t i) const {
         using Scalar = typename Output::non_const_value_type;
@@ -33,66 +38,105 @@ struct SetMatrixValues {
     }
 };
 
-/// @brief Coefficient storage in assembly order with a lazily synchronized AmgX representation.
+/// @brief Shared CSR/BSR coefficient storage in assembly order with a lazily uploaded AmgX `System`.
+/// @tparam Scalar Coefficient precision (`float` or `double`).
+/// @tparam Exec Kokkos execution space used for assembly buffers.
+/// @tparam Pattern `CsrPattern<Exec>` or `BsrPattern<Exec>`.
 template<class Scalar, class Exec, class Pattern>
 class MatrixStorage {
 public:
-    using scalar_type = Scalar;
-    using execution_space = Exec;
-    using memory_space = typename Exec::memory_space;
-    using values_type = Kokkos::View<Scalar*, memory_space>;
-    static constexpr bool block_storage = std::is_same_v<Pattern, BsrPattern<Exec>>;
+    using scalar_type = Scalar;                                 ///< Stored coefficient precision.
+    using execution_space = Exec;                               ///< Kokkos execution space.
+    using memory_space = typename Exec::memory_space;           ///< Memory space backing `values_`.
+    using values_type = Kokkos::View<Scalar*, memory_space>;    ///< Flat rank-1 coefficient view type.
+    static constexpr bool block_storage = std::is_same_v<Pattern, BsrPattern<Exec>>; ///< True for BSR, false for CSR.
 
     static_assert(std::is_same_v<Scalar, float> || std::is_same_v<Scalar, double>);
 
+    /// @brief Allocates coefficient storage matching `pattern.local_values()` (upload is deferred).
+    /// @param pattern Shared CSR or BSR pattern.
     explicit MatrixStorage(const Pattern& pattern) : pattern_(pattern),
         values_(mpi::guarded([&] { return values_type("linalg/matrix_values", local_values()); })) {}
+    /// @brief Matrices cannot be copied.
     MatrixStorage(const MatrixStorage&) = delete;
+    /// @brief Matrices cannot be copy-assigned.
     MatrixStorage& operator=(const MatrixStorage&) = delete;
+    /// @brief Commits any pending access batch before releasing storage.
     ~MatrixStorage() { commit(); }
 
+    /// @brief Returns the shared CSR or BSR sparsity pattern.
+    /// @return Const reference to `pattern_`.
     [[nodiscard]] const Pattern& pattern() const noexcept { return pattern_; }
+    /// @brief Returns the owned scalar-DOF distribution used by vectors and solvers.
+    /// @return Const reference to the distribution.
     [[nodiscard]] const Distribution<Exec>& distribution() const noexcept { return pattern_.distribution(); }
+    /// @brief Modification counter observed during lazy coefficient synchronization.
+    /// @return Current revision number.
     [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
 
+    /// @brief Returns the square block dimension (`1` for CSR, `B` for BSR).
+    /// @return Block width/height.
     [[nodiscard]] LocalOrdinal block_size() const noexcept {
         if constexpr (block_storage) return pattern_.block_size();
         else return 1;
     }
 
+    /// @brief Returns the total local scalar coefficient count.
+    /// @return `local_nonzeros() * B * B` for BSR, `local_nonzeros()` for CSR.
     [[nodiscard]] std::size_t local_values() const noexcept {
         if constexpr (block_storage) return pattern_.local_values();
         else return pattern_.local_nonzeros();
     }
 
+    /// @brief Gets a flat writable device view and advances `revision()`.
+    /// @param exec Execution instance for this access batch.
+    /// @return Flat mutable device view in assembly order.
     [[nodiscard]] auto edit_values(const Exec& exec = {}) {
         begin_access(exec);
         ++revision_;
         return values_;
     }
+    /// @brief Gets a flat writable view for full replacement (same storage as `edit_values()` on AmgX).
+    /// @param exec Execution instance for this access batch.
+    /// @return Flat mutable device view.
     [[nodiscard]] auto overwrite_values(const Exec& exec = {}) { return edit_values(exec); }
+    /// @brief Gets a flat read-only device view in the access batch on `exec`.
+    /// @param exec Execution instance for this access batch.
+    /// @return Flat read-only device view.
     [[nodiscard]] auto read_values(const Exec& exec = {}) const {
         begin_access(exec);
         return typename values_type::const_type(values_);
     }
 
+    /// @brief Gets a writable row-major `(entry, row, col)` view (BSR only).
+    /// @param exec Execution instance for this access batch.
+    /// @return Unmanaged `LayoutRight` rank-3 mutable device view.
     [[nodiscard]] auto edit_blocks(const Exec& exec = {}) requires block_storage { return blocks(edit_values(exec)); }
+    /// @brief Gets a writable row-major `(entry, row, col)` view for full replacement (BSR only).
+    /// @param exec Execution instance for this access batch.
+    /// @return Unmanaged `LayoutRight` rank-3 mutable device view.
     [[nodiscard]] auto overwrite_blocks(const Exec& exec = {}) requires block_storage { return edit_blocks(exec); }
+    /// @brief Gets a read-only row-major `(entry, row, col)` view (BSR only).
+    /// @param exec Execution instance for this access batch.
+    /// @return Unmanaged `LayoutRight` rank-3 read-only device view.
     [[nodiscard]] auto read_blocks(const Exec& exec = {}) const requires block_storage { return blocks(read_values(exec)); }
 
-    /// @brief Waits for coefficient access on the selected execution instance.
+    /// @brief Fences the pending access batch's execution instance and clears the pending flag.
     void commit() const {
         if (pending_) {
             mpi::guarded([&] { pending_exec_.fence("Linalg: matrix accesses committed"); });
             pending_ = false;
         }
     }
+    /// @brief Aborts if an access batch is still pending on this matrix.
     void require_committed() const {
         mpi::require(!pending_, "Linalg: matrix has pending reads or writes; call commit()");
     }
+    /// @brief Advances `revision()` after out-of-band edits so the next `sync()` re-uploads coefficients.
     void mark_modified() { require_committed(); ++revision_; }
 
-    /// @brief Copies coefficients in original CSR order, with dense blocks in row-major order.
+    /// @brief Blocking host copy in original CSR order, with dense blocks in row-major order.
+    /// @param input Host span of length `local_values()`.
     void set_values(std::span<const Scalar> input) {
         require_committed();
         require_input_mapping();
@@ -102,6 +146,10 @@ public:
         ++revision_;
     }
 
+    /// @brief Asynchronously copies coefficients from a device-accessible view into assembly-order storage.
+    /// @tparam Input Rank-1 flat view (or rank-3 `(entry, row, col)` view for BSR).
+    /// @param input Source coefficients (keep alive until `commit()`).
+    /// @param exec Execution instance on which to queue the copy.
     template<class Input>
     void set_values_async(Input input, const Exec& exec = {}) {
         static_assert(Input::rank == 1 || (block_storage && Input::rank == 3));
@@ -120,7 +168,11 @@ public:
             SetMatrixValues<Input, values_type>{input, values, width});
     }
 
-    /// @brief Collectively computes y = alpha*A*x + beta*y, including remote columns.
+    /// @brief Collectively computes `y = alpha * A * x + beta * y`, including remote columns.
+    /// @param x Committed input vector sharing the matrix distribution (must not alias `y`).
+    /// @param y Committed output vector sharing the matrix distribution.
+    /// @param alpha Scale factor applied to `A * x`.
+    /// @param beta Scale factor applied to existing entries of `y`.
     void apply(const Vector<Scalar, Exec>& x, Vector<Scalar, Exec>& y,
                Scalar alpha = Scalar{1}, Scalar beta = Scalar{0}) const {
         check_vectors(x, y);
@@ -149,6 +201,9 @@ public:
 private:
     template<class> friend class ::krona::linalg::Solver;
 
+    /// @brief Verifies matrix and vector commitment, shared distribution, and non-aliasing.
+    /// @param x Input vector.
+    /// @param y Output vector.
     void check_vectors(const Vector<Scalar, Exec>& x, const Vector<Scalar, Exec>& y) const {
         require_committed();
         x.require_committed();
@@ -158,15 +213,22 @@ private:
         mpi::require(&x != &y, "Linalg: input and output vectors alias");
     }
 
+    /// @brief Returns the underlying CSR graph for either CSR or BSR patterns.
+    /// @return Const reference to `CsrPattern<Exec>`.
     const CsrPattern<Exec>& graph() const noexcept {
         if constexpr (block_storage) return pattern_.block_graph();
         else return pattern_;
     }
 
+    /// @brief Aborts if `pattern_` was built with `keep_input_mapping = false`.
     void require_input_mapping() const {
         mpi::require(pattern_.has_input_mapping(), "Linalg: original CSR input mapping was disabled");
     }
 
+    /// @brief Wraps a flat buffer as an unmanaged row-major `(entry, row, col)` view.
+    /// @tparam Values Flat rank-1 view type.
+    /// @param values Flat coefficient buffer.
+    /// @return Unmanaged `LayoutRight` rank-3 view.
     template<class Values>
     auto blocks(Values values) const {
         const auto width = static_cast<std::size_t>(block_size());
@@ -175,13 +237,16 @@ private:
         return BlockView(values.data(), graph().local_nonzeros(), width, width);
     }
 
+    /// @brief Opens or joins the access batch on `exec`, rejecting instance switches before `commit()`.
+    /// @param exec Execution instance requesting access.
     void begin_access(const Exec& exec) const {
         mpi::require(!pending_ || pending_exec_ == exec, "Linalg: commit before switching execution instances");
         pending_exec_ = exec;
         pending_ = true;
     }
 
-    /// The distribution check is collective. A write on one rank invalidates every solver setup.
+    /// @brief Collectively uploads the graph on first use or replaces coefficients if any rank changed.
+    /// @return Reference to the synchronized AmgX `System`.
     System& sync() const {
         require_committed();
         if (!system_) {
@@ -203,15 +268,15 @@ private:
         return *system_;
     }
 
-    Pattern pattern_;
-    values_type values_;
-    mutable values_type product_;
-    mutable std::unique_ptr<System> system_;
-    mutable std::uint64_t generation_ = 0;
-    mutable std::uint64_t uploaded_revision_ = 0;
-    std::uint64_t revision_ = 0;
-    mutable Exec pending_exec_{};
-    mutable bool pending_ = false;
+    Pattern pattern_;                      ///< Shared CSR or BSR sparsity pattern.
+    values_type values_;                   ///< Flat assembly-order coefficients on device.
+    mutable values_type product_;          ///< Cached scratch buffer for `alpha*A*x + beta*y`.
+    mutable std::unique_ptr<System> system_; ///< Lazily uploaded AmgX system.
+    mutable std::uint64_t generation_ = 0; ///< Count of uploads/coefficient replacements seen by `Solver`.
+    mutable std::uint64_t uploaded_revision_ = 0; ///< Matrix revision last pushed to `system_`.
+    std::uint64_t revision_ = 0;           ///< Current local modification revision.
+    mutable Exec pending_exec_{};          ///< Execution instance of the active access batch.
+    mutable bool pending_ = false;         ///< True while an uncommitted access batch is open.
 };
 
 } // namespace krona::linalg::amgx

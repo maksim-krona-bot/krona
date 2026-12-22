@@ -21,14 +21,31 @@ class PrecisionOperator final : public Types<Scalar, Exec>::operator_type {
     using InnerMV = typename Inner::multivector_type;
     using Map = typename Outer::map_type;
 public:
+    /// @brief Wraps a non-null inner operator operating in `InnerScalar` precision.
+    /// @param inner Native preconditioner operator to adapt.
     explicit PrecisionOperator(Teuchos::RCP<const typename Inner::operator_type> inner)
         : inner_(std::move(inner))
     { mpi::require(!inner_.is_null(), "Linalg: null mixed-precision operator"); }
 
+    /// @brief Returns the inner operator's domain map.
+    /// @return Borrowed domain map handle.
     Teuchos::RCP<const Map> getDomainMap() const override { return inner_->getDomainMap(); }
+    /// @brief Returns the inner operator's range map.
+    /// @return Borrowed range map handle.
     Teuchos::RCP<const Map> getRangeMap() const override { return inner_->getRangeMap(); }
+    /// @brief Reports whether the inner operator supports transpose application.
+    /// @return `true` if `inner_->hasTransposeApply()` is `true`.
     bool hasTransposeApply() const override { return inner_->hasTransposeApply(); }
 
+    /// @brief Applies `y = alpha * op(inner) * x + beta * y`, converting vectors across precisions.
+    /// @details Reuses internal scratch multivectors whenever transpose mode and column count match.
+    ///          When `beta != 0`, converts the inner result through a temporary so the linear
+    ///          combination runs in `Scalar` precision.
+    /// @param x Input multivector in `Scalar` precision.
+    /// @param y Output multivector in `Scalar` precision.
+    /// @param mode Transpose mode forwarded to the inner operator.
+    /// @param alpha Scale factor for the operator product.
+    /// @param beta Scale factor for the existing contents of `y`.
     void apply(const MV& x, MV& y, Teuchos::ETransp mode = Teuchos::NO_TRANS,
                Scalar alpha = Scalar{1}, Scalar beta = Scalar{0}) const override {
         mpi::require(x.getNumVectors() == y.getNumVectors(), "Linalg: mixed-precision multivector width mismatch");

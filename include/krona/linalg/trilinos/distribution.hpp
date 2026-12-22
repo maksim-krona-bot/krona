@@ -49,22 +49,34 @@ public:
         });
     }
 
+    /// @brief Returns the number of rows/unknowns owned by this rank.
+    /// @return Local element count.
     [[nodiscard]] std::size_t local_size() const noexcept { return map_->getLocalNumElements(); }
+    /// @brief Returns the total number of rows/unknowns across all ranks.
+    /// @return Global element count.
     [[nodiscard]] Tpetra::global_size_t global_size() const noexcept { return map_->getGlobalNumElements(); }
+    /// @brief Returns the global ID at local position `row`.
+    /// @param row Local row index in `[0, local_size())`.
+    /// @return Corresponding global ID.
     [[nodiscard]] GlobalOrdinal global_id(LocalOrdinal row) const {
         mpi::require(row >= 0 && static_cast<std::size_t>(row) < local_size(), "Linalg: invalid owned row");
         return map_->getGlobalElement(row);
     }
-    /// @brief Checks whether both distributions share the same owned map.
+    /// @brief Checks whether both distributions share the exact same underlying `Tpetra::Map` object.
+    /// @param other Distribution to compare with.
+    /// @return `true` if both wrap the same native map pointer.
     [[nodiscard]] bool shares_map(const Distribution& other) const noexcept {
         return map_.getRawPtr() == other.map_.getRawPtr();
     }
+    /// @brief Returns the retained `RCP` to the underlying `Tpetra::Map`.
+    /// @return Const reference to the native map handle (copy the `RCP` to extend lifetime).
     [[nodiscard]] const Teuchos::RCP<const map_type>& native() const noexcept { return map_; }
 
     /// @brief Builds an owned scalar-DOF map with consecutive components for each block row.
     /// @param components Number of unknowns per block row, equal on every rank.
+    /// @return Expanded `Distribution` (shares the original map when `components == 1`).
     /// @details For example, global block row 7 expands to IDs 21, 22, 23 for three components.
-    /// This is collective even for one component, where the original map is shared.
+    ///          Collective even for one component.
     [[nodiscard]] Distribution expanded(LocalOrdinal components) const {
         return mpi::guarded([&] {
             mpi::require(components > 0, "Linalg: nonpositive component count");

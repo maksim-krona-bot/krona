@@ -107,20 +107,34 @@ public:
         });
     }
 
+    /// @brief Convenience overload constructing a pattern from a `CsrInput` container.
+    /// @param distribution Owned row/unknown map for the square system.
+    /// @param input Host CSR offsets and global column IDs.
+    /// @param exec Execution instance used to upload the optional entry map.
+    /// @param keep_input_mapping Keep a lookup for assigning coefficients in original input order.
     CsrPattern(const Distribution<Exec>& distribution, const CsrInput& input, const Exec& exec = {}, bool keep_input_mapping = true)
         : CsrPattern(distribution, input.row_offsets, input.column_gids, exec, keep_input_mapping) {}
 
+    /// @brief Returns the number of stored entries on this rank.
+    /// @return Local nonzero count in the finalized graph.
     [[nodiscard]] std::size_t local_nonzeros() const noexcept { return nonzeros_; }
+    /// @brief Reports whether original-input-to-native entry mappings were built and kept.
+    /// @return `true` if `input_to_entry()` and `host_input_to_entry()` may be called.
     [[nodiscard]] bool has_input_mapping() const noexcept { return has_input_mapping_; }
+    /// @brief Returns the owned row distribution backing this pattern.
+    /// @return Const reference to the distribution.
     [[nodiscard]] const Distribution<Exec>& distribution() const noexcept { return distribution_; }
 
-    /// @brief Checks whether both patterns share the same graph and coefficient slot order.
+    /// @brief Checks whether both patterns share the same finalized graph and entry slot order.
+    /// @param other Pattern to compare with.
+    /// @return `true` if both wrap the same native graph pointer.
     [[nodiscard]] bool shares_graph(const CsrPattern& other) const noexcept {
         return graph_.getRawPtr() == other.graph_.getRawPtr();
     }
 
-    /// @brief Returns a host lookup from (owned row, global column) to a native entry slot.
-    /// @details The lookup borrows the graph and requires an existing row and column pair.
+    /// @brief Returns a host callable mapping `(owned_row, global_column)` to its native entry slot.
+    /// @details The callable borrows the finalized graph and aborts if the pair is absent.
+    /// @return Host lookup functor `(std::size_t row, GlobalOrdinal gid) -> std::size_t`.
     [[nodiscard]] auto host_entry_lookup() const {
         const auto graph = graph_->getLocalGraphHost();
         const auto* columns = graph_->getColMap().getRawPtr();
@@ -143,25 +157,29 @@ public:
         };
     }
 
+    /// @brief Returns the retained `RCP` to the finalized `Tpetra::CrsGraph`.
+    /// @return Const reference to the native graph handle.
     [[nodiscard]] const Teuchos::RCP<const graph_type>& native() const noexcept { return graph_; }
-    /// @brief Returns a managed device view mapping an input slot to its native graph entry.
+    /// @brief Returns a managed device view mapping each original input slot to its native graph entry.
+    /// @return Read-only device permutation view.
     [[nodiscard]] permutation_type input_to_entry() const {
         mpi::require(has_input_mapping_, "Linalg: original CSR input mapping was disabled");
         return input_to_entry_;
     }
-    /// @brief Returns the same mapping on the host as a span borrowed from the pattern.
+    /// @brief Returns the same input-to-native mapping on the host as a span borrowed from this pattern.
+    /// @return Borrowed host span of length `local_nonzeros()`.
     [[nodiscard]] std::span<const std::size_t> host_input_to_entry() const {
         mpi::require(has_input_mapping_, "Linalg: original CSR input mapping was disabled");
         return {host_input_to_entry_.data(), host_input_to_entry_.extent(0)};
     }
 
 private:
-    Distribution<Exec> distribution_;
-    Teuchos::RCP<const graph_type> graph_;
-    permutation_type input_to_entry_;
-    Kokkos::View<const std::size_t*, Kokkos::HostSpace> host_input_to_entry_;
-    std::size_t nonzeros_ = 0;
-    bool has_input_mapping_ = true;
+    Distribution<Exec> distribution_;                                    ///< Shared owned row/unknown distribution.
+    Teuchos::RCP<const graph_type> graph_;                               ///< Finalized native Tpetra CSR graph.
+    permutation_type input_to_entry_;                                    ///< Optional device map from input slot to native slot.
+    Kokkos::View<const std::size_t*, Kokkos::HostSpace> host_input_to_entry_; ///< Optional host mirror of `input_to_entry_`.
+    std::size_t nonzeros_ = 0;                                           ///< Cached local nonzero count.
+    bool has_input_mapping_ = true;                                      ///< True when input-to-native mappings are stored.
 };
 
 } // namespace krona::linalg

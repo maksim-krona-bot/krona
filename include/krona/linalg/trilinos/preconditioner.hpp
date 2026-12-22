@@ -17,21 +17,27 @@
 
 namespace krona::linalg {
 
-/// @brief Chooses the native preconditioner and passes parameters to its backend.
-/// Use the same options on every rank of the matrix communicator.
+/// @brief Selects the Trilinos preconditioner backend and forwards its native parameter list.
+/// @details All ranks of the matrix communicator must pass matching options.
 struct PreconditionerOptions {
     // Empty or NONE disables preconditioning. AMG and MUELU select MueLu.
     // Other names are passed to the Ifpack2 factory.
-    std::string type = "AMG";
-    Teuchos::ParameterList parameters;
+    std::string type = "AMG";          ///< Preconditioner name (`""`/`"NONE"` disables, `"AMG"`/`"MUELU"` selects MueLu, else Ifpack2).
+    Teuchos::ParameterList parameters; ///< Native parameter list forwarded to MueLu or Ifpack2.
 };
 
 namespace detail {
 
+/// @brief Reduction functor converting flat matrix coefficients to the preconditioner scalar type.
+/// @tparam Source Read-only 1D source view in matrix precision.
+/// @tparam Destination Writable 1D target view in preconditioner precision.
 template<class Source, class Destination>
 struct ConvertMatrixValues {
-    Source source;
-    Destination destination;
+    Source source;           ///< Coefficients in matrix precision.
+    Destination destination; ///< Converted coefficients in preconditioner precision.
+    /// @brief Converts entry `i` and increments `bad` if the result is non-finite.
+    /// @param i Flat entry index.
+    /// @param bad Running count of non-finite converted values.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t i, std::size_t& bad) const {
         using Value = typename Destination::non_const_value_type;
         const Value value = static_cast<Value>(source(i));
@@ -59,31 +65,49 @@ public:
     using scalar_type = Scalar;
     using preconditioner_scalar_type = PrecScalar;
     using operator_type = typename T::operator_type;
+    /// @brief Native Tpetra matrix type holding coefficients in `PrecScalar` precision.
     using matrix_type = typename Matrix::template native_type_for<PrecScalar>;
+    /// @brief Native Tpetra operator type executed in `PrecScalar` precision.
     using inner_operator_type = typename P::operator_type;
     // All ranks call the factory during initial preparation and after a refresh is requested.
     // A callback may reuse the previous operator or return a replacement.
+    /// @brief Custom factory callback `(matrix, previous_operator) -> new_or_reused_operator`.
     using Factory = std::function<Teuchos::RCP<inner_operator_type>(
         const Teuchos::RCP<const matrix_type>&, const Teuchos::RCP<inner_operator_type>&)>;
 
+    /// @brief Constructs a preconditioner borrowing `matrix` (which must outlive this object).
+    /// @param matrix Matrix supplying coefficients and distribution.
+    /// @param options Backend type name and native parameter list.
+    /// @param factory Optional custom factory overriding the named backend.
     explicit Preconditioner(const Matrix& matrix,
                             PreconditionerOptions options = {}, Factory factory = {})
         : matrix_(matrix), options_(std::move(options)), factory_(std::move(factory)),
           type_(detail::upper_name(options_.type)) {}
+    /// @brief Preconditioners cannot be copied.
     Preconditioner(const Preconditioner&) = delete;
+    /// @brief Preconditioners cannot be copy-assigned.
     Preconditioner& operator=(const Preconditioner&) = delete;
 
+    /// @brief Reports whether preconditioning is enabled (custom factory or type other than `""`/`"NONE"`).
+    /// @return `true` if enabled; `false` otherwise.
     [[nodiscard]] bool enabled() const noexcept
     { return static_cast<bool>(factory_) || (!type_.empty() && type_ != "NONE"); }
+    /// @brief Counts completed enabled setup/refresh cycles.
+    /// @return Refresh generation counter.
     [[nodiscard]] std::uint64_t generation() const noexcept { return generation_; }
+    /// @brief Returns the operator presented to Belos (in matrix scalar precision).
+    /// @return Const reference to the retained `RCP` (call `prepare()` first).
     [[nodiscard]] const Teuchos::RCP<operator_type>& native() const {
         mpi::require(prepared_, "Linalg: prepare the preconditioner before requesting its operator");
         return operator_;
     }
+    /// @brief Returns the underlying `PrecScalar` operator before any precision adapter.
+    /// @return Const reference to the retained `RCP` (call `prepare()` first).
     [[nodiscard]] const Teuchos::RCP<inner_operator_type>& native_inner() const {
         mpi::require(prepared_, "Linalg: preconditioner is not prepared");
         return inner_;
     }
+    /// @brief Marks the preconditioner stale so the next `prepare()` refreshes it.
     void invalidate() noexcept { prepared_ = false; }
 
     /// @brief Collectively builds or refreshes the native operator as needed.
@@ -170,18 +194,19 @@ public:
     }
 
 private:
-    const Matrix& matrix_;
-    PreconditionerOptions options_;
-    Factory factory_;
-    std::string type_;
-    Teuchos::RCP<matrix_type> preconditioner_matrix_;
-    Teuchos::RCP<IfpackPrec> ifpack_;
-    Teuchos::RCP<AmgPrec> amg_;
-    Teuchos::RCP<inner_operator_type> inner_;
-    Teuchos::RCP<operator_type> operator_;
-    std::uint64_t prepared_revision_ = 0, generation_ = 0;
-    bool prepared_ = false;
+    const Matrix& matrix_;                       ///< Borrowed KRONA matrix wrapper (must outlive this object).
+    PreconditionerOptions options_;              ///< Type name and forwarded native parameter list.
+    Factory factory_;                            ///< Optional user-provided factory overriding named backends.
+    std::string type_;                           ///< Uppercase normalized preconditioner name.
+    Teuchos::RCP<matrix_type> preconditioner_matrix_; ///< Matrix in `PrecScalar` (aliases `matrix_.native()` when precisions match).
+    Teuchos::RCP<IfpackPrec> ifpack_;            ///< Cached Ifpack2 preconditioner instance.
+    Teuchos::RCP<AmgPrec> amg_;                  ///< Cached MueLu hierarchy operator.
+    Teuchos::RCP<inner_operator_type> inner_;    ///< Prepared operator operating in `PrecScalar` precision.
+    Teuchos::RCP<operator_type> operator_;       ///< Operator presented to Belos (wrapped in `PrecisionOperator` if precisions differ).
+    std::uint64_t prepared_revision_ = 0, generation_ = 0; ///< Last prepared matrix revision and count of enabled refreshes.
+    bool prepared_ = false;                      ///< True when `inner_` and `operator_` are ready for use.
 
+    /// @brief Points to `matrix_.native()` or converts coefficients into a second matrix in `PrecScalar`.
     void update_matrix() {
         if constexpr (std::is_same_v<Scalar, PrecScalar>) {
             preconditioner_matrix_ = matrix_.native();
@@ -202,6 +227,8 @@ private:
         }
     }
 
+    /// @brief Builds the MueLu parameter list, applying CSR or BSR defaults without overriding caller values.
+    /// @return Completed MueLu `ParameterList` (enforces `use kokkos refactor = false` for BSR).
     Teuchos::ParameterList amg_parameters() const {
         auto parameters = options_.parameters;
         const auto set_default = [&](const char* name, const auto& value) {

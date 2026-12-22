@@ -6,6 +6,10 @@
 
 namespace krona::linalg {
 
+/// @brief Expands each owned row ID into `components` consecutive scalar DOFs.
+/// @tparam Exec Kokkos execution space associated with the distribution.
+/// @param components Positive number of unknowns per row (must match across all ranks).
+/// @return Expanded `Distribution` (shares `*this` when `components == 1`).
 template<class Exec>
 Distribution<Exec> Distribution<Exec>::expanded(LocalOrdinal components) const {
     return mpi::guarded([&] {

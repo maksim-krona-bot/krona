@@ -20,14 +20,14 @@ struct FaceAssemblyMap {
     view_type diagonal;          ///< A(cell, cell) for each owned cell.
 };
 
-/// @brief Builds lookup arrays in the coefficient order supplied by the caller.
-/// @tparam Exec Kokkos execution space whose memory space stores the maps.
-/// @tparam FindEntry Host lookup used only while building the maps.
-/// @param mesh Partition with grouped internal, interface, and physical faces.
-/// @param find_entry Host callable returning the coefficient slot for two local cell indices.
-/// The row is always owned. The column can be an owned or ghost cell.
-/// @param exec Execution instance used to upload the resulting arrays.
-/// @details Local and blocking. The upload completes before the function returns.
+/// @brief Builds device lookup arrays mapping faces and owned cells to caller-defined coefficient slots.
+/// @details Local and blocking: uploads finish before returning.
+/// @tparam Exec Kokkos execution space whose memory space holds the returned maps.
+/// @tparam FindEntry Host callable `(std::size_t local_row, std::size_t local_col) -> std::size_t`.
+/// @param mesh Host partition with grouped internal, interface, and physical boundary faces.
+/// @param find_entry Host lookup returning the slot for `(owned_row, owned_or_ghost_col)`.
+/// @param exec Execution instance used for the blocking upload.
+/// @return `FaceAssemblyMap` storing managed const device views.
 template<class Exec, class FindEntry>
 [[nodiscard]] FaceAssemblyMap<typename Exec::memory_space> make_face_assembly_map(const mesh::host::MeshPart& mesh, 
                                                                      const FindEntry& find_entry, const Exec& exec) {

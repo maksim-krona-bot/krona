@@ -6,22 +6,26 @@
 
 namespace krona::linalg {
 
-/// @brief Owns the selected linear algebra runtime for an application or test.
-/// @details Construct after MPI initialization and before any algebra objects. Keep the
-/// communicator alive and destroy the algebra objects before destroying this guard.
-/// The guard borrows an active Kokkos runtime or starts and owns one through the backend.
+/// @brief RAII guard owning the active linear-algebra backend runtime (Trilinos or AmgX).
+/// @details Construct after MPI initialization and before creating any algebra objects. Keep `comm`
+///          alive and destroy all matrices, vectors, patterns, and solvers before this guard exits.
+///          Borrows an active Kokkos runtime, or initializes and finalizes Kokkos through the backend.
 class Runtime {
 public:
-    /// @param comm Active communicator used for backend initialization.
+    /// @brief Initializes the backend runtime (and Kokkos if not yet initialized).
+    /// @param comm Live MPI communicator used for backend initialization.
     explicit Runtime(mpi::CommView comm);
+    /// @brief Finalizes backend resources (and Kokkos if this guard initialized it).
     ~Runtime();
 
+    /// @brief Runtime guards cannot be copied.
     Runtime(const Runtime&) = delete;
+    /// @brief Runtime guards cannot be copy-assigned.
     Runtime& operator=(const Runtime&) = delete;
 
 private:
-    struct State;
-    std::unique_ptr<State> state_;
+    struct State;                   ///< Backend-specific runtime state (defined in `src/linalg/<backend>/runtime.cpp`).
+    std::unique_ptr<State> state_;  ///< Owned backend runtime handle.
 };
 
 } // namespace krona::linalg

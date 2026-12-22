@@ -8,7 +8,8 @@
 
 namespace krona::linalg {
 
-/// @brief Immutable CSR graph in assembly order, shared by matrices using the same stencil.
+/// @brief Immutable CSR graph kept in original assembly order, shared by matrices with the same stencil.
+/// @tparam Exec Kokkos execution space whose memory space holds the optional device identity map.
 template<class Exec = execution::ExecutionSpace>
 class CsrPattern {
 public:
@@ -77,20 +78,42 @@ public:
             return data;
         })) {}
 
+    /// @brief Convenience overload constructing a pattern from a `CsrInput` container.
+    /// @param distribution Ownership and local ordering of rows across MPI ranks.
+    /// @param input Host CSR offsets and global column IDs.
+    /// @param exec Execution space instance used to upload the optional identity map.
+    /// @param keep_input_mapping Retain identity input-to-entry maps for `set_values*()`.
     CsrPattern(const Distribution<Exec>& distribution, const CsrInput& input, const Exec& exec = {},
                bool keep_input_mapping = true)
         : CsrPattern(distribution, input.row_offsets, input.column_gids, exec, keep_input_mapping) {}
 
+    /// @brief Returns the number of stored entries on this rank.
+    /// @return Local nonzero count.
     [[nodiscard]] std::size_t local_nonzeros() const noexcept { return data_->columns.size(); }
+    /// @brief Returns the owned row distribution backing this pattern.
+    /// @return Const reference to the distribution.
     [[nodiscard]] const Distribution<Exec>& distribution() const noexcept { return distribution_; }
 
+    /// @brief Checks whether both patterns share the exact same underlying graph data.
+    /// @param other Pattern to compare with.
+    /// @return `true` if both share the same `std::shared_ptr<const Data>`.
     [[nodiscard]] bool shares_graph(const CsrPattern& other) const noexcept { return data_ == other.data_; }
+    /// @brief Reports whether identity input-to-entry mappings were retained.
+    /// @return `true` if `set_values*()` and `input_to_entry()` may be called.
     [[nodiscard]] bool has_input_mapping() const noexcept { return data_->keep_input_mapping; }
     
+    /// @brief Returns local CSR row offsets in `int` form for AmgX upload.
+    /// @return Borrowed host span of length `local_size() + 1`.
     [[nodiscard]] std::span<const int> row_offsets() const noexcept { return data_->offsets; }
+    /// @brief Returns dense 64-bit global AmgX column numbers in assembly order.
+    /// @return Borrowed host span of length `local_nonzeros()`.
     [[nodiscard]] std::span<const std::int64_t> dense_columns() const noexcept { return data_->dense_columns; }
+    /// @brief Returns global row offsets across active (non-empty) MPI ranks.
+    /// @return Borrowed host span starting at `0` and ending at `global_size()`.
     [[nodiscard]] std::span<const std::int64_t> partition_offsets() const noexcept { return data_->partition; }
 
+    /// @brief Returns a host callable mapping `(owned_row, global_column)` to its entry slot.
+    /// @return Host lookup functor `(std::size_t row, GlobalOrdinal gid) -> std::size_t`.
     [[nodiscard]] auto host_entry_lookup() const {
         return [data = data_](std::size_t row, GlobalOrdinal gid) {
             mpi::require(row < data->offsets.size() - 1, "Linalg: entry lookup row is not owned");
@@ -102,17 +125,22 @@ public:
         };
     }
 
+    /// @brief Returns the managed device identity map (`map(i) == i`).
+    /// @return Read-only device permutation view.
     [[nodiscard]] permutation_type input_to_entry() const {
         mpi::require(has_input_mapping(), "Linalg: original CSR input mapping was disabled");
         return data_->device_input;
     }
 
+    /// @brief Returns the host identity map (`map[i] == i`).
+    /// @return Borrowed host span of length `local_nonzeros()`.
     [[nodiscard]] std::span<const std::size_t> host_input_to_entry() const {
         mpi::require(has_input_mapping(), "Linalg: original CSR input mapping was disabled");
         return data_->host_input;
     }
 
 private:
+    /// @brief Shared immutable CSR storage referenced by all copies of this pattern.
     struct Data {
         std::vector<int> offsets;                 ///< Local CSR row offsets into columns, including the final offset.
         std::vector<GlobalOrdinal> columns;       ///< Original global column IDs in input order.
@@ -123,8 +151,8 @@ private:
         bool keep_input_mapping = false;          ///< Whether the input-to-entry maps are available.
     };
 
-    Distribution<Exec> distribution_;
-    std::shared_ptr<const Data> data_;
+    Distribution<Exec> distribution_;     ///< Shared owned row distribution.
+    std::shared_ptr<const Data> data_;    ///< Shared immutable graph and mapping data.
 };
 
 } // namespace krona::linalg

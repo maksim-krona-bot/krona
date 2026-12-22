@@ -13,11 +13,16 @@
 
 namespace krona::linalg::amgx {
 
+/// @brief Reduction functor accumulating `||rhs - product||_2^2` in `double` precision.
+/// @tparam Scalar Stored vector precision (`float` or `double`).
 template<class Scalar>
 struct ResidualNormSquared {
-    const Scalar* rhs;
-    const Scalar* product;
+    const Scalar* rhs;     ///< Device pointer to right-hand side entries.
+    const Scalar* product; ///< Optional device pointer to `A * x` entries (treated as zero when null).
 
+    /// @brief Adds the squared residual of entry `i` into `sum`.
+    /// @param i Local scalar entry index.
+    /// @param sum Running sum of squared residuals.
     KOKKOS_INLINE_FUNCTION
     void operator()(std::size_t i, double& sum) const {
         const double value = static_cast<double>(rhs[i]) - (product ? static_cast<double>(product[i]) : 0.0);
@@ -29,13 +34,19 @@ struct ResidualNormSquared {
 
 namespace krona::linalg {
 
-/// @brief Solves an assembled CSR or BSR system at its coefficient precision.
+/// @brief Solves an assembled CSR or BSR system on AmgX at its coefficient precision.
+/// @tparam Matrix KRONA AmgX `CsrMatrix` or `BsrMatrix` type (`float` -> `dFFI`, `double` -> `dDDI`).
+/// @details `matrix` must outlive this solver. Solves are collective and blocking across all ranks
+///          (including ranks with zero owned rows). Calls must not run concurrently on one instance.
 template<class Matrix>
 class Solver {
 public:
-    using Scalar = typename Matrix::scalar_type;
-    using Exec = typename Matrix::execution_space;
+    using Scalar = typename Matrix::scalar_type;     ///< Coefficient and solve precision.
+    using Exec = typename Matrix::execution_space;   ///< Kokkos execution space used for norms and zero-fills.
 
+    /// @brief Validates `options`, builds the AmgX config string, and borrows `matrix`.
+    /// @param matrix Matrix supplying graph, coefficients, and distribution (must outlive this solver).
+    /// @param options Method, preconditioner, side, and stopping controls (identical on all ranks).
     explicit Solver(const Matrix& matrix, SolverOptions options = {})
         : matrix_(matrix), options_(std::move(options)),
           relative_tolerance_(options_.relative_tolerance.value_or(std::is_same_v<Scalar, float> ? 1.0e-5 : 1.0e-10)),
@@ -48,22 +59,33 @@ public:
               return amgx::solver_configuration(options_);
           })) {}
 
-    /// @brief Uploads changed coefficients and refreshes the solver setup if needed.
+    /// @brief Collectively uploads changed coefficients and refreshes the AmgX solver setup if needed.
     void prepare() {
         mpi::guarded([&] { prepare_system(matrix_.sync()); });
     }
 
+    /// @brief Solves `A * x = rhs` in place, starting from the current values in `solution`.
+    /// @param rhs Committed right-hand side sharing the matrix distribution.
+    /// @param solution Committed initial guess on entry; updated iterate on return.
+    /// @return Status flags, max rank iteration count, and residual metrics.
     [[nodiscard]] SolveResult solve(const Vector<Scalar, Exec>& rhs, Vector<Scalar, Exec>& solution) {
         return solve_impl(rhs, solution, std::nullopt, Exec{});
     }
 
-    /// @brief Solves with a zero initial guess and a known global right-hand-side norm.
+    /// @brief Clears `solution` on `exec` and solves `A * x = rhs` from a zero initial guess.
+    /// @param rhs Committed right-hand side sharing the matrix distribution.
+    /// @param solution Committed solution vector (cleared even on early exit).
+    /// @param rhs_norm Global Euclidean norm of `rhs`, identical on every rank.
+    /// @param exec Execution instance used to clear `solution` and compute residuals.
+    /// @return Status flags, max rank iteration count, and residual metrics.
     [[nodiscard]] SolveResult solve_from_zero(const Vector<Scalar, Exec>& rhs, Vector<Scalar, Exec>& solution,
                                               double rhs_norm, const Exec& exec = {}) {
         return solve_impl(rhs, solution, rhs_norm, exec);
     }
 
 private:
+    /// @brief Lazily creates the native solver and re-runs `AMGX_solver_setup` when coefficients changed.
+    /// @param system Synchronized AmgX system owning the uploaded matrix.
     void prepare_system(amgx::System& system) {
         if (!solver_) solver_ = std::make_unique<amgx::NativeSolver>(system, configuration_);
         if (setup_generation_ != matrix_.generation_) {
@@ -72,6 +94,11 @@ private:
         }
     }
 
+    /// @brief Computes the global L2 norm `||rhs - product||_2` (or `||rhs||_2` when `product` is null).
+    /// @param rhs Right-hand side vector.
+    /// @param product Optional `A * x` vector.
+    /// @param exec Execution instance running the local reduction.
+    /// @return Global Euclidean norm across all ranks.
     double norm(const Vector<Scalar, Exec>& rhs, const Vector<Scalar, Exec>* product, const Exec& exec) const {
         using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
         double sum = 0;
@@ -80,6 +107,12 @@ private:
         return std::sqrt(mpi::allreduce<mpi::Reduction::sum>(matrix_.distribution().communicator(), sum));
     }
 
+    /// @brief Computes the true residual norm `||rhs - A * solution||_2` using the uploaded AmgX system.
+    /// @param system Synchronized AmgX system.
+    /// @param rhs Right-hand side vector.
+    /// @param solution Current iterate vector.
+    /// @param exec Execution instance running the local norm reduction.
+    /// @return Global true residual L2 norm.
     double residual(amgx::System& system, const Vector<Scalar, Exec>& rhs,
                     const Vector<Scalar, Exec>& solution, const Exec& exec) {
         if (!product_) product_ = std::make_unique<Vector<Scalar, Exec>>(matrix_.distribution());
@@ -87,6 +120,12 @@ private:
         return norm(rhs, product_.get(), exec);
     }
 
+    /// @brief Shared collective solve path for arbitrary or zero initial guesses.
+    /// @param rhs Committed right-hand side vector.
+    /// @param solution Committed solution vector (must not alias `rhs`).
+    /// @param zero_guess_rhs_norm Supplied `||rhs||_2` for zero-guess solves, or `std::nullopt`.
+    /// @param exec Execution instance used for clearing `solution` and norm reductions.
+    /// @return Solve outcome and residual metrics.
     [[nodiscard]] SolveResult solve_impl(const Vector<Scalar, Exec>& rhs, Vector<Scalar, Exec>& solution,
                                          std::optional<double> zero_guess_rhs_norm, const Exec& exec) {
         matrix_.check_vectors(rhs, solution);
@@ -146,13 +185,13 @@ private:
         });
     }
 
-    const Matrix& matrix_;
-    SolverOptions options_;
-    double relative_tolerance_;
-    std::string configuration_;
-    std::unique_ptr<amgx::NativeSolver> solver_;
-    std::unique_ptr<Vector<Scalar, Exec>> product_;
-    std::uint64_t setup_generation_ = 0;
+    const Matrix& matrix_;                       ///< Borrowed AmgX matrix wrapper (must outlive this solver).
+    SolverOptions options_;                      ///< Method, preconditioner, side, and stopping controls.
+    double relative_tolerance_;                  ///< Effective relative tolerance after precision default.
+    std::string configuration_;                  ///< Prebuilt AmgX `config_version=2,...` configuration string.
+    std::unique_ptr<amgx::NativeSolver> solver_; ///< Lazily created native AmgX solver handle.
+    std::unique_ptr<Vector<Scalar, Exec>> product_; ///< Lazy scratch vector holding `A * x` for residual checks.
+    std::uint64_t setup_generation_ = 0;         ///< `matrix_.generation_` value last passed to `AMGX_solver_setup`.
 };
 
 } // namespace krona::linalg

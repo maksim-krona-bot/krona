@@ -30,44 +30,60 @@ public:
     Vector& operator=(const Vector&) = delete;
     ~Vector() { commit(); }
 
+    /// @brief Returns the number of locally owned scalar entries.
+    /// @return Local vector length.
     [[nodiscard]] std::size_t local_size() const noexcept { return distribution_.local_size(); }
+    /// @brief Returns the owned distribution backing this vector.
+    /// @return Const reference to the distribution.
     [[nodiscard]] const Distribution<Exec>& distribution() const noexcept { return distribution_; }
 
     /// @brief Gets writable device values, syncing existing values if Tpetra needs to.
-    /// Submit kernels on exec. End the batch with commit() before using a different
-    /// execution instance or passing the vector to Tpetra.
+    /// @details Submit kernels on `exec`, then call `commit()` before switching instances or passing to Tpetra.
+    /// @param exec Execution instance for this access batch.
+    /// @return Rank-2 Kokkos view of shape `(local_size(), 1)`.
     [[nodiscard]] auto edit(const Exec& exec = {}) {
         begin_access(exec);
         return mpi::guarded([&] { return vector_->getLocalViewDevice(Tpetra::Access::ReadWrite); });
     }
-    /// @brief Gets a read-only device view in the access batch on exec.
+    /// @brief Gets a read-only device view and opens/joins the access batch on `exec`.
+    /// @param exec Execution instance for this access batch.
+    /// @return Rank-2 read-only Kokkos view of shape `(local_size(), 1)`.
     [[nodiscard]] auto read(const Exec& exec = {}) const {
         begin_access(exec);
         return mpi::guarded([&] { return std::as_const(*vector_).getLocalViewDevice(Tpetra::Access::ReadOnly); });
     }
-    /// @brief Full overwrite; old host data need not be copied to device.
+    /// @brief Gets a write-only device view for full overwrite (skips syncing old host values).
+    /// @param exec Execution instance for this access batch.
+    /// @return Rank-2 Kokkos view of shape `(local_size(), 1)`.
     [[nodiscard]] auto overwrite(const Exec& exec = {}) {
         begin_access(exec);
         return mpi::guarded([&] { return vector_->getLocalViewDevice(Tpetra::Access::OverwriteAll); });
     }
-    /// @brief Waits for kernels in the access batch on its execution instance.
-    /// Release access views before using the host or native APIs. Tpetra handles
-    /// host/device copies when the next access requests them.
+    /// @brief Fences the pending access batch's execution instance and clears the pending flag.
+    /// @details No-op if no batch is pending. Release access views before host or native calls.
     void commit() const {
         if (pending_) { mpi::guarded([&] { pending_exec_.fence("Linalg: vector accesses committed"); }); pending_ = false; }
     }
+    /// @brief Aborts if an access batch is still pending on this vector.
     void require_committed() const
     { mpi::require(!pending_, "Linalg: vector has pending reads or writes; call commit()"); }
 
-
+    /// @brief Asynchronously fills all locally owned entries with `value`.
+    /// @param value Scalar fill value.
+    /// @param exec Execution instance on which to queue the fill.
     void fill_async(Scalar value, const Exec& exec = {})
     { mpi::guarded([&] { Kokkos::deep_copy(exec, overwrite(exec), value); }); }
 
-    /// @brief Blocking fill; waits only for the selected execution instance.
+    /// @brief Fills all locally owned entries with `value` and commits the batch on `exec`.
+    /// @param value Scalar fill value.
+    /// @param exec Execution instance on which to run and fence the fill.
     void fill(Scalar value, const Exec& exec = {})
     { fill_async(value, exec); commit(); }
 
-    /// @brief Copies an owned prefix asynchronously; component strides are respected.
+    /// @brief Asynchronously copies the owned prefix of a rank-1 component view into this vector.
+    /// @tparam Component Readable rank-1 Kokkos view (component strides are respected).
+    /// @param component Source component view.
+    /// @param exec Execution instance on which to queue the copy.
     template<class Component>
     void copy_from_component_async(Component component, const Exec& exec = {}) {
         static_assert(Kokkos::is_view<Component>::value && Component::rank == 1,
@@ -76,7 +92,10 @@ public:
         fields::copy_to_dofs_async(exec, component, Kokkos::subview(target, Kokkos::ALL(), 0));
     }
 
-    /// @brief Copies to an owned prefix asynchronously; ghost/boundary tails are untouched.
+    /// @brief Asynchronously copies this vector into a rank-1 component's owned prefix (tails untouched).
+    /// @tparam Component Writable rank-1 Kokkos view (component strides are respected).
+    /// @param component Destination component view.
+    /// @param exec Execution instance on which to queue the copy.
     template<class Component>
     void copy_to_component_async(Component component, const Exec& exec = {}) const {
         static_assert(Kokkos::is_view<Component>::value && Component::rank == 1,
@@ -85,26 +104,36 @@ public:
         fields::copy_from_dofs_async(exec, Kokkos::subview(source, Kokkos::ALL(), 0), component);
     }
 
-    /// @brief Blocking copy; commits this vector's access batch on exec before returning.
+    /// @brief Blocking counterpart to `copy_from_component_async()`: copies and commits `exec`.
+    /// @tparam Component Readable rank-1 Kokkos view.
+    /// @param component Source component view.
+    /// @param exec Execution instance on which to run and fence the copy.
     template<class Component>
     void copy_from_component(Component component, const Exec& exec = {})
     { copy_from_component_async(component, exec); commit(); }
 
+    /// @brief Blocking counterpart to `copy_to_component_async()`: copies and commits `exec`.
+    /// @tparam Component Writable rank-1 Kokkos view.
+    /// @param component Destination component view.
+    /// @param exec Execution instance on which to run and fence the copy.
     template<class Component>
     void copy_to_component(Component component, const Exec& exec = {}) const
     { copy_to_component_async(component, exec); commit(); }
 
-    /// @brief Returns the underlying Tpetra vector for interoperability.
-    /// Commit before calling native operations. The returned handle bypasses the batch checks.
+    /// @brief Returns the underlying `Tpetra::Vector` handle for interoperability.
+    /// @details Call `commit()` first; native operations bypass batch tracking.
+    /// @return Const reference to the retained `RCP`.
     [[nodiscard]] const Teuchos::RCP<native_type>& native() const noexcept { return vector_; }
     
 
 private:
-    Distribution<Exec> distribution_;
-    Teuchos::RCP<native_type> vector_;
-    mutable Exec pending_exec_{};
-    mutable bool pending_ = false;
+    Distribution<Exec> distribution_;   ///< Shared owned distribution map.
+    Teuchos::RCP<native_type> vector_;  ///< Owned native Tpetra vector.
+    mutable Exec pending_exec_{};       ///< Execution instance of the active access batch.
+    mutable bool pending_ = false;      ///< True while an uncommitted access batch is open.
 
+    /// @brief Opens or joins the access batch on `exec`, rejecting instance switches before `commit()`.
+    /// @param exec Execution instance requesting access.
     void begin_access(const Exec& exec) const {
         mpi::require(!pending_ || pending_exec_ == exec,
                      "Linalg: commit before switching execution instances");

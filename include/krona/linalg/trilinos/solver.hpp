@@ -94,30 +94,44 @@ public:
         });
     }
 
+    /// @brief Returns a mutable reference to the owned preconditioner wrapper.
+    /// @return Reference to `preconditioner_`.
     [[nodiscard]] preconditioner_type& preconditioner() noexcept { return preconditioner_; }
+    /// @brief Returns a read-only reference to the owned preconditioner wrapper.
+    /// @return Const reference to `preconditioner_`.
     [[nodiscard]] const preconditioner_type& preconditioner() const noexcept { return preconditioner_; }
+    /// @brief Returns the underlying Belos solver manager handle.
+    /// @return Const reference to the retained `RCP`.
     [[nodiscard]] const Teuchos::RCP<manager_type>& native() const noexcept { return manager_; }
 
-    /// @brief Solves A*x = rhs in place, starting from the supplied values in solution.
-    /// @param rhs Right-hand side on the matrix's owned scalar map.
-    /// @param solution Initial guess on entry and the resulting iterate on return.
-    /// @details Relative tolerance uses the RHS norm, or the initial residual norm when the RHS is zero.
+    /// @brief Solves `A * x = rhs` in place, starting from the supplied values in `solution`.
+    /// @details Relative tolerance scales by `||rhs||_2` when nonzero, or by `||rhs - A*x_0||_2` otherwise.
+    /// @param rhs Right-hand side vector sharing the matrix distribution.
+    /// @param solution Initial guess on entry; updated iterate on return.
+    /// @return Status flags, iteration count, and residual metrics.
     [[nodiscard]] SolveResult solve(const Vector<Scalar, Exec>& rhs, Vector<Scalar, Exec>& solution) {
         return solve_impl(rhs, solution, std::nullopt, Exec{});
     }
 
-    /// @brief Clears the solution and solves A*x = rhs from a zero initial guess.
-    /// @param rhs Right-hand side on the matrix's owned scalar map.
-    /// @param solution Receives the resulting iterate, including on an early exit.
-    /// @param rhs_norm Global Euclidean norm of the stored RHS values, identical on every rank.
-    /// @param exec Execution instance used to clear the solution.
-    /// @details Uses rhs as the initial residual and skips the initial matrix apply and norm reductions.
+    /// @brief Clears `solution` and solves `A * x = rhs` from a zero initial guess.
+    /// @details Uses `rhs` directly as the initial residual, skipping the initial `A*x` and norm reduction.
+    /// @param rhs Right-hand side vector sharing the matrix distribution.
+    /// @param solution Cleared on `exec`, then overwritten with the resulting iterate (even on early exit).
+    /// @param rhs_norm Global Euclidean norm of `rhs`, identical on every rank.
+    /// @param exec Execution instance used to clear `solution`.
+    /// @return Status flags, iteration count, and residual metrics.
     [[nodiscard]] SolveResult solve_from_zero(const Vector<Scalar, Exec>& rhs, Vector<Scalar, Exec>& solution,
                                               double rhs_norm, const Exec& exec = {}) {
         return solve_impl(rhs, solution, rhs_norm, exec);
     }
 
 private:
+    /// @brief Shared collective solve path for arbitrary or zero initial guesses.
+    /// @param rhs Committed right-hand side vector.
+    /// @param solution Committed solution vector (must not alias `rhs`).
+    /// @param zero_guess_rhs_norm Supplied `||rhs||_2` for zero-guess solves, or `std::nullopt`.
+    /// @param exec Execution instance used to clear `solution` when starting from zero.
+    /// @return Solve outcome and residual metrics.
     [[nodiscard]] SolveResult solve_impl(const Vector<Scalar, Exec>& rhs, Vector<Scalar, Exec>& solution,
                                          std::optional<double> zero_guess_rhs_norm, const Exec& exec) {
         matrix_.require_committed();
@@ -214,16 +228,16 @@ private:
         });
     }
 
-    const Matrix& matrix_;
-    SolverOptions options_;
-    Teuchos::ParameterList solver_parameters_;
-    preconditioner_type preconditioner_;
-    Teuchos::RCP<Problem> problem_;
-    Teuchos::RCP<manager_type> manager_;
-    Teuchos::RCP<typename T::vector_type> residual_;
-    std::string method_;
-    PreconditioningSide side_ = PreconditioningSide::Right;
-    double relative_tolerance_ = 0;
+    const Matrix& matrix_;                  ///< Borrowed matrix object (must outlive this solver).
+    SolverOptions options_;                 ///< Backend-independent stopping and method options.
+    Teuchos::ParameterList solver_parameters_; ///< Caller-supplied native Belos parameters.
+    preconditioner_type preconditioner_;    ///< Owned preconditioner wrapper.
+    Teuchos::RCP<Problem> problem_;         ///< Reusable Belos linear problem.
+    Teuchos::RCP<manager_type> manager_;    ///< Native Belos solver manager.
+    Teuchos::RCP<typename T::vector_type> residual_; ///< Lazy reusable residual buffer for `b - A*x`.
+    std::string method_;                    ///< Uppercase normalized Belos method name.
+    PreconditioningSide side_ = PreconditioningSide::Right; ///< Resolved left/right preconditioning side.
+    double relative_tolerance_ = 0;         ///< Effective relative tolerance after precision default.
 };
 
 } // namespace krona::linalg

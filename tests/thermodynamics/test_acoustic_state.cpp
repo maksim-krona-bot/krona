@@ -1,4 +1,5 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/flow/conservative.hpp>
 
@@ -11,6 +12,10 @@ namespace {
 using namespace krona::test;
 namespace flow = krona::flow;
 
+/// @brief Exercises conservative state packing, splitting, and invalid-input preservation.
+/// @param exec Execution-space instance launching the kernel.
+/// @note This file is currently an exact copy of `tests/flow/test_conservative.cpp`
+/// (from commit 1dfad27); preserved unchanged pending maintainer confirmation.
 void conservative(const Exec& exec) {
     Kokkos::View<bool*, Exec::memory_space> checks("flow conversion checks", 3);
     complete(exec, [&] {
@@ -36,13 +41,16 @@ void conservative(const Exec& exec) {
                             result.velocity.x == S{3} && result.internal_energy == S{-20};
             });
     });
-    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, checks);
+
+    const auto host = host_snapshot(exec, checks);
     check(host(0), "Conservative state uses momentum and total energy per volume");
     check(host(1), "Splitting recovers velocity and permits a shifted energy reference");
     check(host(2), "Invalid states leave the output unchanged");
 }
+
 } // namespace
 
+/// @brief Runs the suite through the shared test harness.
 int main(int argc, char** argv) {
     constexpr std::array cases{Case{"conservative", conservative}};
     return krona::test::run(argc, argv, "flow", cases);

@@ -1,4 +1,5 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/numerics/reconstruction/reconstruction.hpp>
 #include <krona/numerics/reconstruction/mesh.hpp>
@@ -20,11 +21,14 @@ using krona::test::check;
 using IndexPolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
 
 /// @brief Completes a device-to-host snapshot on the supplied execution-space instance.
+/// @tparam View Kokkos view type readable from `Exec`.
+/// @param view Device or host view to copy.
+/// @param exec Execution-space instance owning prior writes.
+/// @return Newly allocated host mirror snapshot of `view`.
 template<class View>
 auto host_copy(View view, const Exec& exec)
 {
-    auto host = Kokkos::create_mirror(Kokkos::WithoutInitializing, view);
-    Kokkos::deep_copy(exec, host, view); exec.fence("Reconstruction test snapshot"); return host;
+    return test::host_snapshot(exec, view);
 }
 
 /// @brief Selects a comparison tolerance for the tested arithmetic type.
@@ -753,6 +757,9 @@ void misuse(const Exec&)
 } // namespace
 
 /// @brief Runs local, distributed or individually selected expected-failure cases.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     const std::array cases{

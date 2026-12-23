@@ -1,6 +1,6 @@
-#include "common/line_mesh.hpp"
-#include "common/test_support.hpp"
-#include "common/view_snapshot.hpp"
+#include <harness/fixtures/line_mesh.hpp>
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/fields/field_storage.hpp>
 #include <krona/halo/exchange.hpp>
@@ -18,6 +18,9 @@ using test::Exec;
 using Space = Exec::memory_space;
 using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
 
+/// @brief Checks mesh-based reconstruction and limiting locally or across two MPI ranks.
+/// @param exec Execution-space instance running kernels and halo exchanges.
+/// @param distributed True to run the two-rank halo-exchanged case.
 void mesh_case(const Exec& exec, bool distributed) {
     const auto comm = mpi::CommView::world();
     test::equal(comm.size(), distributed ? 2 : 1, "number of ranks");
@@ -117,6 +120,10 @@ void local(const Exec& exec) { mesh_case(exec, false); }
 void distributed(const Exec& exec) { mesh_case(exec, true); }
 } // namespace
 
+/// @brief Runs the local and distributed mesh reconstruction suite through the shared harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     const std::array cases{test::Case{"mesh", local}, test::Case{"distributed", distributed}};
     return test::run(argc, argv, "numerics.reconstruction", cases);

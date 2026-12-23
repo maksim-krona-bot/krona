@@ -1,4 +1,5 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/fields/field_storage.hpp>
 #include <krona/numerics/reconstruction/reconstruction.hpp>
@@ -11,14 +12,15 @@ namespace rec = numerics::reconstruction;
 using Exec = execution::ExecutionSpace;
 using Space = typename Exec::memory_space;
 
-/// @brief Returns an independent host snapshot after completing work on exec.
+/// @brief Returns an independent host snapshot after completing work on `exec`.
+/// @tparam View Kokkos view type readable from `Exec`.
+/// @param view Device or host view to copy.
+/// @param exec Execution-space instance owning prior writes.
+/// @return Newly allocated host mirror snapshot of `view`.
 template<class View>
 auto snapshot(View view, const Exec& exec)
 {
-    auto host = Kokkos::create_mirror(Kokkos::WithoutInitializing, view);
-    Kokkos::deep_copy(exec, host, view);
-    exec.fence("Reconstruction pack test snapshot");
-    return host;
+    return test::host_snapshot(exec, view);
 }
 
 /// @brief Checks mixed-type gradient triples, axis ordering, borrowed storage and common extent.
@@ -184,6 +186,9 @@ void reject_hessian(const Exec& exec) { requirements_test<false, true>(exec); }
 } // namespace
 
 /// @brief Runs adapter cases or an individually selected tensor-extent rejection.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     const std::array cases{test::Case{"gradient_packs", gradient_packs}, test::Case{"mixed_factors", mixed_factors}, test::Case{"requirements", requirements}};

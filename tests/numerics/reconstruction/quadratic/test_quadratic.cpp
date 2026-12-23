@@ -1,5 +1,5 @@
-#include "common/test_support.hpp"
-#include "common/view_snapshot.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 #include "fixture.hpp"
 
 #include <krona/mesh/device/aux_storage.hpp>
@@ -297,6 +297,10 @@ void imported_samples(const Exec& exec) {
 }
 } // namespace
 
+/// @brief Runs the quadratic reconstruction suite through the shared harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     const std::array cases{test::Case{"quadratic_moments", moments}, test::Case{"quadratic_exactness", exactness},
                            test::Case{"quadratic_convergence", convergence}, test::Case{"quadratic_fallback", fallback},

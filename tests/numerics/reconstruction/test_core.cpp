@@ -1,5 +1,5 @@
-#include "common/test_support.hpp"
-#include "common/view_snapshot.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/numerics/reconstruction/reconstruction.hpp>
 
@@ -189,6 +189,10 @@ void schemes(const Exec& exec) {
 }
 } // namespace
 
+/// @brief Runs prepared-stencil, limiter, and local-formula checks through the shared harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     const std::array cases{test::Case{"prepared_stencils", prepared_stencils},
                            test::Case{"coupled_limiter", coupled_limiter},

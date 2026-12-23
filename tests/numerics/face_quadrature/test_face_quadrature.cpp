@@ -1,5 +1,5 @@
-#include "common/test_support.hpp"
-#include "common/view_snapshot.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/mesh/host/mesh_part.hpp>
 #include <krona/numerics/face_quadrature.hpp>
@@ -23,6 +23,12 @@ constexpr double tolerance = 64 * std::numeric_limits<GeometryReal>::epsilon();
 constexpr std::array triangle_nodes{Vector{0, 0, 2}, Vector{1, 0, 2}, Vector{0, 1, 2}};
 constexpr std::array quad_nodes{Vector{0, 0, 3}, Vector{2, 0, 3}, Vector{2, 1, 3}, Vector{0, 1, 3}};
 
+/// @brief Appends one polygonal face and its vertices to a synthetic host mesh.
+/// @param mesh Host mesh part receiving the vertices and face record.
+/// @param vertices Ordered vertex coordinates defining the face loop.
+/// @param midpoint Analytic face centroid.
+/// @param normal Analytic unit face normal.
+/// @param area Analytic face area.
 void add_face(mesh::host::MeshPart& mesh, std::span<const Vector> vertices, Vector midpoint, Vector normal,
               double area) {
     for (const auto p : vertices) {
@@ -45,6 +51,12 @@ void add_face(mesh::host::MeshPart& mesh, std::span<const Vector> vertices, Vect
     mesh.face_area.push_back(static_cast<GeometryReal>(area));
 }
 
+/// @brief Evaluates the quadrature integral of `x^a y^b` on the first face of `mesh`.
+/// @param rule Built face quadrature data.
+/// @param mesh Host mesh part supplying the face centroid.
+/// @param x Exponent of `x`.
+/// @param y Exponent of `y`.
+/// @return Quadrature approximation of the monomial integral.
 double monomial_integral(const fq::FaceQuadratureData& rule, const mesh::host::MeshPart& mesh, int x, int y) {
     double sum = 0;
     for (const auto p : rule.points) {
@@ -55,6 +67,7 @@ double monomial_integral(const fq::FaceQuadratureData& rule, const mesh::host::M
     return sum;
 }
 
+/// @brief Verifies exact integration of degree-4 monomials on a reference triangle.
 void triangle(const Exec&) {
     mesh::host::MeshPart mesh;
     add_face(mesh, triangle_nodes, {1.0/3, 1.0/3, 2}, {0, 0, 1}, 0.5);
@@ -71,6 +84,7 @@ void triangle(const Exec&) {
     }
 }
 
+/// @brief Verifies exact integration on both a rectangle and a bilinear trapezoid.
 void quad(const Exec&) {
     mesh::host::MeshPart rectangle;
     add_face(rectangle, quad_nodes, {1, 0.5, 3}, {0, 0, 1}, 2);
@@ -102,6 +116,7 @@ void quad(const Exec&) {
     }
 }
 
+/// @brief Verifies slot invariance under reversed winding and projected area of a warped quad.
 void warped(const Exec&) {
     constexpr std::array nodes{Vector{0, 0, 0}, Vector{1, 0, 0}, Vector{1, 1, 0.25}, Vector{0, 1, 0}};
     const Vector exact_area{-0.125, -0.125, 1};
@@ -134,10 +149,20 @@ void warped(const Exec&) {
     test::near(projected_area, exact_area.norm(), tolerance, "projected area of a warped face");
 }
 
+/// @brief Minimal face-geometry view bundle consumed by quadrature rule adapters.
 struct Geometry {
-    Kokkos::View<GeometryReal*, Space> face_area, face_normal_x, face_normal_y, face_normal_z;
+    Kokkos::View<GeometryReal*, Space> face_area;     ///< Face areas.
+    Kokkos::View<GeometryReal*, Space> face_normal_x; ///< Face normal x-components.
+    Kokkos::View<GeometryReal*, Space> face_normal_y; ///< Face normal y-components.
+    Kokkos::View<GeometryReal*, Space> face_normal_z; ///< Face normal z-components.
 };
 
+/// @brief Evaluates point counts and oriented projected areas on device for a quadrature rule.
+/// @tparam Rule Device quadrature rule type (`FaceQuadratureView` or `CentroidRule`).
+/// @param exec Execution-space instance running the check kernel.
+/// @param rule Prepared rule bound to the two-face test geometry.
+/// @param first_count Expected quadrature point count for face 0.
+/// @param second_count Expected quadrature point count for face 1.
 template<class Rule>
 void check_device_rule(const Exec& exec, Rule rule, std::size_t first_count, std::size_t second_count) {
     test::equal(rule.size(), std::size_t{2}, "prepared face count");
@@ -159,6 +184,8 @@ void check_device_rule(const Exec& exec, Rule rule, std::size_t first_count, std
     test::near(host(1, 1), -2.0, tolerance, "second oriented face area on device");
 }
 
+/// @brief Verifies device storage, centroid rule fallback, and empty-partition handling.
+/// @param exec Execution-space instance used to upload geometry and run checks.
 void prepared(const Exec& exec) {
     mesh::host::MeshPart mesh;
     add_face(mesh, triangle_nodes, {1.0/3, 1.0/3, 2}, {0, 0, 1}, 0.5);
@@ -186,6 +213,10 @@ void prepared(const Exec& exec) {
 
 } // namespace
 
+/// @brief Runs the face-quadrature suite through the shared test harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     const std::array cases{krona::test::Case{"triangle", triangle}, krona::test::Case{"quad", quad},
                            krona::test::Case{"warped", warped}, krona::test::Case{"prepared", prepared}};

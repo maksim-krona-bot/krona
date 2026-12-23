@@ -3,16 +3,20 @@ if(NOT MPIEXEC_EXECUTABLE)
 endif()
 
 add_executable(krona_test_linalg_graph test_graph.cpp)
-target_link_libraries(krona_test_linalg_graph PRIVATE krona_test_support krona::linalg_graph)
+target_link_libraries(krona_test_linalg_graph PRIVATE krona_test_harness krona::linalg_graph)
 foreach(ranks IN ITEMS 1 2 3)
     set(case mesh_adapter)
     if(ranks GREATER 1)
         string(APPEND case "_mpi${ranks}")
     endif()
-    add_test(NAME "linalg.${case}" COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${ranks}"
-        ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:krona_test_linalg_graph>" ${MPIEXEC_POSTFLAGS})
-    set_tests_properties("linalg.${case}" PROPERTIES LABELS "linalg;mpi" PROCESSORS "${ranks}"
-        TIMEOUT 60 RUN_SERIAL TRUE ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+    krona_add_test(
+        NAME "linalg.${case}"
+        TARGET krona_test_linalg_graph
+        RANKS "${ranks}"
+        LABELS "linalg;mpi"
+        TIMEOUT 60
+        SERIAL
+        ENV "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
 endforeach()
 
 if(KRONA_LINALG_BACKEND STREQUAL "NONE")
@@ -21,39 +25,46 @@ endif()
 
 # The application startup path lets the algebra runtime own Kokkos.
 add_executable(krona_test_linalg_runtime test_runtime.cpp)
-target_link_libraries(krona_test_linalg_runtime PRIVATE krona_test_support krona::linalg)
-add_test(NAME linalg.runtime_ownership COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" 2
-    ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:krona_test_linalg_runtime>" ${MPIEXEC_POSTFLAGS})
-set_tests_properties(linalg.runtime_ownership PROPERTIES LABELS "linalg;mpi" PROCESSORS 2
-    TIMEOUT 60 RUN_SERIAL TRUE ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+target_link_libraries(krona_test_linalg_runtime PRIVATE krona_test_harness krona::linalg)
+krona_add_test(
+    NAME linalg.runtime_ownership
+    TARGET krona_test_linalg_runtime
+    RANKS 2
+    LABELS "linalg;mpi"
+    TIMEOUT 60
+    SERIAL
+    ENV "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
 
 if(KRONA_LINALG_BACKEND STREQUAL "AMGX")
     add_executable(krona_test_linalg_amgx test_amgx.cpp)
-    target_link_libraries(krona_test_linalg_amgx PRIVATE krona_test_support krona::linalg)
+    target_link_libraries(krona_test_linalg_amgx PRIVATE krona_test_harness krona::linalg)
     foreach(ranks IN ITEMS 1 2)
-        add_test(NAME "linalg.amgx_mpi${ranks}" COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${ranks}"
-            ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:krona_test_linalg_amgx>" ${MPIEXEC_POSTFLAGS})
-        set_tests_properties("linalg.amgx_mpi${ranks}" PROPERTIES LABELS "linalg;amgx;mpi"
-            PROCESSORS "${ranks}" TIMEOUT 180 RUN_SERIAL TRUE)
+        krona_add_test(
+            NAME "linalg.amgx_mpi${ranks}"
+            TARGET krona_test_linalg_amgx
+            RANKS "${ranks}"
+            LABELS "linalg;amgx;mpi"
+            TIMEOUT 180
+            SERIAL)
     endforeach()
     return()
 endif()
 
-# The common harness owns MPI/Kokkos; each case adds the algebra runtime.
+# The shared harness owns MPI/Kokkos; each case adds the algebra runtime.
 add_executable(krona_test_linalg test_linalg.cpp)
-target_link_libraries(krona_test_linalg PRIVATE krona_test_support krona::linalg)
+target_link_libraries(krona_test_linalg PRIVATE krona_test_harness krona::linalg)
 
 # Register a positive case, or the whole positive suite, with the requested MPI size.
 function(krona_add_linalg_test name ranks)
-    add_test(NAME "linalg.${name}"
-        COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${ranks}"
-            ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:krona_test_linalg>" ${MPIEXEC_POSTFLAGS} ${ARGN})
-    set_tests_properties("linalg.${name}" PROPERTIES
+    krona_add_test(
+        NAME "linalg.${name}"
+        TARGET krona_test_linalg
+        RANKS "${ranks}"
         LABELS "linalg;mpi"
-        PROCESSORS "${ranks}"
         TIMEOUT 180
-        RUN_SERIAL TRUE
-        ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+        SERIAL
+        ENV "OMP_NUM_THREADS=2;OMP_PROC_BIND=false"
+        ARGS ${ARGN})
 endfunction()
 
 # A small first case isolates MPI/Kokkos/Tpetra startup from numerical work.
@@ -94,20 +105,14 @@ foreach(i RANGE "${last}")
     else()
         set(ranks 1)
     endif()
-    add_test(NAME "linalg.reject_${name}"
-        COMMAND "${CMAKE_COMMAND}"
-            "-DPROGRAM=$<TARGET_FILE:krona_test_linalg>"
-            "-DCASE=${name}" "-DEXPECT=${diagnostic}"
-            "-DRANKS=${ranks}"
-            "-DMPIEXEC_EXECUTABLE=${MPIEXEC_EXECUTABLE}"
-            "-DMPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}"
-            "-DMPIEXEC_PREFLAGS=${MPIEXEC_PREFLAGS}"
-            "-DMPIEXEC_POSTFLAGS=${MPIEXEC_POSTFLAGS}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.cmake")
-    set_tests_properties("linalg.reject_${name}" PROPERTIES
+    krona_add_expect_failure_test(
+        NAME "linalg.reject_${name}"
+        TARGET krona_test_linalg
+        CASE "${name}"
+        EXPECT "${diagnostic}"
+        RANKS "${ranks}"
+        TIMEOUT 45
         LABELS "linalg;mpi;negative"
-        PROCESSORS "${ranks}"
-        TIMEOUT 60
-        RUN_SERIAL TRUE
-        ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+        SERIAL
+        ENV "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
 endforeach()

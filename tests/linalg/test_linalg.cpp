@@ -1,4 +1,4 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/linalg/runtime.hpp>
 #include <krona/linalg/solver.hpp>
@@ -24,6 +24,9 @@ int rank = 0, ranks = 1;
 using krona::test::check;
 
 /// @brief Copies host input into execution-space memory before returning.
+/// @tparam T Element value type stored in `input`.
+/// @param input Host values to upload.
+/// @return Newly allocated view populated in `Space`.
 template<class T>
 auto device_copy(const std::vector<T>& input)
 {
@@ -35,6 +38,8 @@ auto device_copy(const std::vector<T>& input)
 }
 
 /// @brief Fills a committed reference solution using each entry's global ID.
+/// @tparam S Vector scalar type.
+/// @param vector Target vector overwritten and committed with exact values.
 template<class S>
 void exact_values(Vector<S, Exec>& vector)
 {
@@ -50,6 +55,9 @@ void exact_values(Vector<S, Exec>& vector)
 }
 
 /// @brief Returns the global maximum error against the known reference solution.
+/// @tparam S Vector scalar type.
+/// @param vector Computed solution vector to compare with `exact_values()`.
+/// @return Global maximum absolute error across all MPI ranks.
 template<class S>
 double error(const Vector<S, Exec>& vector)
 {
@@ -67,6 +75,8 @@ double error(const Vector<S, Exec>& vector)
 }
 
 /// @brief Creates reversed cyclic ownership to exercise nontrivial local numbering.
+/// @param n Number of locally owned entries.
+/// @return Global ordinals owned by the calling rank in reversed cyclic order.
 std::vector<GlobalOrdinal> owned(int n = 16)
 {
     std::vector<GlobalOrdinal> gids;
@@ -77,6 +87,8 @@ std::vector<GlobalOrdinal> owned(int n = 16)
 }
 
 /// @brief Builds a global tridiagonal stencil in deliberately unsorted CSR input order.
+/// @param distribution Row distribution defining owned global ordinals.
+/// @return Unsorted CSR input graph for `distribution`.
 CsrInput input_for(const Distribution<Exec>& distribution)
 {
     CsrInput input;
@@ -92,6 +104,11 @@ CsrInput input_for(const Distribution<Exec>& distribution)
 }
 
 /// @brief Builds symmetric or nonsymmetric coefficients in the original input order.
+/// @tparam S Matrix coefficient scalar type.
+/// @param distribution Row distribution defining owned global ordinals.
+/// @param input CSR graph matching the output coefficient order.
+/// @param symmetric True for symmetric tridiagonal entries, false for nonsymmetric entries.
+/// @return Flat coefficient array aligned with `input.column_gids`.
 template<class S>
 std::vector<S> coefficients(const Distribution<Exec>& distribution, const CsrInput& input, bool symmetric)
 {
@@ -169,6 +186,12 @@ void mapping_and_assembly()
 }
 
 /// @brief Solves a known CSR system and checks early exit and collective coefficient refresh.
+/// @tparam S Matrix and vector scalar type.
+/// @tparam P Preconditioner scalar type.
+/// @param method Krylov method name passed to Belos.
+/// @param preconditioner Preconditioner type name.
+/// @param symmetric True to assemble a symmetric matrix.
+/// @param reuse True to enable full AMG operator reuse on coefficient refresh.
 template<class S, class P>
 void solve_case(const std::string& method, const std::string& preconditioner, bool symmetric, bool reuse = false)
 {
@@ -357,6 +380,7 @@ void empty_cases()
 }
 
 /// @brief Transfers a field prefix and strided components through a vector for either layout.
+/// @tparam Layout Kokkos layout (`LayoutLeft` or `LayoutRight`) for the test field.
 template<class Layout>
 void field_transfers()
 {
@@ -398,6 +422,7 @@ void field_transfers()
 }
 
 /// @brief Supplies an independent y = 3*alpha*x + beta*y operator for precision-bridge tests.
+/// @tparam S Scalar type exposed by the Tpetra operator interface.
 template<class S>
 class ScaleOperator final : public Types<S, Exec>::operator_type {
     using T = Types<S, Exec>;
@@ -499,6 +524,7 @@ void precision_bridge_and_factory()
 }
 
 /// @brief Triggers one invalid input or access state for diagnostic checks in a child process.
+/// @param mode Name of the contract-violation scenario to trigger.
 void rejected_case(const std::string& mode)
 {
     std::vector<GlobalOrdinal> gids{rank};
@@ -631,6 +657,12 @@ void float_solver()
 }
 
 /// @brief Builds dense row-major blocks with nonzero cross-component couplings.
+/// @tparam S Block coefficient scalar type.
+/// @param blocks Block-row distribution defining owned global ordinals.
+/// @param input Block CSR graph matching the output block order.
+/// @param width Number of components per block edge.
+/// @param symmetric True to assemble symmetric blocks.
+/// @return Flat row-major block coefficient array.
 template<class S>
 std::vector<S> block_coefficients(const Distribution<Exec>& blocks, const CsrInput& input,
                                   int width, bool symmetric)
@@ -766,6 +798,12 @@ void bsr_mapping()
 }
 
 /// @brief Solves a known BSR system and checks hierarchy storage and collective refresh.
+/// @tparam S Matrix and vector scalar type.
+/// @tparam P Preconditioner scalar type.
+/// @param method Krylov method name passed to Belos.
+/// @param type Preconditioner type name.
+/// @param symmetric True to assemble symmetric blocks.
+/// @param reuse True to enable full AMG operator reuse on coefficient refresh.
 template<class S, class P>
 void bsr_solve_case(const std::string& method, const std::string& type, bool symmetric, bool reuse = false)
 {
@@ -948,6 +986,7 @@ void bsr_factory()
 }
 
 /// @brief Transfers mixed fields and strided components through five DOFs per owned cell.
+/// @tparam Layout Kokkos layout (`LayoutLeft` or `LayoutRight`) for the momentum field.
 template<class Layout>
 void multiple_fields()
 {
@@ -1025,6 +1064,8 @@ void multiple_fields()
 }
 
 /// @brief Checks optional true-residual reporting and early exits for CSR or BSR solvers.
+/// @tparam Matrix Matrix wrapper type (`CsrMatrix` or `BsrMatrix`).
+/// @param matrix Matrix under test.
 template<class Matrix>
 void verification_modes(const Matrix& matrix)
 {
@@ -1149,6 +1190,8 @@ void blocking_transfers()
 }
 
 /// @brief Runs a case with Tpetra borrowing the shared harness's MPI and Kokkos runtimes.
+/// @tparam Function Zero-argument test callable executed inside the Tpetra runtime guard.
+/// @param exec Execution-space instance used to drain work before finalizing Tpetra.
 template<auto Function>
 void with_tpetra(const Exec& exec)
 {
@@ -1175,6 +1218,7 @@ void with_tpetra(const Exec& exec)
 }
 
 /// @brief Selects one fatal-contract case for the common Tpetra test wrapper.
+/// @tparam Index Position into the negative-case name table.
 template<std::size_t Index>
 void rejection()
 {
@@ -1189,6 +1233,9 @@ void rejection()
 } // namespace
 
 /// @brief Runs positive cases together or one explicitly selected fatal-contract case.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);

@@ -1,4 +1,4 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/csr_matrix.hpp>
@@ -16,20 +16,43 @@ namespace mpi = krona::mpi;
 using krona::test::Exec;
 using GO = la::GlobalOrdinal;
 
+/// @brief Returns a reversed 64-bit global ordinal outside the 32-bit index range.
+/// @param row Zero-based logical row index.
+/// @return Synthetic global ordinal for `row`.
 GO gid(int row) {
     // Reverse the original IDs and put every ID outside the range of a 32-bit index.
     return (GO{1} << 35) - 7 * row;
 }
 
+/// @brief Evaluates a manufactured scalar or block coefficient.
+/// @param diagonal True for diagonal entries/blocks, false for off-diagonal couplings.
+/// @param row Component row index inside the block.
+/// @param col Component column index inside the block.
+/// @param shift Diagonal shift applied during the collective coefficient refresh pass.
+/// @return Matrix coefficient value.
 double coefficient(bool diagonal, int row, int col, double shift) {
     if (diagonal) return row == col ? 6.0 + row + shift : 0.05 * (2 * row - col);
     return row == col ? -0.7 : 0.01 * (row + 2 * col);
 }
 
+/// @brief Evaluates the manufactured exact solution for a row and component.
+/// @param row Zero-based logical row index.
+/// @param component Component index within the block.
+/// @param factor Global scaling factor applied to the solution.
+/// @return Exact solution value.
 double exact(int row, int component, double factor) {
     return factor * (0.5 + 0.2 * row + 0.13 * component);
 }
 
+/// @brief Checks initial assembly, RHS refresh, and collective coefficient refresh on AmgX.
+/// @tparam Width Block width (`1` for CSR, `5` for BSR).
+/// @tparam Scalar Scalar type stored by the matrix and vectors.
+/// @tparam Matrix Matrix wrapper type (`CsrMatrix` or `BsrMatrix`).
+/// @param matrix Matrix under test.
+/// @param graph Local CSR input graph used to order coefficients.
+/// @param first First global row owned by this rank.
+/// @param total Total global row count.
+/// @param options Base solver options customized for verified solves.
 template<int Width, class Scalar, class Matrix>
 void check_solve(Matrix& matrix, const la::CsrInput& graph, int first, int total, la::SolverOptions options) {
     const auto comm = matrix.distribution().communicator();
@@ -119,6 +142,12 @@ void check_solve(Matrix& matrix, const la::CsrInput& graph, int first, int total
     }
 }
 
+/// @brief Builds a distributed tridiagonal system and executes `check_solve()`.
+/// @tparam Width Block width (`1` for CSR, `5` for BSR).
+/// @tparam Scalar Scalar type stored by the matrix and vectors.
+/// @param comm Communicator shared across all ranks.
+/// @param options Solver and preconditioner configuration.
+/// @param empty_rank When true on multi-rank runs, leaves ranks beyond rank zero empty.
 template<int Width, class Scalar>
 void run_system(mpi::CommView comm, const la::SolverOptions& options, bool empty_rank = false) {
     const int first = 4 * comm.rank();
@@ -144,6 +173,7 @@ void run_system(mpi::CommView comm, const la::SolverOptions& options, bool empty
     }
 }
 
+/// @brief Exercises AmgX CSR and BSR solves in double and float precision.
 void solve(const Exec&) {
     const auto comm = mpi::CommView::world();
     const la::Runtime runtime(comm);
@@ -164,6 +194,10 @@ void solve(const Exec&) {
 
 } // namespace
 
+/// @brief Runs the AmgX manufactured-system suite through the shared test harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     constexpr std::array cases{krona::test::Case{"manufactured_systems", solve}};
     return krona::test::run(argc, argv, "linalg.amgx", cases);

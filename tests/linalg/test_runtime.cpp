@@ -1,9 +1,12 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/linalg/runtime.hpp>
 #include <krona/mpi/context.hpp>
 
 /// @brief Checks startup and shutdown when the application owns MPI and the algebra runtime starts Kokkos.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return `EXIT_SUCCESS` when ownership invariants hold across runtime creation and destruction.
 int main(int argc, char** argv)
 {
     const krona::mpi::Runtime mpi(argc, argv);

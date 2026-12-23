@@ -1,4 +1,4 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/linalg/face_assembly_map.hpp>
 #include <krona/linalg/mesh_adapter.hpp>
@@ -16,6 +16,7 @@ using krona::test::check;
 using krona::test::Exec;
 
 /// @brief Builds a graph with duplicate faces and maps it to a deliberately different entry order.
+/// @param exec Execution-space instance used to build the face assembly map.
 void mesh_adapter(const Exec& exec)
 {
     const auto comm = mpi::CommView::world();
@@ -108,6 +109,10 @@ void mesh_adapter(const Exec& exec)
 
 } // namespace
 
+/// @brief Runs the linalg graph adapter suite through the shared test harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     constexpr std::array cases{krona::test::Case{"mesh_adapter", mesh_adapter}};

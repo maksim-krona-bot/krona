@@ -1,4 +1,4 @@
-#include <common/test_support.hpp>
+#include <harness/runner.hpp>
 #include "fixture.hpp"
 
 #include <krona/mpi/collectives.hpp>
@@ -166,6 +166,10 @@ void quadrature(const Exec& exec) {
 
 } // namespace
 
+/// @brief Runs the Euler quadrature suite through the shared test harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     const std::array cases{krona::test::Case{"quadrature", quadrature}};
     return krona::test::run(argc, argv, "transport.euler", cases);

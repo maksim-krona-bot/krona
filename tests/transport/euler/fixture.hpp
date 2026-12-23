@@ -1,7 +1,7 @@
 #pragma once
 
-#include "common/line_mesh.hpp"
-#include "common/reconstruction.hpp"
+#include <harness/fixtures/line_mesh.hpp>
+#include <harness/fixtures/reconstruction.hpp>
 
 #include <krona/numerics/reconstruction/reconstruction.hpp>
 #include <krona/boundary/physical/manager.hpp>
@@ -39,7 +39,9 @@ inline krona::flow::Primitive<R,true> profile(double x,bool affine=false)
 
 inline auto mesh(krona::mpi::CommView comm, int start, int owned, int total,
                  bool unlabelled = false, double ly = 1., double lz = 1., bool skew = false) {
-    return krona::test::line_mesh(comm, start, owned, total, unlabelled, ly, lz, skew);
+    return krona::test::line_mesh(
+        comm, start, owned, total,
+        {unlabelled, static_cast<krona::GeometryReal>(ly), static_cast<krona::GeometryReal>(lz), skew});
 }
 
 inline auto incidence(const krona::mesh::host::MeshPart& mesh) {

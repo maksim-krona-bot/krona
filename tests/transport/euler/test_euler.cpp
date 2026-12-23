@@ -1,4 +1,4 @@
-#include <common/test_support.hpp>
+#include <harness/runner.hpp>
 #include "fixture.hpp"
 #include <krona/mpi/collectives.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
@@ -453,6 +453,9 @@ void profiled_inlet(const Exec& exec)
 }
 
 /// @brief Runs Euler cases or an explicitly selected distributed/expected-failure case.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc,char** argv)
 {
     const std::array cases{krona::test::Case{"profiled_walls",profiled_walls},krona::test::Case{"profiled_inlet",profiled_inlet},krona::test::Case{"uniform",uniform},krona::test::Case{"split_additive",split_additive},

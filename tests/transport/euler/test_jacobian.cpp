@@ -1,4 +1,4 @@
-#include <common/test_support.hpp>
+#include <harness/runner.hpp>
 #include "fixture.hpp"
 #include <krona/flow/conservative.hpp>
 #include <krona/flow/flux.hpp>
@@ -325,6 +325,10 @@ void jacobian(const Exec& exec)
 }
 } // namespace
 
+/// @brief Runs the Euler Jacobian assembly suite through the shared test harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     const std::array cases{krona::test::Case{"assembly", jacobian}};

@@ -1,5 +1,5 @@
-#include "common/test_support.hpp"
-#include "common/view_snapshot.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/boundary/physical/evaluate.hpp>
 #include <krona/numerics/riemann/hllc.hpp>
@@ -21,6 +21,8 @@ using Gas = krona::thermodynamics::IdealGas<Real>;
 using State = krona::flow::Primitive<Real, true>;
 using Model = ph::Compressible<Gas, ph::PerfectGasCharacteristics>;
 
+/// @brief Verifies far-field Riemann invariants across supersonic/subsonic inflow and outflow regimes.
+/// @param exec Execution-space instance running the evaluation kernel.
 void characteristics(const Exec& exec) {
     Kokkos::View<State*[2], Space> states("far field", 5);
     const Model model{Gas{}, {}};
@@ -56,6 +58,7 @@ void characteristics(const Exec& exec) {
         for (std::size_t k = 0; k < 3; ++k)
             close(actual.velocity[k], expected.velocity[k], "Far-field velocity component");
     };
+
     const Real a_free = model.eos.from_pT(Real{5585}, Real{107}).sound_speed;
     compare(host(0, 0), {5585, {0, Real{3} * a_free, 0}, 107});
     compare(host(3, 0), {100000, {700, 30, 40}, 300});
@@ -79,6 +82,8 @@ void characteristics(const Exec& exec) {
         compare(host(i, 1), host(i, 0));
 }
 
+/// @brief Verifies viscous far-field faces zero normal gradients while keeping tangential gradients.
+/// @param exec Execution-space instance running the evaluation kernel.
 void viscous(const Exec& exec) {
     Kokkos::View<Real*, Space> results("far-field diffusion", 4);
     const Model model{Gas{}, {}};
@@ -108,6 +113,8 @@ void viscous(const Exec& exec) {
     check(host(2) == 26, "Far-field tangential gradients are retained");
 }
 
+/// @brief Verifies inviscid far-field Euler finite-difference Jacobians are valid at normal Mach -1, 0, and 1.
+/// @param exec Execution-space instance running the evaluation kernel.
 void inviscid(const Exec& exec) {
     Kokkos::View<int*, Space> valid("far-field Euler Jacobian", 3);
     const Model model{Gas{}, {}};
@@ -129,8 +136,12 @@ void inviscid(const Exec& exec) {
 
 } // namespace
 
+/// @brief Runs the selected far-field boundary case through the shared test harness.
 int main(int argc, char** argv) {
-    const std::array cases{Case{"characteristics", characteristics}, Case{"inviscid", inviscid},
-                           Case{"viscous", viscous}};
+    const std::array cases{
+        Case{"characteristics", characteristics},
+        Case{"inviscid", inviscid},
+        Case{"viscous", viscous},
+    };
     return krona::test::run(argc, argv, "physical_far_field", cases);
 }

@@ -1,8 +1,8 @@
+#include <harness/runner.hpp>
 #include <krona/flow/flux.hpp>
-#include <common/test_support.hpp>
 #include <krona/numerics/riemann/flux.hpp>
 #include <array>
-#include <vector> 
+#include <vector>
 
 namespace r = krona::numerics::riemann;
 namespace flow = krona::flow;
@@ -11,10 +11,21 @@ using krona::test::near;
 using krona::test::Exec;
 
 /// @brief Builds an ideal-gas state from density, velocity and pressure.
+/// @tparam R Scalar arithmetic type.
+/// @param rho Density.
+/// @param u Velocity x-component.
+/// @param p Static pressure.
+/// @param v Velocity y-component.
+/// @param w Velocity z-component.
+/// @return Constructed ideal-gas Riemann state.
 template<class R> auto state(R rho,R u,R p,R v=0,R w=0)
 { return r::ideal_gas_from_rhop(krona::thermodynamics::IdealGas<R>{},rho,r::Vector<R>{u,v,w},p); }
 
 /// @brief Compares every conservative flux component against a reference.
+/// @tparam R Scalar arithmetic type.
+/// @param a Computed flux.
+/// @param b Reference flux.
+/// @param tol Absolute tolerance per component.
 template<class R> void compare(krona::flow::Flux<R> a,krona::flow::Flux<R> b,R tol)
 {
     near(a.mass,b.mass,tol,"mass flux"); near(a.energy,b.energy,tol,"energy flux");
@@ -24,6 +35,9 @@ template<class R> void compare(krona::flow::Flux<R> a,krona::flow::Flux<R> b,R t
 }
 
 /// @brief Checks consistency, orientation, rotation, area scaling and invalid inputs.
+/// @tparam R Scalar arithmetic type.
+/// @tparam Solver Riemann solver functor type.
+/// @param solver Riemann solver instance under test.
 template<class R,class Solver> void invariants(Solver solver)
 { 
     const R tol=R{512}*Kokkos::epsilon_v<R>;
@@ -79,6 +93,8 @@ void contacts(const Exec&)
 /// @brief Supplies reversed wave bounds to exercise invalid-fan diagnostics.
 struct InvalidSpeeds {
     /// @brief Returns a lower bound larger than the upper bound.
+    /// @tparam R Scalar arithmetic type.
+    /// @return Inverted wave speed bounds `{1, -1}`.
     template<class R> KOKKOS_INLINE_FUNCTION r::WaveSpeeds<R> operator()(r::State<R>,r::State<R>,r::Vector<R>)const
     {return {R{1},R{-1}};}
 };
@@ -126,11 +142,16 @@ void eos(const Exec&)
 }
 
 /// @brief Evaluates identical-state fluxes inside a Kokkos kernel.
+/// @tparam R Scalar arithmetic type.
+/// @tparam Solver Riemann solver functor type.
+/// @tparam Output Writable device view of `r::Result<R>`.
 template<class R,class Solver,class Output>
 struct Batch {
-    Solver solver;Output out;
+    Solver solver; ///< Solver functor evaluated at each index.
+    Output out;    ///< Device output view receiving flux results.
 
     /// @brief Writes one flux result with an analytically known mass flux.
+    /// @param i Work-item index.
     KOKKOS_INLINE_FUNCTION void operator()(int i)const
     {
         const r::State<R> q{R{1},{static_cast<R>(0.5),static_cast<R>(0.2),0},R{1},static_cast<R>(2.5),Kokkos::sqrt(static_cast<R>(1.4))};
@@ -139,6 +160,10 @@ struct Batch {
 };
 
 /// @brief Runs a solver batch and checks status and mass flux after kernel completion.
+/// @tparam R Scalar arithmetic type.
+/// @tparam Solver Riemann solver functor type.
+/// @param exec Execution-space instance running the batch kernel.
+/// @param solver Riemann solver instance under test.
 template<class R,class Solver> void launch(const Exec& exec,Solver solver)
 {
     using View=Kokkos::View<r::Result<R>*,typename Exec::memory_space>;
@@ -150,6 +175,7 @@ template<class R,class Solver> void launch(const Exec& exec,Solver solver)
 }
 
 /// @brief Exercises device-callable solvers with float and double arithmetic.
+/// @param exec Execution-space instance running the batch kernels.
 void device(const Exec& exec)
 {
     launch<double>(exec,r::Rusanov{});launch<double>(exec,r::Hll<>{});
@@ -158,6 +184,9 @@ void device(const Exec& exec)
 }
 
 /// @brief Samples exact Sod density using an independently known star pressure and velocity.
+/// @param x Spatial coordinate in `[0, 1]`.
+/// @param t Simulation time (`t > 0`).
+/// @return Exact Sod density at `(x, t)`.
 double exact_sod(double x,double t)
 {
     constexpr double p=0.30313017805064685,u=0.9274526200489499,g=1.4;
@@ -171,6 +200,8 @@ double exact_sod(double x,double t)
 }
 
 /// @brief Evolves a Sod tube and checks positivity, density error and global conservation.
+/// @tparam Solver Riemann solver functor type.
+/// @param solver Riemann solver instance under test.
 template<class Solver> void sod_run(Solver solver)
 {
     constexpr int count=240;const double dx=1./count;
@@ -210,6 +241,9 @@ template<class Solver> void sod_run(Solver solver)
 void sod(const Exec&){sod_run(r::Rusanov{});sod_run(r::Hll<>{});sod_run(r::Hllc<>{});sod_run(r::Roe{1.4});}
 
 /// @brief Runs the selected flux case or the isolated invalid-gamma contract check.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc,char**argv)
 {
     // Keep the fatal case out of the default run of the successful cases.

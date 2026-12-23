@@ -1,5 +1,5 @@
+#include <harness/runner.hpp>
 #include <krona/flow/flux.hpp>
-#include <common/test_support.hpp>
 #include <krona/numerics/viscous/flux.hpp>
 #include <krona/numerics/riemann/types.hpp>
 #include <krona/transport/properties/properties.hpp>
@@ -17,12 +17,16 @@ using Vector=r::Vector<double>;
 using Flux=krona::flow::Flux<double>;
 
 /// @brief Checks that every independent stress component is zero.
+/// @param s Symmetric stress tensor under test.
 void zero_stress(v::SymmetricStress<double> s)
 {
     for(double value:{s.xx,s.yy,s.zz,s.xy,s.xz,s.yz})near(value,0.,0.,"zero stress");
 }
 
 /// @brief Compares all traction components with an independent vector reference.
+/// @param value Computed traction vector.
+/// @param reference Reference vector.
+/// @param tolerance Absolute tolerance per component.
 void vector_near(v::Traction<double> value,Vector reference,double tolerance=1.e-12)
 {
     near(value.x,reference.x,tolerance,"traction x");
@@ -119,6 +123,9 @@ void energy(const Exec&)
 using Matrix=std::array<std::array<double,3>,3>;
 
 /// @brief Rotates a vector with the independently supplied matrix.
+/// @param q Orthogonal rotation matrix.
+/// @param x Input vector.
+/// @return Rotated vector `q * x`.
 Vector rotate(const Matrix& q,Vector x)
 {
     return {q[0][0]*x.x+q[0][1]*x.y+q[0][2]*x.z,
@@ -127,6 +134,9 @@ Vector rotate(const Matrix& q,Vector x)
 }
 
 /// @brief Forms Q*A*Q^T as an independent tensor-rotation reference.
+/// @param q Orthogonal rotation matrix.
+/// @param a Input tensor.
+/// @return Rotated tensor `q * a * q^T`.
 Matrix rotate_tensor(const Matrix& q,const Matrix& a)
 {
     Matrix b{};
@@ -136,6 +146,8 @@ Matrix rotate_tensor(const Matrix& q,const Matrix& a)
 }
 
 /// @brief Converts matrix rows into velocity-component gradients.
+/// @param a Velocity gradient matrix.
+/// @return Strongly typed `VelocityGradient`.
 v::VelocityGradient<double> gradient(const Matrix& a)
 { return v::velocity_gradient<double>(Vector{a[0][0],a[0][1],a[0][2]},Vector{a[1][0],a[1][1],a[1][2]},Vector{a[2][0],a[2][1],a[2][2]}); }
 
@@ -232,11 +244,14 @@ void invalid(const Exec&)
 }
 
 /// @brief Evaluates viscous fluxes in a kernel with analytically predictable tractions.
+/// @tparam R Scalar arithmetic type.
+/// @tparam Output Writable device view of `v::Result<krona::flow::Flux<R>>`.
 template<class R,class Output>
 struct Batch {
-    Output output;
+    Output output; ///< Device output view receiving evaluated viscous fluxes.
 
     /// @brief Varies dilation and shear with the entry index before forming outward flux.
+    /// @param i Work-item index.
     KOKKOS_INLINE_FUNCTION void operator()(int i) const
     {
         v::VelocityGradient<R> g;g.du_dx=static_cast<R>(i)/R{10};g.du_dy=R{1}+static_cast<R>(i);
@@ -248,6 +263,8 @@ struct Batch {
 };
 
 /// @brief Compares completed device fluxes with analytic momentum and energy references.
+/// @tparam R Scalar arithmetic type.
+/// @param exec Execution-space instance running the batch kernel.
 template<class R> void batch(const Exec& exec)
 {
     using Output=Kokkos::View<v::Result<krona::flow::Flux<R>>*,typename Exec::memory_space>;
@@ -267,9 +284,13 @@ template<class R> void batch(const Exec& exec)
 }
 
 /// @brief Exercises viscous kernels in float and double precision.
+/// @param exec Execution-space instance running the batch kernels.
 void device(const Exec& exec){batch<float>(exec);batch<double>(exec);}
 
 /// @brief Runs the selected constitutive-law, flux or device case through the shared harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc,char** argv)
 {
     const std::array cases{

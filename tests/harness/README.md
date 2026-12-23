@@ -1,8 +1,6 @@
 # KRONA Test Harness
 
-Shared test infrastructure intended to replace the legacy `tests/common/` headers and duplicated per-directory `expect_failure.cmake` scripts incrementally.
-
-Legacy tests continue using `tests/common/` until each module is migrated.
+Shared test infrastructure used by every test suite in `tests/`.
 
 ## CMake Targets
 

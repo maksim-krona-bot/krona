@@ -44,16 +44,22 @@ pressure = 100000.0
 temperature = 300.0
 velocity = [650.0, 0.0, 0.0]
 ]=])
-set(iterations [=[
-[flow.pseudo_time]
+if(PRECISION_PROFILE STREQUAL "FP32")
+    set(pseudo_rel_tol 1e-5)
+    set(linear_rel_tol 1e-5)
+else()
+    set(pseudo_rel_tol 1e-10)
+    set(linear_rel_tol 1e-8)
+endif()
+set(iterations "[flow.pseudo_time]
 cfl = 1000.0
 iterations = 60
 absolute_tolerance = 1e-5
-relative_tolerance = 1e-10
+relative_tolerance = ${pseudo_rel_tol}
 
 [flow.linear_solver]
-relative_tolerance = 1e-8
-]=])
+relative_tolerance = ${linear_rel_tol}
+")
 file(WRITE "${TEST_DIR}/steady.toml"
     "${initial}\n[flow.pseudo_time]\nmaximum_iterations = 1\n")
 file(WRITE "${TEST_DIR}/transient.toml"

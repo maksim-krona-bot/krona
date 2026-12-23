@@ -104,7 +104,8 @@ void linear_case(const Exec& exec, int kind = 0, bool duplicate = false, bool em
     auto h = snapshot(field, exec);
 
     // Verify only the selected owned component changed before halo and boundary publication.
-    const double tolerance = std::is_same_v<Scalar, float> ? 2e-4 : (std::is_same_v<Storage, float> ? 2e-5 : 1e-8);
+    const double tolerance = (std::is_same_v<Scalar, float> || std::is_same_v<Real, float>) ? 2e-4
+                           : (std::is_same_v<Storage, float> ? 2e-5 : 1e-8);
     for (std::size_t i = 0; i < field.size(); ++i) {
         test::near(static_cast<double>(h(i, 0)), -77.0, 0.0, "another component was overwritten");
         test::near(static_cast<double>(h(i, 2)), -77.0, 0.0, "another component was overwritten");
@@ -149,15 +150,18 @@ void source_case(const Exec& exec) {
     boundary.finalize();
     check(solve_field(a, field.view().component(0), boundary, settings(), law, provider).converged, "source solve failed");
     const auto h = snapshot(field, exec);
+    const double sol_tol = std::is_same_v<Real, float> ? 2e-4 : 1e-8;
+    const double src_tol = std::is_same_v<Real, float> ? 2e-4 : 1e-10;
+    const double bal_tol = std::is_same_v<Real, float> ? 2e-3 : 1e-7;
     for (LocalIndex i = 0; i < f.host.n_own; ++i) {
         const double x = static_cast<double>(f.host.cell_centroid_x[static_cast<std::size_t>(i)]);
 
         // Exact discrete TPFA solution: the half-cell boundary stencil adds this 1/4 term.
-        test::near(h(static_cast<std::size_t>(i), 0), 0.75*(x*(f.total-x)+0.25), 1e-8, "wrong integrated source or boundary stencil");
+        test::near(h(static_cast<std::size_t>(i), 0), 0.75*(x*(f.total-x)+0.25), sol_tol, "wrong integrated source or boundary stencil");
     }
     const auto balance = td::DiffusionOperator(a.plan).balance(field.view().component(0), boundary, law, provider);
-    test::near(balance.source_integral, 6.0*f.total, 1e-10, "source density was not volume integrated");
-    test::near(balance.defect, 0.0, 1e-7, "source/boundary flux signs disagree");
+    test::near(balance.source_integral, 6.0*f.total, src_tol, "source density was not volume integrated");
+    test::near(balance.defect, 0.0, bal_tol, "source/boundary flux signs disagree");
 }
 
 /// @brief Checks harmonic distance-weighted coefficients against series resistance and global balance.
@@ -198,17 +202,19 @@ void variable_case(const Exec& exec) {
     check(solve_field(a, field.view().component(0), boundary, settings(), law).converged, "variable coefficient solve failed");
     double resistance = 0; for (int i = 0; i < f.total; ++i) resistance += width(i)*(i%2 == 0 ? 1.0 : 0.25);
     const auto h = snapshot(field, exec);
+    const double var_tol = std::is_same_v<Real, float> ? 2e-4 : 1e-9;
+    const double var_bal_tol = std::is_same_v<Real, float> ? 2e-4 : 1e-8;
     for (LocalIndex i = 0; i < f.host.n_own; ++i) {
         const int gid = f.first+i; double prefix = 0; for (int j = 0; j < gid; ++j) prefix += width(j)*(j%2 == 0 ? 1.0 : 0.25);
         const double expected = (prefix+0.5*width(gid)*(gid%2 == 0 ? 1.0 : 0.25))/resistance;
-        test::near(h(static_cast<std::size_t>(i), 0), expected, 1e-9, "harmonic cell coefficient violates series resistance");
+        test::near(h(static_cast<std::size_t>(i), 0), expected, var_tol, "harmonic cell coefficient violates series resistance");
     }
-    test::near(td::DiffusionOperator(a.plan).balance(field.view().component(0), boundary, law).defect, 0.0, 1e-8, "variable coefficient violates balance across MPI cuts");
+    test::near(td::DiffusionOperator(a.plan).balance(field.view().component(0), boundary, law).defect, 0.0, var_bal_tol, "variable coefficient violates balance across MPI cuts");
 
     // Explicit arithmetic interpolation is a distinct, supported numerical policy.
     const auto arithmetic = transport::IsotropicDiffusion{transport::InterpolatedCellCoefficient<decltype(coefficient), transport::ArithmeticCoefficient>{coefficient}};
     check(solve_field(a, field.view().component(0), boundary, settings(), arithmetic).converged, "arithmetic coefficient solve failed");
-    test::near(td::DiffusionOperator(a.plan).balance(field.view().component(0), boundary, arithmetic).defect, 0.0, 1e-8, "arithmetic coefficient is not conservative");
+    test::near(td::DiffusionOperator(a.plan).balance(field.view().component(0), boundary, arithmetic).defect, 0.0, var_bal_tol, "arithmetic coefficient is not conservative");
 }
 
 /// @brief Checks two scalar equations share topology while retaining separate fields and revisions.
@@ -246,10 +252,11 @@ void shared_case(const Exec& exec) {
     boundary_status_1.check();
     boundary_status_2.check();
     const auto h = snapshot(field, exec);
+    const double shared_tol = (std::is_same_v<Real, float> || std::is_same_v<SolverReal, float>) ? 2e-4 : 1e-8;
     for (LocalIndex i = 0; i < f.host.n_cells; ++i) {
         const auto j = static_cast<std::size_t>(i); const double x = static_cast<double>(f.host.cell_centroid_x[j]);
-        test::near(h(j, 0), 1+2*x, 1e-8, "first scalar publication failed");
-        test::near(h(j, 1), 3-0.5*x, 1e-8, "second scalar publication failed");
+        test::near(h(j, 0), 1+2*x, shared_tol, "first scalar publication failed");
+        test::near(h(j, 1), 3-0.5*x, shared_tol, "second scalar publication failed");
         test::near(h(j, 2), -77.0, 0.0, "group exchange touched another component");
     }
 
@@ -514,7 +521,8 @@ void residual_case_impl(const Exec& exec) {
         test::near(static_cast<double>(hr(i,0)),13.0,0.0,"residual touched another component");
         test::near(static_cast<double>(hr(i,2)),13.0,0.0,"residual touched another component");
         if(i < static_cast<std::size_t>(f.host.n_own))
-            test::near(static_cast<double>(hr(i,1)), 13 + hb(i,0) - hy(i,0), (sizeof(Storage) == sizeof(float) ? 2e-3 : 1e-10),
+            test::near(static_cast<double>(hr(i,1)), 13 + hb(i,0) - hy(i,0),
+                    ((sizeof(Storage) == sizeof(float) || sizeof(Real) == sizeof(float)) ? 2e-3 : 1e-10),
                     "matrix-free residual differs from b-A*phi or has incorrect volume/flux signs");
         else 
             test::near(static_cast<double>(hr(i,1)), 13.0, 0.0, "residual wrote a ghost/boundary slot");

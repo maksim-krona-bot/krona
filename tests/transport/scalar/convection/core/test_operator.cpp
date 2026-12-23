@@ -257,8 +257,8 @@ void equation(const Exec& exec, bool duplicate=false, bool empty_last=false, boo
         }
     }();
     NativeSystem<Storage> system(f,exec); ts::AssemblyStatus<Exec> status(exec);
-    constexpr bool float_storage = std::is_same_v<Storage, float>;
-    const double tolerance = float_storage ? 3.0e-4 : 3.0e-11;
+    constexpr bool single_precision = std::is_same_v<Storage, float> || std::is_same_v<Real, float>;
+    const double tolerance = single_precision ? 3.0e-4 : 3.0e-11;
 
     // Reverse flow so both physical boundaries act as inflow and outflow in turn.
     for(const Real velocity : {Real{3},Real{-3}}){

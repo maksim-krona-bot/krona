@@ -169,18 +169,18 @@ void darwish(const Exec& exec)
             LocalValues<double, 1> q; q.entries[0][0] = 1; q.entries[1][0] = 4;
             LocalGradients<double, 1> g; g.entries[0][0] = {2, 0, 0};
             const rec::LineSide<double> side{0, 1, {0.5, 0, 0}, {1, 0, 0}, 0.5};
-            result(0) = rec::evaluate_side(rec::Tvd{g, rec::tvd::Minmod{}}, side, q)[0];
-            result(1) = rec::evaluate_side(rec::Tvd{g, rec::tvd::VanLeer{}}, side, q)[0];
-            result(2) = rec::evaluate_side(rec::Tvd{g, rec::tvd::Superbee{}}, side, q)[0];
-            result(3) = rec::evaluate_side(rec::Linear{g}, side, q)[0];
+            result(0) = rec::evaluate_side<double>(rec::Tvd{g, rec::tvd::Minmod{}}, side, q)[0];
+            result(1) = rec::evaluate_side<double>(rec::Tvd{g, rec::tvd::VanLeer{}}, side, q)[0];
+            result(2) = rec::evaluate_side<double>(rec::Tvd{g, rec::tvd::Superbee{}}, side, q)[0];
+            result(3) = rec::evaluate_side<double>(rec::Linear{g}, side, q)[0];
             q.entries[1][0] = q.entries[0][0];
-            result(4) = rec::evaluate_side(rec::Tvd{g}, side, q)[0];
+            result(4) = rec::evaluate_side<double>(rec::Tvd{g}, side, q)[0];
             result(5) = rec::DarwishMoukalled{}(2.0, 3.0);
             q.entries[0][0] = 1.0/12; q.entries[1][0] = 1+1.0/12; g.entries[0][0] = {};
-            result(6) = rec::evaluate_side(rec::MusclKappa{g}, side, q)[0];
-            result(7) = rec::evaluate_side(rec::MusclKappa{g, 0.5}, side, q)[0];
+            result(6) = rec::evaluate_side<double>(rec::MusclKappa<decltype(g), double>{g}, side, q)[0];
+            result(7) = rec::evaluate_side<double>(rec::MusclKappa{g, 0.5}, side, q)[0];
             q.entries[0][0] = 0; q.entries[1][0] = 1;
-            result(8) = rec::evaluate_side(rec::MusclKappa{g, 0.5}, side, q)[0];
+            result(8) = rec::evaluate_side<double>(rec::MusclKappa{g, 0.5}, side, q)[0];
         });
     });
     const auto h = host_copy(result, exec);
@@ -231,14 +231,14 @@ void bounds(const Exec& exec)
     Kokkos::deep_copy(exec, q, h); Kokkos::deep_copy(exec, gx, 4.0); Kokkos::deep_copy(exec, gy, 0.0); Kokkos::deep_copy(exec, gz, 0.0);
     const auto packed = fields::pack(q);
     const auto gradients = rec::gradients(fields::pack(gx), fields::pack(gy), fields::pack(gz));
-    rec::compute_limiters_async(exec, packed, LineStencil{}, rec::PointChecks{rec::Linear{gradients}}, fields::pack(factor));
+    rec::compute_limiters_async<double>(exec, packed, LineStencil{}, rec::PointChecks{rec::Linear{gradients}}, fields::pack(factor));
 
     // Immediately consume on the same instance: there is deliberately no intermediate fence.
     const auto limited = rec::Limited{rec::Linear{gradients}, fields::pack(factor)};
     Kokkos::View<double*, Space> out("limited faces", 2);
     test::complete(exec, [&] {
         Kokkos::parallel_for("test/bounds", IndexPolicy(exec, 0, 2), KOKKOS_LAMBDA(std::size_t i) {
-            out(i) = rec::evaluate_side(limited, LineStencil{}.point(0, i), packed)[0];
+            out(i) = rec::evaluate_side<double>(limited, LineStencil{}.point(0, i), packed)[0];
         });
     });
     const auto hf = host_copy(factor, exec), ho = host_copy(out, exec);
@@ -247,24 +247,24 @@ void bounds(const Exec& exec)
 
     // Equal neighbour values must suppress a nonzero proposed slope.
     Kokkos::deep_copy(exec, q, 0.5);
-    rec::compute_limiters_async(exec, packed, LineStencil{}, rec::PointChecks{rec::Linear{gradients}}, fields::pack(factor));
+    rec::compute_limiters_async<double>(exec, packed, LineStencil{}, rec::PointChecks{rec::Linear{gradients}}, fields::pack(factor));
     test::near(host_copy(factor, exec)(0), 0.0, 0.0, "extremum limiter");
 
     // A large common value must not pollute the small increments used for limiting.
     h(0) = 1e12; h(1) = 1e12-0.125; h(2) = 1e12+0.125;
     Kokkos::deep_copy(exec, q, h); Kokkos::deep_copy(exec, gx, 0.6);
-    rec::compute_limiters_async(exec, packed, LineStencil{}, rec::PointChecks{rec::Linear{gradients}}, fields::pack(factor));
+    rec::compute_limiters_async<double>(exec, packed, LineStencil{}, rec::PointChecks{rec::Linear{gradients}}, fields::pack(factor));
     test::near(host_copy(factor, exec)(0), 5.0/12, 1e-15, "large constant offset polluted limiter increments");
 
     // A slope ratio of 0.5 gives psi = 2/3. The highest point has a raw
     // line increment of -1/6 and a limited transverse increment of 16/3.
     h(0) = 0.5; h(1) = 0; h(2) = 1;
     Kokkos::deep_copy(exec, q, h); Kokkos::deep_copy(exec, gx, 0.375); Kokkos::deep_copy(exec, gy, 4.0);
-    rec::compute_limiters_async(exec, packed, SkewStencil{}, rec::PointChecks{rec::Tvd{gradients}, 3}, fields::pack(factor));
+    rec::compute_limiters_async<double>(exec, packed, SkewStencil{}, rec::PointChecks{rec::Tvd{gradients}, 3}, fields::pack(factor));
     const auto limited_tvd = rec::Limited{rec::Tvd{gradients}, fields::pack(factor)};
     test::complete(exec, [&] {
         Kokkos::parallel_for("test/bounded_skew_tvd", IndexPolicy(exec, 0, 2), KOKKOS_LAMBDA(std::size_t i) {
-            out(i) = rec::evaluate_side(limited_tvd, SkewStencil{}.point(0, i), packed)[0];
+            out(i) = rec::evaluate_side<double>(limited_tvd, SkewStencil{}.point(0, i), packed)[0];
         });
     });
     const auto skew = host_copy(out, exec);
@@ -386,11 +386,11 @@ void quick(const Exec& exec)
             for (std::size_t j = 0; j < 4; ++j) { const double x = static_cast<double>(j)-1; q.entries[j][0] = x*x+1.0/12; }
             const auto right = rec::cell_average_quick_stencil(Kokkos::Array<std::size_t, 3>{3, 2, 1},
                 Kokkos::Array<double, 3>{2, 1, 0}, Kokkos::Array<double, 3>{1.0/12, 1.0/12, 1.0/12}, 0.5);
-            const auto pair = rec::evaluate_pair(rec::Quick{}, rec::SidePair{averaged, right}, q);
+            const auto pair = rec::evaluate_pair<double>(rec::Quick{}, rec::SidePair{averaged, right}, q);
             out(0) = pair.left[0]; out(1) = pair.right[0];
-            out(2) = rec::evaluate_side(rec::Quick{}, point, q)[0];
+            out(2) = rec::evaluate_side<double>(rec::Quick{}, point, q)[0];
             for (std::size_t j = 0; j < 4; ++j) q.entries[j][0] -= 1.0/12;
-            out(3) = rec::evaluate_side(rec::Quick{}, point, q)[0];
+            out(3) = rec::evaluate_side<double>(rec::Quick{}, point, q)[0];
         });
 
         // Nonuniform adjacent cells; transformed coordinates test dimensional scaling and translation.
@@ -406,7 +406,7 @@ void quick(const Exec& exec)
                     q.entries[j][0] = 2+3*x[j]+4*(x[j]*x[j]+width[j]*width[j]/12);
                 }
                 const auto stencil = rec::cell_average_quick_stencil(Kokkos::Array<std::size_t, 3>{0, 1, 2}, centres, moments, scale*12.9);
-                out(4+k) = rec::evaluate_side(rec::Quick{}, stencil, q)[0];
+                out(4+k) = rec::evaluate_side<double>(rec::Quick{}, stencil, q)[0];
             });
         }
     });
@@ -475,17 +475,17 @@ void quadratic(const Exec& exec)
                 -3+0.5*centre.x+4*centre.y+0.3*centre.z, 0.5-0.7*centre.x+0.3*centre.y-centre.z};
             const Tensor hessian{{2, 4, -1, 0.5, -0.7, 0.3}}, moments{moment};
             const auto formula = rec::Quadratic{g, hessian, moments};
-            out(0) = rec::evaluate_side(formula, rec::PointSide<double>{0, target-centre}, q)[0]-polynomial(target);
+            out(0) = rec::evaluate_side<double>(formula, rec::PointSide<double>{0, target-centre}, q)[0]-polynomial(target);
 
             // Both unlimited and limited polynomials must retain the same cell average.
             double limited_average = 0, unlimited_average = 0;
             for (std::size_t i = 0; i < 8; ++i) {
                 const rec::PointSide<double> side{0, positions[i]-centre};
-                unlimited_average += rec::evaluate_side(formula, side, q)[0]/8;
-                limited_average += rec::evaluate_side(rec::Limited{formula, Factor{0.3}}, side, q)[0]/8;
+                unlimited_average += rec::evaluate_side<double>(formula, side, q)[0]/8;
+                limited_average += rec::evaluate_side<double>(rec::Limited{formula, Factor{0.3}}, side, q)[0]/8;
             }
             out(1) = unlimited_average-average; out(2) = limited_average-average;
-            out(3) = rec::evaluate_side(rec::Limited{formula, Factor{0}}, rec::PointSide<double>{0, target-centre}, q)[0]-average;
+            out(3) = rec::evaluate_side<double>(rec::Limited{formula, Factor{0}}, rec::PointSide<double>{0, target-centre}, q)[0]-average;
         });
     });
     const auto h = host_copy(out, exec);

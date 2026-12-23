@@ -83,7 +83,7 @@ void corrected_case(const Exec& exec,bool mixed=false,bool skew=true)
     halo::Exchange<Storage,Exec> gradient_halo(m,a.mesh.halo_plan(),comm,32,exec);
     gradient_halo.add_field(gradients.view());gradient_halo.prepare();gradient_halo.exchange();
     const auto g=gradients.create_host_buffer();Kokkos::deep_copy(exec,g,gradients.view().kokkos_view());exec.fence("test gradients ready");
-    const double tolerance=sizeof(Storage) == sizeof(float)?3e-5:2e-11;
+    const double tolerance=(sizeof(Storage)==sizeof(float)||sizeof(Real)==sizeof(float))?3e-5:2e-11;
     for(LocalIndex i=0;i<f.host.n_cells;++i) {
         test::near(static_cast<double>(g(i,0)),0.7,tolerance,"affine gradient x including ghosts");
         test::near(static_cast<double>(g(i,1)),-1.1,tolerance,"affine gradient y including ghosts");
@@ -99,7 +99,7 @@ void corrected_case(const Exec& exec,bool mixed=false,bool skew=true)
     (void)status.check();
     const auto hr=copy_view(residual,exec),hu=copy_view(uncorrected,exec);
     double local_error=0;
-    for(std::size_t i=0;i<hr.extent(0);++i)test::near(hr(i),7.0,tolerance,"corrected affine residual or untouched tail");
+    for(std::size_t i=0;i<hr.extent(0);++i)test::near(static_cast<double>(hr(i)),7.0,tolerance,"corrected affine residual or untouched tail");
     for(LocalIndex i=0;i<f.host.n_own;++i)local_error=std::max(local_error,std::abs(double(hu(i))));
     double global_error=0;mpi::check(MPI_Allreduce(&local_error,&global_error,1,MPI_DOUBLE,MPI_MAX,comm.native()),"uncorrected error");
 
@@ -183,9 +183,11 @@ void corrected_weights(const Exec& exec)
     }
     check(non_midpoint,"gradient interpolation test lacks non-midpoint faces");
     const auto h=copy_view(output,exec);double local=0,global=0;
-    for(LocalIndex i=0;i<f.host.n_own;++i){test::near(h(i),expected[static_cast<std::size_t>(i)],1e-11,"wrong gradient weights or owner/neighbour correction sign");local+=h(i);}
+    const double weight_tol=std::is_same_v<Real,float>?3e-5:1e-11;
+    const double balance_tol=std::is_same_v<Real,float>?3e-4:1e-10;
+    for(LocalIndex i=0;i<f.host.n_own;++i){test::near(static_cast<double>(h(i)),expected[static_cast<std::size_t>(i)],weight_tol,"wrong gradient weights or owner/neighbour correction sign");local+=h(i);}
     mpi::check(MPI_Allreduce(&local,&global,1,MPI_DOUBLE,MPI_SUM,comm.native()),"correction conservation");
-    test::near(global,0.0,1e-10*comm.size(),"internal correction is not conservative across ranks");
+    test::near(global,0.0,balance_tol*comm.size(),"internal correction is not conservative across ranks");
 
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::BsrMatrix<double,Exec> blocks(a.assembly.pattern(),3);
     linalg::Vector<double,Exec> rhs(matrix.distribution()),block_rhs(blocks.distribution());
@@ -262,7 +264,9 @@ void corrected_iterations(const Exec& exec)
     Kokkos::deep_copy(exec,base_rhs,Kokkos::subview(rhs.read(exec),Kokkos::ALL(),0));rhs.commit();
     linalg::Solver<decltype(matrix)> linear(matrix,settings());
     double error=1;int iterations=0;
-    for(;iterations<60&&error>2e-9;++iterations) {
+    const double target_error=std::is_same_v<Real,float>?3e-5:2e-9;
+    const double balance_tol=std::is_same_v<Real,float>?3e-4:1e-7;
+    for(;iterations<60&&error>target_error;++iterations) {
         krona::boundary::scalar::Status<Exec> boundary_status_2(exec);
         boundary_status_2.begin_async();
         field_halo.exchange();boundary.apply_async(field.view(), boundary_status_2,law,correction);
@@ -280,7 +284,7 @@ void corrected_iterations(const Exec& exec)
         mpi::check(MPI_Allreduce(&local,&error,1,MPI_DOUBLE,MPI_MAX,comm.native()),"outer error");
         check(matrix.revision()==revision,"outer correction iterations rebuilt the matrix");
     }
-    check(iterations>1&&error<=2e-9,"nonorthogonal outer iterations did not converge to affine solution");
+    check(iterations>1&&error<=target_error,"nonorthogonal outer iterations did not converge to affine solution");
 
     // The convenience solver also accepts one frozen-gradient corrected solve.
     krona::boundary::scalar::Status<Exec> boundary_status_3(exec);
@@ -289,7 +293,7 @@ void corrected_iterations(const Exec& exec)
     boundary_status_3.check();
     gradient.apply_async(field.view(),gradients.view());gradient_halo.exchange();
     check(solve_field(a,phi,boundary,settings(),law,ts::UniformSource<Real>{0},correction).converged,"corrected rebuilt solve failed");
-    test::near(diffusion.balance(phi,boundary,law,ts::UniformSource<Real>{0},correction).defect,0.0,1e-7,"corrected rebuilt balance");
+    test::near(diffusion.balance(phi,boundary,law,ts::UniformSource<Real>{0},correction).defect,0.0,balance_tol,"corrected rebuilt balance");
 }
 
 /// @brief Triggers invalid cached metrics, invalid gradients or correction-dependent relations.

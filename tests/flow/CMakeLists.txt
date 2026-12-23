@@ -18,6 +18,7 @@ if(TARGET krona_flow_solver AND KRONA_LINALG_BACKEND STREQUAL "TRILINOS")
             "-DAPP=$<TARGET_FILE:krona_flow_solver>"
             "-DFIXTURE=$<TARGET_FILE:krona_test_flow_application_fixture>"
             "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/transient_application"
+            "-DPRECISION_PROFILE=${KRONA_PRECISION_PROFILE}"
             "-DMPIEXEC_EXECUTABLE=${MPIEXEC_EXECUTABLE}"
             "-DMPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}"
             "-DMPIEXEC_PREFLAGS=${MPIEXEC_PREFLAGS}"

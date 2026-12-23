@@ -199,7 +199,7 @@ void run_case(const Exec& exec, bool skew, bool mixed = false, bool empty = fals
     // Compare the direct residual with an independent b-A*phi row evaluation.
     const auto result = host_snapshot(exec, residual);
     const auto field = host_snapshot(exec, phi);
-    const double tolerance = std::is_same_v<Storage, float> ? 2e-4 : 2e-11;
+    const double tolerance = (std::is_same_v<Storage, float> || std::is_same_v<Real, float>) ? 2e-4 : 2e-11;
     for (std::size_t row = 0; row < system.owned; ++row) {
         double action = static_cast<double>(rhs(row));
         for (auto k = system.offsets[row]; k < system.offsets[row+1]; ++k)

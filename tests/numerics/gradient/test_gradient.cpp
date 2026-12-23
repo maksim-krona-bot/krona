@@ -1,4 +1,4 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/fields/field_storage.hpp>
 #include <krona/halo/exchange.hpp>
@@ -27,17 +27,29 @@ constexpr std::array schemes{gradient::Scheme::GreenGaussCell,
                             gradient::Scheme::LeastSquaresFace};
 
 /// @brief Applies the fixture's optional affine skew and coordinate scale.
+/// @param x Reference x-coordinate.
+/// @param y Reference y-coordinate.
+/// @param z Reference z-coordinate.
+/// @param skew True to apply the affine shear transformation.
+/// @param scale Uniform coordinate scaling factor.
+/// @return Transformed 3D coordinate.
 Vec point(double x, double y, double z, bool skew, double scale)
 { return {scale * (x + (skew ? 0.3*y : 0)), scale * (y + (skew ? 0.2*z : 0)), scale*z}; }
 
 /// @brief Stores analytic mesh metrics and the connectivity needed by gradient schemes.
 struct Fixture {
-    MeshPart mesh;
-    MeshAuxConnectivity connectivity;
-    MeshAuxGeometry geometry;
+    MeshPart mesh;                   ///< Host mesh part with analytic cell and face metrics.
+    MeshAuxConnectivity connectivity; ///< Cell-to-face incidence table.
+    MeshAuxGeometry geometry;        ///< Auxiliary interpolation weights and cell-distance vectors.
 };
 
 /// @brief Builds two affine hexahedra with optional skew, unequal widths and MPI ownership.
+/// @param rank Calling MPI rank.
+/// @param ranks Total MPI rank count (`1` or `2`).
+/// @param unequal True to double the width of the second cell.
+/// @param skew True to apply the affine shear transformation.
+/// @param scale Uniform coordinate scaling factor.
+/// @return Populated mesh, connectivity, and auxiliary geometry fixture.
 Fixture fixture(int rank = 0, int ranks = 1, bool unequal = false, bool skew = false, double scale = 1)
 {
     Fixture result;
@@ -126,6 +138,18 @@ Fixture fixture(int rank = 0, int ranks = 1, bool unequal = false, bool skew = f
 }
 
 /// @brief Checks exact affine/constant gradients, output ranges and optional MPI exchange.
+/// @tparam T Stored field scalar type.
+/// @tparam N Number of scalar components per cell.
+/// @tparam Layout Kokkos layout for input and output fields.
+/// @tparam Coefficient Least-squares coefficient precision.
+/// @tparam Accumulator Accumulation precision used inside gradient kernels.
+/// @param exec Execution-space instance running the operator and halo exchanges.
+/// @param data Synthetic mesh fixture.
+/// @param options Gradient operator options.
+/// @param constant True to test a constant field instead of an affine field.
+/// @param ranges True to test split owned-cell range application.
+/// @param distributed True to exchange ghost values and gradients across MPI ranks.
+/// @param use_geometry True to pass auxiliary geometry views to the operator.
 template<class T, int N, class Layout, class Coefficient = krona::GeometryReal,
          class Accumulator = krona::AccumulationReal>
 void numerical(const Exec& exec, Fixture data, gradient::Options options, bool constant = false,
@@ -213,6 +237,7 @@ void numerical(const Exec& exec, Fixture data, gradient::Options options, bool c
 }
 
 /// @brief Checks zero gradients for constant fields with every supported scheme.
+/// @param exec Execution-space instance running the checks.
 void constant_case(const Exec& exec)
 {
     for (const auto scheme : schemes)
@@ -220,6 +245,7 @@ void constant_case(const Exec& exec)
 }
 
 /// @brief Checks exact multicomponent affine gradients on skewed cells.
+/// @param exec Execution-space instance running the checks.
 void affine_case(const Exec& exec)
 {
     for (const auto scheme : schemes)
@@ -227,6 +253,7 @@ void affine_case(const Exec& exec)
 }
 
 /// @brief Checks unequal-cell weights and least-squares operation without auxiliary metrics.
+/// @param exec Execution-space instance running the checks.
 void weighted_case(const Exec& exec)
 {
     for (const auto scheme : schemes) {
@@ -238,6 +265,7 @@ void weighted_case(const Exec& exec)
 }
 
 /// @brief Checks AoS fields, arbitrary strided component mappings and independent subranges.
+/// @param exec Execution-space instance running the checks.
 void layouts_case(const Exec& exec)
 {
     for (const auto scheme : schemes)
@@ -353,10 +381,12 @@ void layouts_case(const Exec& exec)
 }
 
 /// @brief Checks that split owned-cell ranges reproduce a full gradient application.
+/// @param exec Execution-space instance running the checks.
 void range_case(const Exec& exec)
 { for (const auto scheme : schemes) numerical<double, 1, Kokkos::LayoutLeft>(exec, fixture(), {.scheme=scheme}, false, true); }
 
 /// @brief Checks affine gradients at very small and large mesh scales without auxiliary metrics.
+/// @param exec Execution-space instance running the checks.
 void scale_case(const Exec& exec)
 {
     for (const double scale : {1.0e-9, 1.0e9})
@@ -364,6 +394,7 @@ void scale_case(const Exec& exec)
 }
 
 /// @brief Varies field, coefficient and accumulation precision across supported schemes.
+/// @param exec Execution-space instance running the checks.
 void precision_case(const Exec& exec)
 {
     for (const auto scheme : schemes) {
@@ -385,6 +416,7 @@ void precision_case(const Exec& exec)
 }
 
 /// @brief Checks a cell with ninety incident faces instead of a small fixed neighbour count.
+/// @param exec Execution-space instance running the checks.
 void degree_case(const Exec& exec)
 {
     auto data = fixture();
@@ -408,6 +440,7 @@ void degree_case(const Exec& exec)
 }
 
 /// @brief Checks valid empty plans and zero-length outputs for every gradient scheme.
+/// @param exec Execution-space instance running the checks.
 void empty_case(const Exec& exec)
 {
     Fixture data; data.mesh.faces_grouped = true;
@@ -417,6 +450,7 @@ void empty_case(const Exec& exec)
 }
 
 /// @brief Checks value and gradient halo exchange on a two-rank skewed mesh.
+/// @param exec Execution-space instance running the checks.
 void distributed_case(const Exec& exec)
 {
     int rank = 0, ranks = 0;
@@ -429,6 +463,7 @@ void distributed_case(const Exec& exec)
 }
 
 /// @brief Collapses z offsets to trigger rejection of a rank-deficient 3D stencil.
+/// @param exec Execution-space instance running the check.
 void singular_case(const Exec& exec)
 {
     auto data = fixture();
@@ -440,6 +475,9 @@ void singular_case(const Exec& exec)
 } // namespace
 
 /// @brief Runs numerical cases; CMake isolates the expected singular-stencil failure.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     constexpr std::array cases{Case{"constant", constant_case}, Case{"affine", affine_case},

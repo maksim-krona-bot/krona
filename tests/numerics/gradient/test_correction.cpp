@@ -1,4 +1,4 @@
-#include <common/test_support.hpp>
+#include <harness/runner.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/halo/exchange.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
@@ -16,12 +16,24 @@ using Space = typename Exec::memory_space;
 using PolicySize = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
 
 /// @brief Supplies the minimal owner and displacement fields for boundary adaptation.
-struct BoundaryContext { int owner; double tx, ty, tz; };
+struct BoundaryContext {
+    int owner;  ///< Owner cell index.
+    double tx;  ///< Tangential displacement x-component.
+    double ty;  ///< Tangential displacement y-component.
+    double tz;  ///< Tangential displacement z-component.
+};
 
 /// @brief Supplies endpoint indices and an asymmetric owner interpolation weight.
-struct InteriorContext { int owner, neighbour; double owner_weight; };
- 
+struct InteriorContext {
+    int owner;           ///< Owner cell index.
+    int neighbour;       ///< Neighbour cell index.
+    double owner_weight; ///< Weight applied to the owner cell gradient.
+};
+
 /// @brief Initializes two distinct gradients so interpolation and axis errors are visible.
+/// @tparam View Writable rank-2 gradient view type.
+/// @param exec Execution-space instance running the initialization kernel.
+/// @param g Target gradient view of shape `[2, 3]`.
 template<class View>
 void initialize_pair(const Exec& exec, View g)
 {
@@ -33,6 +45,7 @@ void initialize_pair(const Exec& exec, View g)
 }
 
 /// @brief Checks owner-gradient projection, context adaptation and displacement reversal.
+/// @param exec Execution-space instance running the checks.
 void boundary(const Exec& exec)
 {
     Kokkos::View<double*[3], Kokkos::LayoutRight, Space> data("correction/g", 2);
@@ -63,6 +76,7 @@ void boundary(const Exec& exec)
 }
 
 /// @brief Checks weighted interior projection, endpoint weights and orientation reversal.
+/// @param exec Execution-space instance running the checks.
 void interior(const Exec& exec)
 {
     fields::FieldStorage<double, 3, Exec> storage("grad", 2, fields::FieldLocation::Custom, exec);
@@ -91,6 +105,8 @@ void interior(const Exec& exec)
 }
 
 /// @brief Checks component selection, const access and native strides for one field layout.
+/// @tparam Layout Kokkos layout (`LayoutLeft` or `LayoutRight`) for the gradient field.
+/// @param exec Execution-space instance running the checks.
 template<class Layout>
 void layout_case(const Exec& exec)
 {
@@ -120,16 +136,20 @@ void layout_case(const Exec& exec)
 }
 
 /// @brief Runs correction descriptor checks for both SoA and AoS storage.
+/// @param exec Execution-space instance running the checks.
 void layouts(const Exec& exec) { layout_case<Kokkos::LayoutLeft>(exec); layout_case<Kokkos::LayoutRight>(exec); }
 
 /// @brief Supplies analytic cell gradients without allocating a field.
 struct AnalyticGradients {
     /// @brief Returns a cell-dependent vector to expose interpolation errors.
+    /// @param cell Cell index.
+    /// @return Synthetic gradient vector for `cell`.
     KOKKOS_INLINE_FUNCTION Kokkos::Array<double, 3> operator()(std::size_t cell) const
     { return {static_cast<double>(cell)+1.0, 2.0, -1.0}; }
 };
 
 /// @brief Checks custom callable gradients and the storage-free zero-correction policy.
+/// @param exec Execution-space instance running the checks.
 void custom(const Exec& exec)
 {
     const gradient::GradientCorrection correction{AnalyticGradients{}};
@@ -152,6 +172,7 @@ void custom(const Exec& exec)
 }
 
 /// @brief Checks mixed component precision, minimum extent and empty gradient adapters.
+/// @param exec Execution-space instance running the checks.
 void extents(const Exec& exec)
 {
     Kokkos::View<float*, Space> x("correction/x", 2);
@@ -182,6 +203,7 @@ void extents(const Exec& exec)
 }
 
 /// @brief Checks that correction kernels consume ghost gradients after an actual MPI exchange.
+/// @param exec Execution-space instance running the halo exchange and consumer kernel.
 void distributed(const Exec& exec)
 {
     const auto comm = krona::mpi::CommView::world();
@@ -226,6 +248,7 @@ void reject_short(const Exec&)
 }
 
 /// @brief Rejects selecting a second scalar gradient from a single-gradient field.
+/// @param exec Execution-space instance constructing the field storage.
 void reject_component(const Exec& exec)
 {
     fields::FieldStorage<double, 3, Exec> storage("gradient", 1, fields::FieldLocation::Custom, exec);
@@ -234,6 +257,9 @@ void reject_component(const Exec& exec)
 } // namespace
 
 /// @brief Runs correction cases or one isolated expected-failure case.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     if (argc == 2 && std::string_view{argv[1]}.starts_with("reject_")) {

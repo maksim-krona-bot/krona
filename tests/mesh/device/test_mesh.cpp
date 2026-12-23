@@ -1,4 +1,5 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 #include "mesh_fixture.hpp"
 
 #include <krona/mesh/device/aux_storage.hpp>
@@ -21,18 +22,24 @@ using Memory = typename Exec::memory_space;
 namespace validation = krona::mesh::device::validation;
 
 /// @brief Compares every transferred element, including enums and CSR offsets.
+/// @tparam View Kokkos view type readable from `Exec`.
+/// @tparam T Element value type stored in `expected`.
+/// @param exec Execution-space instance used to snapshot `view`.
+/// @param view Device or host view to inspect.
+/// @param expected Reference values copied into `view`.
+/// @param message Short description printed on failure.
 template <class View, class T>
 void expect_transferred(const Exec& exec, View view, const std::vector<T>& expected, const char* message) {
     equal(view.extent(0), expected.size(), message);
     if (expected.empty())
         return;
-    auto host = Kokkos::create_mirror(Kokkos::WithoutInitializing, view);
-    complete(exec, [&] { Kokkos::deep_copy(exec, host, view); });
+    const auto host = host_snapshot(exec, view);
     for (std::size_t i = 0; i < expected.size(); ++i)
         check(host(i) == expected[i], message);
 }
 
 /// @brief Independent masks expose exactly their selected groups.
+/// @param exec Execution-space instance passed to mesh storage.
 void selection(const Exec& exec) {
     const auto source = make_mesh();
     MeshStorage<> metadata(source, {.data = MeshData::None}, exec);
@@ -65,6 +72,7 @@ void selection(const Exec& exec) {
 }
 
 /// @brief Kernels read geometry and distinguish owned cells from ghost copies.
+/// @param exec Execution-space instance launching the kernels.
 void geometry(const Exec& exec) {
     const auto source = make_mesh();
     MeshStorage<> storage(source, {.data = MeshData::All}, exec);
@@ -111,6 +119,7 @@ void geometry(const Exec& exec) {
 }
 
 /// @brief CPU views borrow arrays; non-HostSpace storage survives source destruction.
+/// @param exec Execution-space instance launching the kernel.
 void ownership(const Exec& exec) {
     auto source = std::make_unique<MeshPart>(make_mesh());
     MeshStorage<> storage(*source, {.data = MeshData::All}, exec);
@@ -142,6 +151,7 @@ void ownership(const Exec& exec) {
 }
 
 /// @brief Host peer segments align with execution-space gather/scatter maps.
+/// @param exec Execution-space instance launching the kernel.
 void halo_plan(const Exec& exec) {
     const auto source = make_mesh();
     MeshStorage<> storage(source, {.data = MeshData::Halo}, exec);
@@ -170,6 +180,7 @@ void halo_plan(const Exec& exec) {
 }
 
 /// @brief Optional CSR rows and metrics remain independent of the base view.
+/// @param exec Execution-space instance launching the kernels.
 void auxiliary(const Exec& exec) {
     const auto source = make_mesh();
     krona::mesh::host::MeshAuxConnectivity cache;
@@ -215,6 +226,7 @@ void auxiliary(const Exec& exec) {
 }
 
 /// @brief Selected groups remain ready on a rank with no local entities.
+/// @param exec Execution-space instance launching the reduction.
 void empty(const Exec& exec) {
     const MeshPart source;
     MeshStorage<> storage(source, {.data = MeshData::All}, exec);
@@ -237,6 +249,7 @@ void empty(const Exec& exec) {
 }
 
 /// @brief Every selected base array preserves its complete payload.
+/// @param exec Execution-space instance used to snapshot transferred views.
 void transfer(const Exec& exec) {
     auto source = make_mesh();
     // Translation preserves the mesh while making coordinate components distinct.
@@ -305,6 +318,7 @@ void transfer(const Exec& exec) {
 }
 
 /// @brief Explicit aux subsets preserve data and the CPU/GPU ownership contract.
+/// @param exec Execution-space instance used to snapshot transferred views.
 void auxiliary_contracts(const Exec& exec) {
     using krona::mesh::AuxConnType;
     using krona::mesh::AuxGeomType;
@@ -398,6 +412,7 @@ void auxiliary_contracts(const Exec& exec) {
 }
 
 /// @brief Validation rejects malformed data before unsafe incidence gathers.
+/// @param exec Execution-space instance executing the validation kernels.
 void validation_cases(const Exec& exec) {
     const auto source = make_mesh();
     MeshStorage<> defaults(source, {}, exec);
@@ -474,6 +489,7 @@ void validation_cases(const Exec& exec) {
 }
 
 /// @brief Halo metadata, index ranges, and duplicate destinations are separate checks.
+/// @param exec Execution-space instance executing the validation kernels.
 void halo_validation(const Exec& exec) {
     const auto source = make_mesh();
     MeshStorage<> storage(source, {.data = MeshData::Halo}, exec);
@@ -519,6 +535,10 @@ void halo_validation(const Exec& exec) {
 
 } // namespace
 
+/// @brief Runs the device mesh storage and validation suite through the shared harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     const std::array cases{
         Case{"selection", selection},         Case{"geometry", geometry},

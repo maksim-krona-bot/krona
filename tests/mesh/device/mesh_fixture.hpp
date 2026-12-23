@@ -8,7 +8,8 @@
 namespace krona::test {
 
 /// @brief Creates a synthetic rank-0 snapshot: two owned tetrahedra and one ghost.
-/// Rank metadata describes two partitions; tests do not perform communication.
+/// @details Rank metadata describes two partitions; tests do not perform communication.
+/// @return Synthetic host `MeshPart` populated with analytic geometry and a one-peer halo plan.
 inline mesh::host::MeshPart make_mesh() {
     using mesh::CellType;
     mesh::host::MeshPart m;

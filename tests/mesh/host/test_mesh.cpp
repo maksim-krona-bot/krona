@@ -1,5 +1,5 @@
 #include "fixtures.hpp"
-#include "common/test_common_host_only.hpp"
+#include <harness/host_runner.hpp>
 
 #include <krona/mesh/host/aux_connectivity.hpp>
 #include <krona/mesh/host/aux_geometry.hpp>
@@ -36,11 +36,18 @@ using krona::test::host::near;
 constexpr double tolerance = 256 * static_cast<double>(std::numeric_limits<GeometryReal>::epsilon());
 
 /// @brief Compares a small analytic reference using the configured geometry precision.
+/// @param actual Computed value produced by the test.
+/// @param expected Analytic reference value.
+/// @param message Short description printed on failure.
 void close(double actual, double expected, std::string_view message) {
     near(actual, expected, tolerance * std::max(1.0, std::abs(expected)), message);
 }
 
 /// @brief Extracts one CSR row for order-sensitive reference comparisons.
+/// @param offsets CSR offset array of length at least `index + 2`.
+/// @param values Flat CSR payload array.
+/// @param index Row index to extract.
+/// @return Copy of the entries in row `index`.
 std::vector<LocalIndex> row(const std::vector<std::size_t>& offsets, const std::vector<LocalIndex>& values,
                             std::size_t index) {
     return {values.begin() + static_cast<std::ptrdiff_t>(offsets[index]),
@@ -48,6 +55,8 @@ std::vector<LocalIndex> row(const std::vector<std::size_t>& offsets, const std::
 }
 
 /// @brief Sends cell identities through the actual halo maps and checks remote slot matching.
+/// @param mesh Local mesh part supplying halo tables and global cell IDs.
+/// @param comm Communicator shared across all ranks.
 void check_halo(const host::MeshPart& mesh, mpi::CommView comm) {
     std::vector<int> counts(static_cast<std::size_t>(comm.size()), 0);
     for (std::size_t p = 0; p < mesh.nb_ranks.size(); ++p)
@@ -71,6 +80,9 @@ void check_halo(const host::MeshPart& mesh, mpi::CommView comm) {
 }
 
 /// @brief Checks a migrated three-cube chain against geometry and ownership formulas.
+/// @param mesh Local mesh part to verify.
+/// @param comm Communicator shared across all ranks.
+/// @param rotate Matches the cyclic destination shift used during migration.
 void check_chain(const host::MeshPart& mesh, mpi::CommView comm, bool rotate = true) {
     equal(mesh.n_cells_g, std::uint64_t{3}, "Migration preserves global cell count");
     equal(mesh.n_nodes_g, std::uint64_t{16}, "Migration preserves global source nodes");
@@ -132,6 +144,7 @@ void check_chain(const host::MeshPart& mesh, mpi::CommView comm, bool rotate = t
 }
 
 /// @brief Checks exact distributed face counts, patch labels and the symmetric chain graph.
+/// @param comm Communicator shared across all ranks.
 void topology(mpi::CommView comm) {
     const auto input = fixture::chain(comm);
     const auto result = host::build_faces(input, comm);
@@ -168,6 +181,7 @@ void topology(mpi::CommView comm) {
 }
 
 /// @brief Forces many matching rounds and compares them with the default batch layout.
+/// @param comm Communicator shared across all ranks.
 void batching(mpi::CommView comm) {
     const auto input = fixture::chain(comm);
     const auto ordinary = host::build_faces(input, comm);
@@ -184,6 +198,7 @@ void batching(mpi::CommView comm) {
 }
 
 /// @brief Confirms that missing labels preserve exterior faces without creating a patch.
+/// @param comm Communicator shared across all ranks.
 void unlabelled(mpi::CommView comm) {
     auto part = fixture::migrate(fixture::chain(comm, 3, false), comm);
     (void)host::compute_mesh_geometry(part, comm);
@@ -196,6 +211,7 @@ void unlabelled(mpi::CommView comm) {
 }
 
 /// @brief Moves cells between ranks and checks ghosts, coordinates and actual halo exchanges.
+/// @param comm Communicator shared across all ranks.
 void migration(mpi::CommView comm) {
     auto part = fixture::migrate(fixture::chain(comm), comm);
     check(!part.faces_grouped && part.cell_volume.empty(), "Migration leaves grouping and metrics explicit");
@@ -212,6 +228,7 @@ void migration(mpi::CommView comm) {
 }
 
 /// @brief Migrates explicit unequal ownership with all input payloads initially on rank zero.
+/// @param comm Communicator shared across all ranks.
 void unequal_ownership(mpi::CommView comm) {
     host::MigrationSource input;
     std::vector<host::FaceRecord> faces;
@@ -238,6 +255,7 @@ void unequal_ownership(mpi::CommView comm) {
 }
 
 /// @brief Checks analytic volume and centroids for every supported volume-cell type.
+/// @param comm Communicator shared across all ranks.
 void geometry(mpi::CommView comm) {
     auto part = fixture::migrate(fixture::mixed(comm), comm);
     const auto stats = host::compute_mesh_geometry(part, comm);
@@ -267,6 +285,7 @@ void geometry(mpi::CommView comm) {
 }
 
 /// @brief Separates tiny physical measures from translation-sensitive centroid arithmetic.
+/// @param comm Communicator shared across all ranks.
 void geometry_scales(mpi::CommView comm) {
     for (const double scale : {1.0e-6, 0.5}) {
         auto raw = fixture::chain(comm);
@@ -288,6 +307,7 @@ void geometry_scales(mpi::CommView comm) {
 }
 
 /// @brief Verifies NONE, Hilbert, RCM and explicit permutations preserve all entity references.
+/// @param comm Communicator shared across all ranks.
 void reordering(mpi::CommView comm) {
     const auto original = fixture::prepared_chain(comm);
     constexpr std::array<host::ReorderMethod, 3> methods{
@@ -313,6 +333,7 @@ void reordering(mpi::CommView comm) {
 }
 
 /// @brief Checks optional CSR contents using independent set-based incidence queries.
+/// @param comm Communicator shared across all ranks.
 void auxiliary_connectivity(mpi::CommView comm) {
     const auto part = fixture::prepared_chain(comm);
     auto only = host::build_aux_connectivity(part, AuxConnType::CellCellsByNode);
@@ -362,6 +383,7 @@ void auxiliary_connectivity(mpi::CommView comm) {
 }
 
 /// @brief Checks orthogonal distance, interpolation and nonorthogonality formulas independently.
+/// @param comm Communicator shared across all ranks.
 void auxiliary_geometry(mpi::CommView comm) {
     const auto part = fixture::prepared_chain(comm);
     auto aux = host::build_aux_geometry(part, AuxGeomType::All);
@@ -401,6 +423,7 @@ void auxiliary_geometry(mpi::CommView comm) {
 }
 
 /// @brief Propagates one wall seed across rank interfaces and checks unreachable reporting.
+/// @param comm Communicator shared across all ranks.
 void wall_distance(mpi::CommView comm) {
     const auto part = fixture::prepared_chain(comm);
     host::MeshAuxConnectivity connectivity;
@@ -424,6 +447,7 @@ void wall_distance(mpi::CommView comm) {
 }
 
 /// @brief Extrudes connected QUAD/TRI inputs in horizontal and rotated physical planes.
+/// @param comm Communicator shared across all ranks.
 void extrusion(mpi::CommView comm) {
     for (const bool tilted : {false, true}) {
         auto input = fixture::planar(comm, tilted);
@@ -457,6 +481,7 @@ void extrusion(mpi::CommView comm) {
 }
 
 /// @brief Runs the full host pipeline on an empty global mesh and empty auxiliary tables.
+/// @param comm Communicator shared across all ranks.
 void empty(mpi::CommView comm) {
     auto input = fixture::distribute(comm, {}, {}, {});
     auto part = fixture::migrate(std::move(input), comm);
@@ -477,6 +502,7 @@ void empty(mpi::CommView comm) {
 }
 
 /// @brief Rejects three volume cells matched to the same geometric facets.
+/// @param comm Communicator shared across all ranks.
 void reject_nonmanifold(mpi::CommView comm) {
     auto input = fixture::chain(comm, 3, false);
     const std::array<GlobalIndex, 8> nodes{0, 4, 5, 1, 3, 7, 6, 2};
@@ -488,6 +514,7 @@ void reject_nonmanifold(mpi::CommView comm) {
 }
 
 /// @brief Rejects a boundary label attached to a shared interior face.
+/// @param comm Communicator shared across all ranks.
 void reject_internal_boundary(mpi::CommView comm) {
     auto input = fixture::chain(comm);
     if (comm.rank() == 0) {
@@ -499,6 +526,7 @@ void reject_internal_boundary(mpi::CommView comm) {
 }
 
 /// @brief Rejects an inverted tetrahedron during actual host metric integration.
+/// @param comm Communicator shared across all ranks.
 void reject_inverted(mpi::CommView comm) {
     auto input = fixture::mixed(comm);
     if (comm.rank() == 0)
@@ -517,6 +545,7 @@ void reject_permutation(mpi::CommView) {
 }
 
 /// @brief Rejects a halo receive that points into the owned-cell prefix.
+/// @param comm Communicator shared across all ranks.
 void reject_halo(mpi::CommView comm) {
     auto part = fixture::prepared_chain(comm);
     part.recv_ghost_local[0] = 0;
@@ -527,6 +556,9 @@ void reject_halo(mpi::CommView comm) {
 } // namespace
 
 /// @brief Runs healthy cases by default and explicit fatal-contract cases by name.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the host test harness.
 int main(int argc, char** argv) {
     constexpr std::array cases{Case{"topology", topology},
                                Case{"batching", batching},

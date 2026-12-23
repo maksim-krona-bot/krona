@@ -17,6 +17,10 @@ namespace host = krona::mesh::host;
 using Block = distribution::BlockDistribution<GlobalIndex>;
 
 /// @brief Appends one input element without calling a production topology builder.
+/// @tparam T Contiguous range of global node IDs describing the element connectivity.
+/// @param table Element table receiving the new record.
+/// @param type Element cell type.
+/// @param nodes Global node IDs for the element in input winding order.
 template <class T> void append(host::ElementTable& table, mesh::CellType type, const T& nodes) {
     table.types.push_back(type);
     table.node_ids.insert(table.node_ids.end(), nodes.begin(), nodes.end());
@@ -24,6 +28,12 @@ template <class T> void append(host::ElementTable& table, mesh::CellType type, c
 }
 
 /// @brief Creates balanced import ownership for independently supplied global input arrays.
+/// @param comm Communicator defining the import rank layout.
+/// @param cells Global element connectivity table.
+/// @param points Global node coordinates.
+/// @param boundary Global boundary element table and labels.
+/// @param patches Optional patch metadata copied onto the resulting raw mesh.
+/// @return Rank-local raw mesh slice owning its block-distributed entities.
 inline host::RawMesh distribute(mpi::CommView comm, const host::ElementTable& cells,
                                 std::span<const std::array<GeometryReal, 3>> points,
                                 const host::BoundaryTable& boundary, std::vector<host::Patch> patches = {}) {
@@ -55,6 +65,8 @@ inline host::RawMesh distribute(mpi::CommView comm, const host::ElementTable& ce
 }
 
 /// @brief Returns the analytic coordinate of a node in a row of unit hexahedra.
+/// @param node Global node index in the unit-cube chain.
+/// @return Three-dimensional coordinate of `node`.
 inline std::array<GeometryReal, 3> chain_point(GlobalIndex node) {
     constexpr std::array<std::array<GeometryReal, 2>, 4> yz{{{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
     const auto& p = yz[static_cast<std::size_t>(node % 4)];
@@ -62,6 +74,10 @@ inline std::array<GeometryReal, 3> chain_point(GlobalIndex node) {
 }
 
 /// @brief Creates a labelled chain of unit cubes with analytically known face neighbours.
+/// @param comm Communicator defining the import rank layout.
+/// @param count Number of unit hexahedra in the chain.
+/// @param labelled When true, attaches sparse boundary IDs and patch metadata to exterior faces.
+/// @return Block-distributed raw mesh representing the cube chain.
 inline host::RawMesh chain(mpi::CommView comm, GlobalIndex count = 3, bool labelled = true) {
     host::ElementTable cells;
     host::BoundaryTable boundary;
@@ -94,6 +110,8 @@ inline host::RawMesh chain(mpi::CommView comm, GlobalIndex count = 3, bool label
 }
 
 /// @brief Creates isolated TET, PYRA, PRISM and HEXA cells with exact reference measures.
+/// @param comm Communicator defining the import rank layout.
+/// @return Block-distributed raw mesh containing one cell of each supported volume type.
 inline host::RawMesh mixed(mpi::CommView comm) {
     const std::array<std::vector<std::array<GeometryReal, 3>>, 4> shapes{
         {{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}}},
@@ -115,6 +133,9 @@ inline host::RawMesh mixed(mpi::CommView comm) {
 }
 
 /// @brief Creates a connected planar QUAD/TRI pair with five labelled boundary edges.
+/// @param comm Communicator defining the import rank layout.
+/// @param tilted When true, places the surface in the plane `x = 2` in 3D physical space.
+/// @return Block-distributed planar raw mesh ready for extrusion tests.
 inline host::RawMesh planar(mpi::CommView comm, bool tilted = false) {
     host::ElementTable cells;
     append(cells, mesh::CellType::QUAD, std::array<GlobalIndex, 4>{0, 1, 2, 3});
@@ -138,6 +159,10 @@ inline host::RawMesh planar(mpi::CommView comm, bool tilted = false) {
 }
 
 /// @brief Builds a solver snapshot with caller-selected destinations and no partitioner dependency.
+/// @param source Import raw mesh to migrate.
+/// @param comm Communicator shared across all ranks.
+/// @param rotate When true, shifts destination ranks cyclically by one.
+/// @return Migrated local mesh part with ghosts and halo maps.
 inline host::MeshPart migrate(host::RawMesh source, mpi::CommView comm, bool rotate = true) {
     auto topology = host::build_faces(source, comm);
     std::vector<int> targets(source.cells.size());
@@ -149,6 +174,8 @@ inline host::MeshPart migrate(host::RawMesh source, mpi::CommView comm, bool rot
 }
 
 /// @brief Completes metrics and face grouping before validation or auxiliary construction.
+/// @param comm Communicator shared across all ranks.
+/// @return Migrated, geometrically populated, and reordered three-cube chain.
 inline host::MeshPart prepared_chain(mpi::CommView comm) {
     auto result = migrate(chain(comm), comm);
     (void)host::compute_mesh_geometry(result, comm);

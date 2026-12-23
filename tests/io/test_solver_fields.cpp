@@ -1,4 +1,4 @@
-#include "common/test_common_host_only.hpp"
+#include <harness/host_runner.hpp>
 #include "mesh/host/fixtures.hpp"
 
 #include <krona/io/solver_fields/hdf5.hpp>
@@ -25,6 +25,9 @@ using krona::test::host::equal;
 using krona::mesh::host::MeshPart;
 using fields::Location;
 
+/// @brief Creates a fresh shared temporary directory on rank 0 and broadcasts its path.
+/// @param comm Communicator synchronizing creation across all ranks.
+/// @return Path to the newly created test directory.
 std::filesystem::path test_directory(mpi::CommView comm) {
     std::int64_t stamp = 0;
     if (comm.rank() == 0)
@@ -39,10 +42,13 @@ std::filesystem::path test_directory(mpi::CommView comm) {
 
 /// @brief Uses cell IDs and face facets to detect swaps between blocks, rows and components.
 struct FieldValues {
-    std::vector<double> velocity;
-    std::vector<std::int64_t> ids;
-    std::vector<float> extended;
+    std::vector<double> velocity;    ///< Owned-cell 3-component velocity values.
+    std::vector<std::int64_t> ids;   ///< Owned-cell global IDs.
+    std::vector<float> extended;     ///< Extended scalar array covering cells followed by boundary faces.
 
+    /// @brief Populates deterministic values from the block layout and local mesh IDs.
+    /// @param mesh Local mesh part providing global cell IDs and boundary ownership.
+    /// @param layout Block layout providing the block index.
     FieldValues(const MeshPart& mesh, const mesh_io::BlockLayout& layout)
         : velocity(static_cast<std::size_t>(mesh.n_own) * 3),
           ids(static_cast<std::size_t>(mesh.n_own)),
@@ -63,6 +69,8 @@ struct FieldValues {
     }
 };
 
+/// @brief Exports and re-imports solver fields across reversed MPI rank ordering.
+/// @param comm Communicator shared by all participating ranks.
 void roundtrip(mpi::CommView comm) {
     const auto directory = test_directory(comm);
     const auto mesh_path = directory / "mesh.h5";
@@ -128,6 +136,7 @@ void roundtrip(mpi::CommView comm) {
 
 } // namespace
 
+/// @brief Runs the solver-fields HDF5 round-trip suite through the host test harness.
 int main(int argc, char** argv) {
     const std::array cases{Case{"roundtrip", roundtrip}};
     return krona::test::host::run(argc, argv, "solver_fields", cases);

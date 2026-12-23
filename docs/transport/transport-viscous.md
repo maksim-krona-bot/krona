@@ -110,5 +110,3 @@ Use `add_inner_residual_async()` / `add_inner_jacobian_async()` with a half-open
 | `status.check()` | Copies flags, fences the execution instance, and aborts via `mpi::require` on error. |
 
 Wrap submissions in one `begin_async()` → `add_*_async()` → `check()` batch on the same execution instance (using `vi::AssemblyStatus<Exec>` or a shared `diagnostics::Status` containing `vi::DiagnosticGroup`). Failed batches are not rolled back.
-
-See [SOLVER-FLOW.md](../solvers/solver-flow.md) for gradient preparation and pseudo-time iteration, and [FLOW-APPLICATION.md](../solvers/flow-application.md) for configuration.

@@ -1,7 +1,5 @@
 #include "driver.hpp"
 #include "cli.hpp"
-#include "initial_field.hpp"
-#include "source.hpp"
 #include "velocity.hpp"
 
 #include <krona/boundary/scalar/tabulated_config.hpp>
@@ -14,11 +12,11 @@
 #include <krona/solvers/scalar/solver.hpp>
 #include <krona/toml_config/file.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
+#include <krona/transport/scalar/source/providers.hpp>
 
 #include "../field_snapshot.hpp"
 #include "../krona.hpp"
 
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -28,8 +26,8 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
-#include <vector>
 
 namespace krona::apps::scalar_transport {
 namespace {
@@ -43,19 +41,17 @@ namespace field_io = io::solver_fields;
 
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
-using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
 using Clock = std::chrono::steady_clock;
 
 void broadcast_options(Options& options, mpi::CommView comm) {
-    std::array settings{static_cast<int>(options.problem), static_cast<int>(options.verbosity)};
-    mpi::broadcast(comm, std::span{settings});
+    auto verbosity = static_cast<int>(options.verbosity);
+    mpi::broadcast(comm, verbosity);
     toml_config::broadcast(options.mesh, comm);
     toml_config::broadcast(options.config, comm);
     toml_config::broadcast(options.boundary, comm);
     toml_config::broadcast(options.output_directory, comm);
     toml_config::broadcast(options.field, comm);
-    options.problem = static_cast<Case>(settings[0]);
-    options.verbosity = static_cast<Verbosity>(settings[1]);
+    options.verbosity = static_cast<Verbosity>(verbosity);
 }
 
 linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
@@ -76,82 +72,15 @@ linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
     return options;
 }
 
-/// @brief Copies the owned field for output or final analytic error diagnostics.
+/// @brief Stages the numerical field on the host and writes its owned values.
 template<class Field>
-void report_solution(const Options& options, const ts::Configuration& config, const mesh::host::MeshPart& host,
-                     Field owned_field, std::span<const AdvectionCellIntervals> intervals,
-                     field_io::Step step, const std::filesystem::path& output_path,
-                     const io::solver_mesh::BlockLayout& block,
-                     bool final_step, mpi::CommView comm) {
-    const bool exact_available = has_analytic_solution(options.problem);
-    if (output_path.empty() && !(exact_available && final_step)) return;
-
+void write_solution(std::string_view name, Field owned_field, field_io::Step step,
+                    const std::filesystem::path& output_path,
+                    const io::solver_mesh::BlockLayout& block, mpi::CommView comm) {
     const auto values = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, owned_field);
-    const auto count = values.extent(0);
-    std::vector<double> exact, error;
-
-    if (exact_available) {
-        const double diffusivity = config.diffusion_enabled ? config.diffusion/config.density : 0;
-        const bool check_bounds = final_step && options.problem == Case::discontinuous_advection;
-        exact.resize(count);
-        error.resize(count);
-        double squared = 0, volume = 0, maximum = 0;
-        double minimum_value = std::numeric_limits<double>::infinity();
-        double maximum_value = -std::numeric_limits<double>::infinity();
-        double transition_volume = 0;
-        for (std::size_t i = 0; i < count; ++i) {
-            exact[i] = is_axial_advection(options.problem)
-                ? advection_cell_average(options.problem, intervals[i], step.time)
-                : analytic_solution(options.problem, static_cast<double>(host.cell_centroid_x[i]),
-                    static_cast<double>(host.cell_centroid_y[i]), static_cast<double>(host.cell_centroid_z[i]),
-                    step.time, diffusivity);
-            const double value = static_cast<double>(values(i));
-            error[i] = value - exact[i];
-            const double cell_volume = static_cast<double>(host.cell_volume[i]);
-            if (final_step) {
-                squared += cell_volume*error[i]*error[i];
-                volume += cell_volume;
-                maximum = std::max(maximum, std::abs(error[i]));
-            }
-            if (check_bounds) {
-                minimum_value = std::min(minimum_value, value);
-                maximum_value = std::max(maximum_value, value);
-                if (value > 0.1 && value < 0.9) transition_volume += cell_volume;
-            }
-        }
-        if (final_step) {
-            const double global_squared = mpi::allreduce<mpi::Reduction::sum>(comm, squared);
-            const double global_volume = mpi::allreduce<mpi::Reduction::sum>(comm, volume);
-            const double global_maximum = mpi::allreduce<mpi::Reduction::max>(comm, maximum);
-            if (comm.rank() == 0)
-                std::fprintf(stderr, "KRONA scalar_transport: analytic error at t=%.8g: RMS=%.8g, Linf=%.8g\n",
-                    step.time, std::sqrt(global_squared/global_volume), global_maximum);
-
-            if (check_bounds) {
-                const double minimum = mpi::allreduce<mpi::Reduction::min>(comm, minimum_value);
-                const double peak = mpi::allreduce<mpi::Reduction::max>(comm, maximum_value);
-                const double transition = mpi::allreduce<mpi::Reduction::sum>(comm, transition_volume);
-                if (comm.rank() == 0)
-                    std::fprintf(stderr, "KRONA scalar_transport: pulse bounds: min=%.8g, max=%.8g, "
-                        "undershoot=%.8g, overshoot=%.8g, transition_volume_percent=%.8g\n",
-                        minimum, peak, std::max(0.0, -minimum), std::max(0.0, peak - 1.0),
-                        100.0 * transition / global_volume);
-            }
-        }
-    }
-    if (output_path.empty()) return;
-
-    const std::string exact_name = config.field + "_exact";
-    const std::string error_name = config.field + "_error";
-    const std::size_t field_count = exact_available ? 3 : 1;
-    const std::span<const typename Field::non_const_value_type> solution{values.data(), count};
-    constexpr auto cells = field_io::Location::OwnedCells;
-    const std::array output{
-        field_io::WriteField{config.field, cells, 1, solution},
-        field_io::WriteField{exact_name, cells, 1, std::span<const double>{exact}},
-        field_io::WriteField{error_name, cells, 1, std::span<const double>{error}},
-    };
-    field_io::export_fields_hdf5(output_path, block, comm, step, std::span{output}.first(field_count));
+    const std::span<const typename Field::non_const_value_type> solution{values.data(), values.extent(0)};
+    const std::array output{field_io::WriteField{name, field_io::Location::OwnedCells, 1, solution}};
+    field_io::export_fields_hdf5(output_path, block, comm, step, output);
 }
 
 int solve(const Options& options, mpi::CommView comm) {
@@ -175,16 +104,9 @@ int solve(const Options& options, mpi::CommView comm) {
                  (!config.diffusion_enabled || (std::isfinite(diffusion_coefficient) && diffusion_coefficient > 0)),
                  "Scalar transport: physics or step controls are unrepresentable in ComputeReal");
 
-    if (options.problem != Case::custom) {
-        mpi::require(!steady && config.source == 0, "Scalar transport: analytic cases require transient, source-free transport");
-        mpi::require(options.problem != Case::diffusion || (!config.convection_enabled && config.diffusion_enabled),
-                     "Scalar transport: diffusion case requires diffusion only");
-        mpi::require(options.problem != Case::gaussian || config.convection_enabled,
-                     "Scalar transport: gaussian case requires convection");
-        mpi::require(!is_axial_advection(options.problem) ||
-                         (config.convection_enabled && !config.diffusion_enabled),
-                     "Scalar transport: advection pulse cases require convection only");
-    }
+    mpi::require(std::abs(config.source) <= std::numeric_limits<Real>::max(),
+                 "Scalar transport: source is unrepresentable");
+    const ts::UniformSource<Real> source{static_cast<Real>(config.source)};
 
     const Exec exec;
     io::solver_mesh::BlockLayout block;
@@ -228,7 +150,8 @@ int solve(const Options& options, mpi::CommView comm) {
     boundary.finalize();
 
     const auto law = transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{diffusion_coefficient}};
-    const auto flux = make_mass_flux(options.problem, density, boundary.catalog());
+    const auto flux = make_mass_flux(exec, config.velocity, density, boundary.catalog(),
+                                    m.sizes.n_inner_faces, m.sizes.n_faces);
 
     const auto field_size = config.needs_boundary_samples() ? boundary.required_field_size() : cells;
     const auto location = config.needs_boundary_samples() ? fields::FieldLocation::CellExtnd : fields::FieldLocation::Cell;
@@ -236,9 +159,6 @@ int solve(const Options& options, mpi::CommView comm) {
     
     const auto q = phi.view().component(0);
     const auto q_owned = Kokkos::subview(q, std::pair<std::size_t, std::size_t>{0, owned});
-    const auto problem = options.problem;
-    std::vector<AdvectionCellIntervals> intervals;
-    if (is_axial_advection(problem)) intervals = advection_cell_intervals(host);
 
     const auto& initial = config.initial;
     field_io::Step initial_step;
@@ -250,24 +170,13 @@ int solve(const Options& options, mpi::CommView comm) {
         initial_step = read_initial_snapshot<StorageReal>(initial.snapshot, block, comm, fields);
         Kokkos::deep_copy(exec, q_owned, values);
         exec.fence("scalar transport: initial snapshot ready");
-    } else if (initial.value) {
-        mpi::require(std::isfinite(*initial.value) && std::abs(*initial.value) <= std::numeric_limits<StorageReal>::max(),
-                     "Scalar transport: initial value is unrepresentable");
-        Kokkos::deep_copy(exec, q_owned, static_cast<StorageReal>(*initial.value));
-    } else if (is_axial_advection(problem)) {
-        auto averages = Kokkos::create_mirror(q_owned);
-        for (std::size_t i = 0; i < owned; ++i)
-            averages(i) = static_cast<StorageReal>(advection_cell_average(problem, intervals[i], 0));
-        Kokkos::deep_copy(exec, q_owned, averages);
-        exec.fence("scalar transport: initial averages ready");
     } else {
-        Kokkos::parallel_for("scalar_transport/initial_field", Policy(exec, 0, owned), KOKKOS_LAMBDA(std::size_t i) {
-            q(i) = static_cast<StorageReal>(initial_field(problem,
-                static_cast<Real>(m.geometry.cell_centroid_x(i)), static_cast<Real>(m.geometry.cell_centroid_y(i)),
-                static_cast<Real>(m.geometry.cell_centroid_z(i))));
-        });
+        const auto value = initial.value.value_or(0.0);
+        mpi::require(std::isfinite(value) && std::abs(value) <= std::numeric_limits<StorageReal>::max(),
+                     "Scalar transport: initial value is unrepresentable");
+        Kokkos::deep_copy(exec, q_owned, static_cast<StorageReal>(value));
     }
-    
+
     scalar_solver::Options solver_config;
     solver_config.convection = config.convection_enabled;
     solver_config.diffusion = config.diffusion_enabled;
@@ -305,7 +214,6 @@ int solve(const Options& options, mpi::CommView comm) {
     const bool periodic = !steady && config.output.every > 0;
     const double dt = steady ? 0 : static_cast<double>(static_cast<Real>(config.time_step));
     for (int step = 0; step < steps; ++step) {
-        const auto source = make_source(problem, m, solver.next_time(), static_cast<Real>(config.source));
         const auto result = steady ? solver.solve_steady(boundary, flux, law, source)
                                    : solver.advance(boundary, flux, law, mass, source);
         time = result.time;
@@ -321,14 +229,10 @@ int solve(const Options& options, mpi::CommView comm) {
         const bool final_step = step + 1 == steps;
         const bool write = write_output &&
             (final_step || (periodic && accepted % static_cast<std::uint64_t>(config.output.every) == 0));
-        if (write || (final_step && has_analytic_solution(problem))) {
-            std::filesystem::path output_path;
-            if (write) {
-                const auto name = periodic ? "step_" + std::to_string(accepted) + ".h5" : "scalar.h5";
-                output_path = output_directory / name;
-            }
+        if (write) {
+            const auto name = periodic ? "step_" + std::to_string(accepted) + ".h5" : "scalar.h5";
             const field_io::Step saved{steady ? 0 : accepted, static_cast<double>(time), dt};
-            report_solution(options, config, host, q_owned, intervals, saved, output_path, block, final_step, comm);
+            write_solution(config.field, q_owned, saved, output_directory / name, block, comm);
         }
     }
 

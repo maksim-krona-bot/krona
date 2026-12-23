@@ -9,7 +9,7 @@ patch_id = 0
 name = "inlet"
 [boundary_condition.scalar.phi]
 type = "FIXED_VALUE"                                    # Prescribes the scalar at the face.
-value = "examples/transport/scalar/diffusion/inlet.csv"
+value = "inlet.csv"
 
 [[boundary_condition]]
 patch_id = 1

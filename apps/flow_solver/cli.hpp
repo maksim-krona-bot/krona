@@ -9,14 +9,12 @@ inline constexpr char program[] = "krona_flow_solver";
 
 enum class Verbosity : int { quiet, summary, detailed };
 enum class CliAction : int { run, help, error };
-enum class Case : int { custom, channel };
 
 struct Options {
     std::string mesh;
     std::string config;
     std::string boundary;
     std::string output_directory;
-    Case problem = Case::custom;
     Verbosity verbosity = Verbosity::quiet;
 };
 

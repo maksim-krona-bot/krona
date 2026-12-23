@@ -4,10 +4,12 @@
 #include <krona/numerics/gradient/types.hpp>
 #include <krona/mpi/communicator.hpp>
 
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace krona::transport::scalar {
 
@@ -65,6 +67,12 @@ struct TrilinosLinearOptions {
     int preconditioner_update_every = 1;          ///< Number of matrix updates between numerical preconditioner refreshes (`>= 1`).
 };
 
+/// @brief Prescribed uniform advection velocity and impermeable boundaries.
+struct VelocityOptions {
+    std::array<double, 3> value{};                ///< Cartesian velocity components.
+    std::vector<std::string> impermeable_patches; ///< Names of patches with zero convective mass flux.
+};
+
 /// @brief Settings passed to the application's linear solver.
 struct LinearOptions {
     std::string method = "GMRES";              ///< Linear solver name.
@@ -81,6 +89,7 @@ struct LinearOptions {
 struct Configuration {
     std::string field;                                  ///< Name of the scalar field being solved.
     InitialOptions initial;                             ///< Uniform starting value or snapshot path.
+    VelocityOptions velocity;                           ///< Prescribed velocity and impermeable patch names.
     double density = 1;                                 ///< Uniform density used for cell masses and face mass fluxes.
     double diffusion = 0.01;                            ///< Coefficient Gamma in the diffusive flux.
     double source = 0;                                  ///< Configured source per unit cell volume.

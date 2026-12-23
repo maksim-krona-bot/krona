@@ -15,8 +15,6 @@ void usage(std::FILE* stream) noexcept {
                "\n"
                "Options:\n"
                "  --field=<name>             Select a scalar (default: phi).\n"
-               "  --case=<name>              C++ setup: custom, diffusion, gaussian, smooth_advection,\n"
-               "                             discontinuous_advection, transverse_advection (default: custom).\n"
                "  --outdir=<dir>             Override the HDF5 output directory from TOML.\n"
                "  -v, --verbose              Summary diagnostics.\n"
                "  -vv                        Step and iteration diagnostics.\n"
@@ -49,7 +47,6 @@ void usage(std::FILE* stream) noexcept {
     int positional_count = 0;
     bool positional_only = false;
     bool field_seen = false;
-    bool case_seen = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view token{argv[i]};
 
@@ -78,12 +75,12 @@ void usage(std::FILE* stream) noexcept {
             const auto equal = token.find('=');
             const auto name = token.substr(0, equal);
 
-            if (name != "--field" && name != "--outdir" && name != "--case") {
+            if (name != "--field" && name != "--outdir") {
                 fail("Unknown option", token);
                 return result;
             }
 
-            if ((name == "--field" && field_seen) || (name == "--case" && case_seen) ||
+            if ((name == "--field" && field_seen) ||
                 (name == "--outdir" && !result.options.output_directory.empty())) {
                 fail("Duplicate option", name);
                 return result;
@@ -108,22 +105,8 @@ void usage(std::FILE* stream) noexcept {
             if (name == "--field") {
                 field_seen = true;
                 result.options.field = value;
-            } else if (name == "--outdir") {
-                result.options.output_directory = value;
             } else {
-                case_seen = true;
-                if (value == "custom") result.options.problem = Case::custom;
-                else if (value == "diffusion") result.options.problem = Case::diffusion;
-                else if (value == "gaussian") result.options.problem = Case::gaussian;
-                else if (value == "smooth_advection") result.options.problem = Case::smooth_advection;
-                else if (value == "discontinuous_advection") result.options.problem = Case::discontinuous_advection;
-                else if (value == "transverse_advection") result.options.problem = Case::transverse_advection;
-                else {
-                    fail("Invalid case; expected custom, diffusion, gaussian, smooth_advection, "
-                         "discontinuous_advection or transverse_advection",
-                         value);
-                    return result;
-                }
+                result.options.output_directory = value;
             }
             continue;
         }

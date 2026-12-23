@@ -87,7 +87,7 @@ rhs.commit();
 
 With [solvers::scalar::Solver](../../solvers/solver-scalar.md), pass your provider as the last argument to `solve_steady(boundary, flux, law, source)` or `advance(boundary, flux, law, mass, source)`. The solver evaluates it once when assembling the base RHS (using `next_time()` for transient steps and `0` for steady solves).
 
-In `krona_scalar_transport`, set `[scalars.<field>.source].value` for a uniform source. For a custom space- or time-dependent source with `--case custom`, edit `source_density()` in [apps/scalar_transport/source.hpp](../../../apps/scalar_transport/source.hpp) and rebuild (see [TRANSPORT-SCALAR.md](transport-scalar.md)).
+In `krona_scalar_transport`, set `[scalars.<field>.source].value` for a uniform source. Use the C++ solver interface above for a custom source provider.
 
 ## 4. Completion and diagnostics
 

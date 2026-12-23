@@ -1,36 +1,14 @@
 #pragma once
 
-#include "cli.hpp"
 #include "../field_snapshot.hpp"
 
 #include <krona/flow/primitive.hpp>
 #include <krona/solvers/flow/initial_state.hpp>
 
-#include <Kokkos_MathematicalFunctions.hpp>
-
 #include <array>
 #include <limits>
 
 namespace krona::apps::flow_solver {
-
-/// @brief Defines the initial primitive field at an owned cell centre.
-template<class Real>
-struct InitialField {
-    Case problem;
-    flow::Primitive<Real, true> reference;
-
-    KOKKOS_INLINE_FUNCTION auto operator()(Real x, Real /*y*/, Real /*z*/) const {
-        auto state = reference;
-        if (problem == Case::channel) {
-            // A pressure perturbation inside the example's unit-length channel.
-            const Real coordinate = (x - Real{1} / Real{2}) * Real{8};
-            state.pressure *= Real{1} + Kokkos::exp(-coordinate * coordinate) / Real{20};
-        }
-
-        // Customize Case::custom here to use other spatial initial conditions.
-        return state;
-    }
-};
 
 /// @brief Loads owned primitives and reconstructs both flow state packs with the current EOS.
 /// @tparam Exec Execution space used by the state fields.

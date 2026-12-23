@@ -42,14 +42,13 @@ using Real = ComputeReal;
 using Gas = thermodynamics::IdealGas<Real>;
 
 void broadcast_options(Options& options, mpi::CommView comm) {
-    std::array settings{static_cast<int>(options.problem), static_cast<int>(options.verbosity)};
-    mpi::broadcast(comm, std::span{settings});
+    auto verbosity = static_cast<int>(options.verbosity);
+    mpi::broadcast(comm, verbosity);
     toml_config::broadcast(options.mesh, comm);
     toml_config::broadcast(options.config, comm);
     toml_config::broadcast(options.boundary, comm);
     toml_config::broadcast(options.output_directory, comm);
-    options.problem = static_cast<Case>(settings[0]);
-    options.verbosity = static_cast<Verbosity>(settings[1]);
+    options.verbosity = static_cast<Verbosity>(verbosity);
 }
 
 linalg::SolverOptions linear_options(const ct::LinearOptions& input) {
@@ -196,13 +195,8 @@ int solve(const Options& options, mpi::CommView comm) {
             {compute_value(initial.velocity[0], invalid), compute_value(initial.velocity[1], invalid),
              compute_value(initial.velocity[2], invalid)},
             compute_value(initial.temperature, invalid)};
-        const InitialField<Real> sample{options.problem, reference};
-        const auto centroids = mesh_view.geometry;
-        fs::initialize_from_primitive(exec, conserved, primitives, gas, KOKKOS_LAMBDA(std::size_t index) {
-            return sample(static_cast<Real>(centroids.cell_centroid_x(index)),
-                          static_cast<Real>(centroids.cell_centroid_y(index)),
-                          static_cast<Real>(centroids.cell_centroid_z(index)));
-        });
+        fs::initialize_from_primitive(exec, conserved, primitives, gas,
+            KOKKOS_LAMBDA(std::size_t) { return reference; });
     } else {
         initial_step = initialize_from_snapshot(exec, initial.snapshot, block, comm, conserved, primitives, gas);
     }

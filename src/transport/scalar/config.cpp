@@ -96,7 +96,7 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     const auto& all = reader.table(root, "scalars", true);
     const auto& t = reader.table(all, field, true);
     reader.check_keys(t, {"physics", "initial", "numerics", "time", "linear_solver",
-                                   "outer_iteration", "source", "output"}, field);
+                                   "outer_iteration", "source", "output", "velocity"}, field);
 
     Configuration c;
     c.field = field;
@@ -183,6 +183,16 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
         }
         opts.preconditioner_update_every =
             reader.positive_integer(tr, "preconditioner_update_every", opts.preconditioner_update_every);
+    }
+
+    const auto& velocity = reader.table(t, "velocity");
+    reader.check_keys(velocity, {"value", "impermeable_patches"}, "velocity");
+    c.velocity.value = reader.vector(velocity, "value", c.velocity.value);
+    for (const auto& entry : reader.array(velocity, "impermeable_patches", false)) {
+        const auto name = entry.value<std::string>();
+        if (!entry.is_string() || !name || name->empty())
+            reader.error("velocity.impermeable_patches must contain nonempty strings");
+        c.velocity.impermeable_patches.push_back(*name);
     }
 
     const auto& s = reader.table(t, "source");

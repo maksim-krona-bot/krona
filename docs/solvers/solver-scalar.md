@@ -2,8 +2,6 @@
 
 `krona::solvers::scalar::Solver` assembles and solves one scalar equation using the convection, diffusion and source operators in `transport/scalar` and the shared operator in `transport/transient`. Include `<krona/solvers/scalar/solver.hpp>` and link `krona::solver_scalar` in a build with Trilinos enabled.
 
-For command-line usage, TOML settings, and example cases, see the [scalar transport application guide](../transport/scalar/transport-scalar.md).
-
 ## Contents
 
 - [1. Ownership and inputs](#1-ownership-and-inputs)

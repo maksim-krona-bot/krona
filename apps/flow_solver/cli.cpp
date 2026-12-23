@@ -11,7 +11,6 @@ void usage(std::FILE* stream) noexcept {
         "Usage:\n  mpirun -np N %s <mesh.h5> <flow.toml> <bc.toml> [options]\n  %s --help\n\n",
         program, program);
     std::fputs("Options:\n"
-               "  --case=<name>              C++ setup: custom, channel (default: custom).\n"
                "  --outdir=<dir>             Override the HDF5 output directory from TOML.\n"
                "  -v, --verbose              Summary diagnostics.\n"
                "  -vv                        Pseudo-time iteration diagnostics.\n"
@@ -43,7 +42,6 @@ void usage(std::FILE* stream) noexcept {
     // Separate positional paths from options until an explicit -- delimiter.
     int positional_count = 0;
     bool positional_only = false;
-    bool case_seen = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view token{argv[i]};
 
@@ -72,13 +70,12 @@ void usage(std::FILE* stream) noexcept {
             const auto equal = token.find('=');
             const auto name = token.substr(0, equal);
 
-            if (name != "--outdir" && name != "--case") {
+            if (name != "--outdir") {
                 fail("Unknown option", token);
                 return result;
             }
 
-            if ((name == "--case" && case_seen) ||
-                (name == "--outdir" && !result.options.output_directory.empty())) {
+            if (!result.options.output_directory.empty()) {
                 fail("Duplicate option", name);
                 return result;
             }
@@ -99,17 +96,7 @@ void usage(std::FILE* stream) noexcept {
                 return result;
             }
 
-            if (name == "--outdir") {
-                result.options.output_directory = value;
-            } else {
-                case_seen = true;
-                if (value == "custom") result.options.problem = Case::custom;
-                else if (value == "channel") result.options.problem = Case::channel;
-                else {
-                    fail("Invalid case, expected custom or channel", value);
-                    return result;
-                }
-            }
+            result.options.output_directory = value;
             continue;
         }
 

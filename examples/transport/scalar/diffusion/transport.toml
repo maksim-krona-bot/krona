@@ -1,15 +1,18 @@
 # All options are shown for reference. Scheme-specific options are commented out when inactive.
 
 [scalars.phi.initial]
-# Leave both commented to use the case's built-in initial field.
-# value = 0.0                                           # Uniform initial value. Choose either value or snapshot.
-# snapshot = "results/step_10.h5"                       # Load phi, including the saved time for transient runs.
+snapshot = "initial.h5"                                 # Generate on the partitioned mesh with case.py initial.
+# value = 0.0                                           # Uniform start. Omit snapshot when using value.
 
 [scalars.phi.physics]
 density = 1.0
 convection = false                                      # Disabled for the fluid at rest.
 diffusion = true
 diffusion_coefficient = 0.05                            # Used only when diffusion is enabled.
+
+[scalars.phi.velocity]
+value = [0.0, 0.0, 0.0]                                 # Uniform Cartesian velocity.
+impermeable_patches = []                                # Zero convective mass flux on these patches.
 
 [scalars.phi.time]
 scheme = "bdf2"                                         # Also accepts "backward_euler" (default) and "steady".
@@ -52,13 +55,21 @@ maximum_iterations = 500
 restart_length = 50                                     # Used by restarted Krylov methods such as GMRES.
 verify_residual = false                                 # Set true to recompute the final linear residual.
 
+[scalars.phi.linear_solver.trilinos]
+# orthogonalization = "IMGS"                            # Override the Belos default. Also accepts "ICGS" and "DGKS".
+relaxation_type = "Jacobi"                              # Ifpack2 RELAXATION method.
+relaxation_sweeps = 1                                   # Number of relaxation sweeps, at least 1.
+relaxation_damping = 1.0                                # Positive relaxation damping factor.
+# rbiluk_level_of_fill = 0                              # Nonnegative fill level for RBILUK, including inside SCHWARZ.
+preconditioner_update_every = 1                         # Refresh the preconditioner after each matrix revision.
+
 [scalars.phi.outer_iteration]
 iterations = 1                                          # Default is one outer update per step.
 relaxation = 1.0                                        # Fraction of each proposed update, in (0, 1].
 
 [scalars.phi.source]
 type = "constant"                                       # The only supported TOML source type.
-value = 0.0                                             # Analytic cases require a zero source.
+value = 0.0                                             # Source per unit volume.
 
 [scalars.phi.output]
 directory = "out/diffusion/vtk"                         # Relative to the working directory.

@@ -1,9 +1,12 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/fields/fields_manager.hpp>
+#include <krona/fields/pack.hpp>
 #include <krona/halo/exchange.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
 #include <krona/mpi/communicator.hpp>
+
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -18,6 +21,10 @@ using namespace krona::mesh::device;
 using krona::mesh::host::HaloPlanView;
 
 /// @brief Defines directed message sizes, including one-way and isolated-rank cases.
+/// @param sender Source MPI rank.
+/// @param receiver Destination MPI rank.
+/// @param mode Topology mode (`roundtrip`, `multi_peer`, `one_way`, or `isolated`).
+/// @return Number of owned cells sent from `sender` to `receiver`.
 int count(int sender, int receiver, std::string_view mode) {
     if (sender == receiver)
         return 0;
@@ -30,11 +37,16 @@ int count(int sender, int receiver, std::string_view mode) {
 
 /// @brief Stores synthetic halo maps and the expected donor of each receive slot.
 struct Fixture {
-    MeshPart mesh;
-    std::vector<int> donor, donor_cell;
+    MeshPart mesh;                ///< Synthetic mesh part carrying only halo map arrays.
+    std::vector<int> donor;       ///< Expected source rank for each receive slot.
+    std::vector<int> donor_cell;  ///< Expected donor local cell ID for each receive slot.
 };
 
 /// @brief Builds unequal peer segments and reversed ghost destinations with known donors.
+/// @param rank Current MPI rank.
+/// @param ranks Total communicator size.
+/// @param mode Topology mode passed to `count()`.
+/// @return Synthetic halo fixture with matching donor expectations.
 Fixture make_fixture(int rank, int ranks, std::string_view mode) {
     Fixture f;
     f.mesh.rank = rank;
@@ -67,6 +79,9 @@ Fixture make_fixture(int rank, int ranks, std::string_view mode) {
 }
 
 /// @brief Checks repeated exchanges, concurrent groups, owned work and destructor completion.
+/// @tparam T Scalar type registered with both exchange groups.
+/// @param exec Execution-space instance running packing, unpacking, and verification kernels.
+/// @param mode Topology mode (`roundtrip`, `multi_peer`, `one_way`, or `isolated`).
 template <class T> void run_exchange(const Exec& exec, std::string_view mode) {
     krona::mpi::CommView comm = krona::mpi::CommView::world();
     int rank = comm.rank(), ranks = comm.size();
@@ -279,6 +294,58 @@ void selected(const Exec& exec) {
             equal(host(i, c), Real{-777}, "Halo exchange preserves appended boundary entries");
 }
 
+/// @brief Registers a homogeneous ComponentPack combining unit-stride and strided AoS components.
+/// @param exec Execution-space instance used for setup, exchange, and snapshot.
+void pack_exchange(const Exec& exec) {
+    const auto comm = krona::mpi::CommView::world();
+    const int rank = comm.rank();
+    equal(comm.size(), 2, "Pack exchange test uses two MPI ranks");
+
+    const auto fixture = make_fixture(rank, 2, "roundtrip");
+    MeshStorage<> mesh(fixture.mesh, {.data = MeshData::Halo}, exec);
+    const auto owned = static_cast<std::size_t>(fixture.mesh.n_own);
+    const auto cells = static_cast<std::size_t>(fixture.mesh.n_cells);
+
+    using Layout = Kokkos::LayoutRight;
+    krona::fields::FieldsManager<> fields({.own_cells = owned, .cells = cells}, exec);
+    const auto scalar = fields.add_field_async<Real>("scalar", krona::fields::FieldLocation::Cell);
+    const auto vector = fields.add_field_async<Real, 3, Layout>("vector", krona::fields::FieldLocation::Cell);
+
+    // Mix a unit-stride scalar with a strided AoS component inside one homogeneous pack.
+    const auto packed = krona::fields::pack(scalar, vector.component(2));
+    krona::halo::Exchange<Real> halo(mesh.view(), mesh.halo_plan(), comm, 916, exec);
+    halo.add_pack(packed);
+    halo.prepare();
+    equal(halo.component_count(), std::size_t{2}, "Pack registers both scalar components");
+
+    // Sentinels verify unregistered AoS components are never overwritten.
+    Kokkos::parallel_for(
+        "test/fill_pack_exchange", Policy(exec, 0, static_cast<Index>(cells)),
+        KOKKOS_LAMBDA(Index index) {
+            const auto i = static_cast<std::size_t>(index);
+            scalar(i) = i < owned ? static_cast<Real>(1000 + 100 * rank + 10 * index) : Real{-555};
+            for (int c = 0; c < 3; ++c)
+                vector(i, c) = i < owned ? static_cast<Real>(2000 + 100 * rank + 10 * index + c) : Real{-555};
+        });
+
+    halo.exchange();
+    const auto host_scalar = fields.copy_to_host_async<Real>("scalar");
+    const auto host_vector = fields.copy_to_host_async<Real, 3, Layout>("vector");
+    fields.fence();
+
+    for (std::size_t slot = 0; slot < fixture.donor.size(); ++slot) {
+        const auto ghost = static_cast<std::size_t>(fixture.mesh.recv_ghost_local[slot]);
+        const auto expected_scalar =
+            static_cast<Real>(1000 + 100 * fixture.donor[slot] + 10 * fixture.donor_cell[slot]);
+        const auto expected_z =
+            static_cast<Real>(2000 + 100 * fixture.donor[slot] + 10 * fixture.donor_cell[slot] + 2);
+        equal(host_scalar(ghost), expected_scalar, "Pack exchanges the unit-stride scalar component");
+        equal(host_vector(ghost, 0), Real{-555}, "Unregistered vector x stays untouched");
+        equal(host_vector(ghost, 1), Real{-555}, "Unregistered vector y stays untouched");
+        equal(host_vector(ghost, 2), expected_z, "Pack exchanges the strided vector z component");
+    }
+}
+
 /// @brief Checks packing, MPI and scatter through a synthetic self-peer on one rank.
 /// MeshStorage forbids self-peers, so this case constructs the mesh view directly.
 void loopback(const Exec& exec) {
@@ -292,17 +359,8 @@ void loopback(const Exec& exec) {
 
     // Permute both maps so buffer positions differ from owned and ghost cell IDs.
     using Memory = typename Exec::memory_space;
-    Kokkos::View<Index*, Memory> send("test/send_map", 3), recv("test/recv_map", 3);
-    auto send_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, send);
-    auto recv_host = Kokkos::create_mirror_view(Kokkos::WithoutInitializing, recv);
-    send_host(0) = 2;
-    send_host(1) = 0;
-    send_host(2) = 1;
-    recv_host(0) = 5;
-    recv_host(1) = 3;
-    recv_host(2) = 4;
-    Kokkos::deep_copy(exec, send, send_host);
-    Kokkos::deep_copy(exec, recv, recv_host);
+    const auto send = upload_values<Index>(exec, "test/send_map", {2, 0, 1});
+    const auto recv = upload_values<Index>(exec, "test/recv_map", {5, 3, 4});
 
     // Describe the self-peer directly while keeping the map allocations alive.
     MeshView<Memory> mesh;
@@ -364,6 +422,6 @@ int main(int argc, char** argv) {
     constexpr std::array cases{Case{"loopback", loopback},     Case{"roundtrip", roundtrip},
                                Case{"multi_peer", multi_peer}, Case{"one_way", one_way},
                                Case{"isolated", isolated},     Case{"integer", integer},
-                               Case{"selected", selected}};
+                               Case{"selected", selected},     Case{"pack", pack_exchange}};
     return krona::test::run(argc, argv, "halo", cases);
 }

@@ -1,4 +1,4 @@
-#include "../common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/fields/fields_manager.hpp>
 
@@ -12,6 +12,12 @@ using namespace krona::test;
 using namespace krona::fields;
 
 /// @brief Completes a manager snapshot before returning host-readable values.
+/// @tparam T Stored scalar type of the field.
+/// @tparam Components Number of components per entity.
+/// @tparam Layout Kokkos layout of the field.
+/// @param fields Manager owning the target field.
+/// @param name Registered field name to snapshot.
+/// @return Host mirror populated after fencing `fields.execution_space()`.
 template <class T = Real, int Components = 1, class Layout = Kokkos::LayoutLeft>
 auto host_copy(FieldsManager<>& fields, const std::string& name) {
     auto host = fields.copy_to_host_async<T, Components, Layout>(name);

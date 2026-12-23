@@ -1,4 +1,4 @@
-#include <common/test_support.hpp>
+#include <harness/runner.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/fields/pack.hpp>
 
@@ -6,6 +6,7 @@
 #include <type_traits>
 
 namespace {
+
 using namespace krona::test;
 using namespace krona::fields;
 using Space = typename Exec::memory_space;
@@ -238,6 +239,7 @@ void nested(const Exec& exec) {
     for (std::size_t i = 0; i < 3; ++i)
         equal(host(i), 5.75f, "Nested mixed pack in a kernel");
 }
+
 } // namespace
 
 /// @brief Runs the selected pack case through the shared test harness.

@@ -1,10 +1,12 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 #include <krona/fields/transfer.hpp>
 
 #include <array>
 #include <cstdint>
 
 namespace {
+
 using namespace krona::test;
 namespace f = krona::fields;
 using Space = typename Exec::memory_space;
@@ -39,10 +41,9 @@ template <class Layout> void roundtrip(const Exec& exec) {
     // Queue both transfers on one instance; wait once before reading their results.
     f::copy_to_dofs_async(exec, input, dofs);
     f::copy_from_dofs_async(exec, dofs, output);
-    exec.fence("test/transfer complete");
-    const auto hs = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, storage);
-    const auto hr = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, rho_out);
-    const auto hu = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, u_out);
+    const auto hs = host_snapshot(exec, storage);
+    const auto hr = host_snapshot(exec, rho_out);
+    const auto hu = host_snapshot(exec, u_out);
 
     // DOFs use cell-major order, and only the selected field prefix is overwritten.
     for (std::size_t i = 0; i < 12; ++i) {
@@ -71,8 +72,8 @@ void exact_types(const Exec& exec) {
     const auto input = f::pack(integer, f::pack(real));
     f::copy_to_dofs(exec, input.as_const(), dofs);
     f::copy_from_dofs(exec, dofs, f::pack(target, real_out));
-    const auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, target);
-    const auto r = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, real_out);
+    const auto h = host_snapshot(exec, target);
+    const auto r = host_snapshot(exec, real_out);
     for (int i = 0; i < 2; ++i) {
         equal(h(i), big, "Each source/destination uses its exact scalar type");
         equal(r(i), 3.0f, "Mixed destination conversion");
@@ -87,7 +88,7 @@ void empty(const Exec& exec) {
     // The blocking return transfer completes earlier work on the same instance.
     f::copy_to_dofs_async(exec, values, dofs);
     f::copy_from_dofs(exec, dofs, values);
-    const auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, values);
+    const auto h = host_snapshot(exec, values);
     for (int i = 0; i < 3; ++i)
         equal(h(i), 7.0, "Empty transfer preserves destination");
 }
@@ -109,6 +110,7 @@ void short_output(const Exec& exec) {
     Kokkos::View<double*, Space> values("values", 1), dofs("dofs", 2);
     f::copy_from_dofs_async(exec, dofs, values);
 }
+
 } // namespace
 
 /// @brief Runs transfer cases; the CMake wrapper checks fatal-contract diagnostics.

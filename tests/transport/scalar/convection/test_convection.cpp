@@ -1,8 +1,8 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/numerics/reconstruction/reconstruction.hpp>
-#include "common/reconstruction.hpp"
+#include <harness/fixtures/reconstruction.hpp>
 #include <krona/transport/scalar/assembly.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 #include <krona/transport/scalar/source/operator.hpp>

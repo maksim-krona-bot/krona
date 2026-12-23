@@ -1,9 +1,9 @@
 #include <krona/transport/face_range.hpp>
 #include <krona/numerics/face_quadrature/rule.hpp>
 #include <krona/numerics/reconstruction/reconstruction.hpp>
-#include "common/reconstruction.hpp"
-#include <common/test_support.hpp>
-#include <common/view_snapshot.hpp>
+#include <harness/fixtures/reconstruction.hpp>
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>

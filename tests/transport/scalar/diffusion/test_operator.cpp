@@ -1,6 +1,6 @@
 #include <krona/transport/face_range.hpp>
-#include <common/test_support.hpp>
-#include <common/view_snapshot.hpp>
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
 #include <krona/mesh/device/aux_storage.hpp>

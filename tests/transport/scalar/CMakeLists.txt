@@ -1,4 +1,4 @@
-# Build independent operator suites first; algebra-based solve tests require Trilinos. 
+# Build independent operator suites first; algebra-based solve tests require Trilinos.
 add_subdirectory(diffusion)
 add_subdirectory(convection/core)
 add_subdirectory(transient)
@@ -8,21 +8,25 @@ if(NOT KRONA_LINALG_BACKEND STREQUAL "TRILINOS")
     return()
 endif()
 add_executable(krona_test_scalar_diffusion test_diffusion.cpp test_nonorthogonal.hpp)
-target_link_libraries(krona_test_scalar_diffusion PRIVATE krona_test_support krona::transport_scalar krona::linalg)
+target_link_libraries(krona_test_scalar_diffusion PRIVATE krona_test_harness krona::transport_scalar krona::linalg)
 if(NOT MPIEXEC_EXECUTABLE)
     message(FATAL_ERROR "Scalar diffusion tests require an MPI launcher")
 endif()
 foreach(case IN ITEMS nonorthogonal_linear nonorthogonal_mixed nonorthogonal_float nonorthogonal_orthogonal nonorthogonal_iterations nonorthogonal_weights nonorthogonal_empty matrix_free additive residual bsr_slice linear normal_gradient fixed_flux robin source variable shared shared_assembly nonconvergence duplicate_faces strided_float empty float_solver)
-    add_test(NAME "transport.scalar.${case}"
-        COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" 1 ${MPIEXEC_PREFLAGS}
-            "$<TARGET_FILE:krona_test_scalar_diffusion>" ${MPIEXEC_POSTFLAGS} "${case}")
-    set_tests_properties("transport.scalar.${case}" PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+    krona_add_test(
+        NAME "transport.scalar.${case}"
+        TARGET krona_test_scalar_diffusion
+        CASE "${case}"
+        TIMEOUT 120
+        SERIAL)
 endforeach()
 foreach(ranks IN ITEMS 2 3)
-    add_test(NAME "transport.scalar.mpi${ranks}"
-        COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${ranks}" ${MPIEXEC_PREFLAGS}
-            "$<TARGET_FILE:krona_test_scalar_diffusion>" ${MPIEXEC_POSTFLAGS})
-    set_tests_properties("transport.scalar.mpi${ranks}" PROPERTIES TIMEOUT 180 PROCESSORS "${ranks}" RUN_SERIAL TRUE)
+    krona_add_test(
+        NAME "transport.scalar.mpi${ranks}"
+        TARGET krona_test_scalar_diffusion
+        RANKS "${ranks}"
+        TIMEOUT 180
+        SERIAL)
 endforeach()
 set(cases correction_short_vector correction_bad_weight correction_nan correction_stale correction_short correction_slope pending pure_neumann bad_coefficient bad_source bad_metric stale_weight nonorthogonal bad_boundary bad_batch in_place wrong_graph)
 set(expected "face_non_ortho_x" "normal metrics"
@@ -34,13 +38,13 @@ math(EXPR last "${count}-1")
 foreach(i RANGE "${last}")
     list(GET cases "${i}" name)
     list(GET expected "${i}" diagnostic)
-    add_test(NAME "transport.scalar.reject_${name}"
-        COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:krona_test_scalar_diffusion>"
-            "-DCASE=${name}" "-DEXPECT=${diagnostic}" "-DRANKS=1"
-            "-DMPIEXEC_EXECUTABLE=${MPIEXEC_EXECUTABLE}" "-DMPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}"
-            "-DMPIEXEC_PREFLAGS=${MPIEXEC_PREFLAGS}" "-DMPIEXEC_POSTFLAGS=${MPIEXEC_POSTFLAGS}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.cmake")
-    set_tests_properties("transport.scalar.reject_${name}" PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
+    krona_add_expect_failure_test(
+        NAME "transport.scalar.reject_${name}"
+        TARGET krona_test_scalar_diffusion
+        CASE "${name}"
+        EXPECT "${diagnostic}"
+        TIMEOUT 45
+        SERIAL)
 endforeach()
- 
+
 add_subdirectory(convection)

@@ -1,4 +1,4 @@
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 #include "test_helpers.hpp"
 #include <krona/transport/transient/operator.hpp>
 #include <krona/transport/scalar/system_view.hpp>

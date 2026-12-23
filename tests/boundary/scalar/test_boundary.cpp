@@ -1,5 +1,5 @@
-#include "common/test_support.hpp"
-#include "common/view_snapshot.hpp"
+#include <harness/runner.hpp>
+#include <harness/snapshot.hpp>
 
 #include <krona/boundary/scalar/manager.hpp>
 #include <krona/fields/field_storage.hpp>
@@ -16,6 +16,7 @@
 #include <type_traits>
 
 namespace {
+
 using namespace krona::test;
 namespace bc = krona::boundary;
 namespace scalar = bc::scalar;
@@ -26,40 +27,51 @@ using Memory = typename Exec::memory_space;
 using Array = Kokkos::View<Real*, Memory>;
 
 /// @brief Builds labelled, empty and unlabelled ranges with owned cells and one MPI ghost.
-krona::mesh::host::MeshPart fixture()
-{
+/// @return Synthetic host mesh part with grouped boundary patches.
+krona::mesh::host::MeshPart fixture() {
     krona::mesh::host::MeshPart m;
-    m.n_own = 2; m.n_cells = 3;
-    m.n_faces = 5; m.n_internal_faces = 0; m.n_inner_faces = 1;
+    m.n_own = 2;
+    m.n_cells = 3;
+    m.n_faces = 5;
+    m.n_internal_faces = 0;
+    m.n_inner_faces = 1;
     m.faces_grouped = true;
-    m.n_bfaces_g = 4; m.n_labeled_bfaces_g = 3;
+    m.n_bfaces_g = 4;
+    m.n_labeled_bfaces_g = 3;
     m.face_owner = {1, 0, 1, 0, 1};
     m.face_neigh = {2, -1, -1, -1, -1};
     m.face_patch = {-1, 0, 0, 1, -1};
-    m.patches = {{"value", "wall", "BCWall"}, {"gradient", "", "BCOutflow"},
+    m.patches = {{"value", "wall", "BCWall"},
+                 {"gradient", "", "BCOutflow"},
                  {"empty", "", "BCWall"}};
     m.cell_centroid_x = {0, 2, 4};
-    m.cell_centroid_y = {0, 0, 0}; m.cell_centroid_z = {0, 0, 0};
+    m.cell_centroid_y = {0, 0, 0};
+    m.cell_centroid_z = {0, 0, 0};
     m.cell_volume = {1, 1, 1};
     m.face_centroid_x = {3, 1, 3, krona::GeometryReal{0.5}, 4};
     m.face_centroid_y = {0, krona::GeometryReal{0.25}, krona::GeometryReal{-0.5},
                          krona::GeometryReal{0.5}, krona::GeometryReal{0.75}};
     m.face_centroid_z = {0, 0, 0, 0, 0};
     m.face_normal_x = {1, 1, 1, 1, 1};
-    m.face_normal_y = {0, 0, 0, 0, 0}; m.face_normal_z = {0, 0, 0, 0, 0};
+    m.face_normal_y = {0, 0, 0, 0, 0};
+    m.face_normal_z = {0, 0, 0, 0, 0};
     m.face_area = {1, 2, 3, 4, 5};
     return m;
 }
 
 /// @brief Assigns fixed-value/gradient conditions and optional unlabelled fixed flux.
+/// @tparam Manager Scalar boundary manager type.
+/// @param manager Manager to configure.
+/// @param flux True to assign `FixedFlux` on unlabelled faces; false for zero `NormalGradient`.
 template<class Manager>
-void configure(Manager& manager, bool flux)
-{
+void configure(Manager& manager, bool flux) {
     manager.set(0, scalar::FixedValue<Real>{7});
     manager.set(1, scalar::NormalGradient<Real>{3});
     manager.set(2, scalar::NormalGradient<Real>{0});
-    if (flux) manager.set_unlabelled(scalar::FixedFlux<Real>{8});
-    else manager.set_unlabelled(scalar::NormalGradient<Real>{0});
+    if (flux)
+        manager.set_unlabelled(scalar::FixedFlux<Real>{8});
+    else
+        manager.set_unlabelled(scalar::NormalGradient<Real>{0});
 }
 
 constexpr Real tolerance = Real{128} *
@@ -68,10 +80,13 @@ constexpr Real tolerance = Real{128} *
 
 /// @brief Counts owner-based material queries to detect evaluation by unrelated conditions.
 struct CountingCoefficient {
-    Array values;
-    Kokkos::View<int*, Memory> calls;
-    KOKKOS_INLINE_FUNCTION Real operator()(const bc::FaceContext<Real>& c) const
-    {
+    Array values;                     ///< Per-owner material coefficient array.
+    Kokkos::View<int*, Memory> calls; ///< Per-face evaluation counters.
+
+    /// @brief Increments the face call counter and returns the owner's coefficient.
+    /// @param c Boundary face context supplying face and owner indices.
+    /// @return Material coefficient of the owner cell.
+    KOKKOS_INLINE_FUNCTION Real operator()(const bc::FaceContext<Real>& c) const {
         ++calls(static_cast<std::size_t>(c.face));
         return values(static_cast<std::size_t>(c.owner));
     }
@@ -79,10 +94,13 @@ struct CountingCoefficient {
 
 /// @brief Stores affine value/gradient coefficients for independent reference checks.
 struct CaptureRelation {
-    Kokkos::View<Real*[4], Memory> values;
+    Kokkos::View<Real*[4], Memory> values; ///< Output table storing `(a_v, b_v, a_g, b_g)` per boundary face.
+
+    /// @brief Records all four coefficients of the evaluated affine relation.
+    /// @param c Boundary face context supplying `boundary_index`.
+    /// @param r Evaluated affine value/gradient relation.
     KOKKOS_INLINE_FUNCTION void operator()(const bc::FaceContext<Real>& c,
-                                           const scalar::Relation<Real>& r) const
-    {
+                                           const scalar::Relation<Real>& r) const {
         values(c.boundary_index, 0) = r.value_owner;
         values(c.boundary_index, 1) = r.value_constant;
         values(c.boundary_index, 2) = r.gradient_owner;
@@ -406,17 +424,25 @@ constexpr auto selection = krona::mesh::device::MeshData::FaceCells |
                            krona::mesh::device::MeshData::Geometry;
 
 /// @brief Reads the scalar conditions corresponding to the shared TOML mesh fixture.
-scalar::Configuration file_configuration()
-{ return scalar::read_config(KRONA_BOUNDARY_TEST_DATA, "temperature", krona::mpi::CommView::world()); }
+/// @return Parsed configuration for the `"temperature"` scalar field.
+scalar::Configuration file_configuration() {
+    return scalar::read_config(KRONA_BOUNDARY_TEST_DATA, "temperature", krona::mpi::CommView::world());
+}
 
 /// @brief Initializes reference cell values in the selected component.
+/// @tparam View Rank-1 Kokkos view writable from `exec`.
+/// @param exec Execution-space instance performing staging copies.
+/// @param view Target component view to initialize with sentinel `-99` and owned/ghost values `{7, 11, 42}`.
 template<class View>
-void initialize_component(const Exec& exec, View view)
-{
+void initialize_component(const Exec& exec, View view) {
     Array packed(Kokkos::view_alloc(exec, Kokkos::WithoutInitializing, "test/scalar_component"), view.extent(0));
     auto host = Kokkos::create_mirror(Kokkos::WithoutInitializing, packed);
     Kokkos::deep_copy(host, Real{-99});
-    if (host.extent(0) >= 3) { host(0) = 7; host(1) = 11; host(2) = 42; }
+    if (host.extent(0) >= 3) {
+        host(0) = 7;
+        host(1) = 11;
+        host(2) = 42;
+    }
     Kokkos::deep_copy(exec, packed, host);
     Kokkos::deep_copy(exec, view, packed);
 
@@ -697,9 +723,11 @@ void distributed_case(const Exec& exec)
 }
 
 /// @brief Mutates one mesh/configuration contract before constructing and finalizing a manager.
+/// @tparam Mutation Callable receiving `(MeshPart&, Configuration&)` to inject a contract violation.
+/// @param exec Execution-space instance used to upload the mutated mesh.
+/// @param mutation Mutation applied before constructing and finalizing the manager.
 template<class Mutation>
-void reject_with_manager(const Exec& exec, Mutation mutation)
-{
+void reject_with_manager(const Exec& exec, Mutation mutation) {
     auto m = file_fixture();
     auto config = file_configuration();
     mutation(m, config);
@@ -710,22 +738,25 @@ void reject_with_manager(const Exec& exec, Mutation mutation)
 }
 
 /// @brief Rejects a configured patch name that disagrees with its mesh ID.
-void wrong_name_case(const Exec& exec)
-{ reject_with_manager(exec, [](auto&, auto& c) { c.patches[0].name = "wrong"; }); }
+void wrong_name_case(const Exec& exec) {
+    reject_with_manager(exec, [](auto&, auto& c) { c.patches[0].name = "wrong"; });
+}
 
 /// @brief Rejects patch faces that violate the contiguous grouped-range contract.
-void scattered_case(const Exec& exec)
-{ reject_with_manager(exec, [](auto& m, auto&) { m.face_patch = {-1, 0, 1, 0, 2}; }); }
+void scattered_case(const Exec& exec) {
+    reject_with_manager(exec, [](auto& m, auto&) { m.face_patch = {-1, 0, 1, 0, 2}; });
+}
 
 /// @brief Rejects a boundary normal giving invalid owner-to-face geometry.
-void invalid_geometry_case(const Exec& exec)
-{ reject_with_manager(exec, [](auto& m, auto&) { m.face_normal_x[1] = -1; }); }
+void invalid_geometry_case(const Exec& exec) {
+    reject_with_manager(exec, [](auto& m, auto&) { m.face_normal_x[1] = -1; });
+}
 
 /// @brief Rejects missing configuration for an existing unlabelled boundary range.
-void unlabelled_case(const Exec& exec)
-{
+void unlabelled_case(const Exec& exec) {
     auto m = file_fixture(false, true);
-    auto config = file_configuration(); config.unlabelled.reset();
+    auto config = file_configuration();
+    config.unlabelled.reset();
     krona::mesh::device::MeshStorage<Exec> mesh(m, {.data = selection}, exec);
     bc::BoundaryLayout<Exec, Real> manager_layout(m, mesh.view(), exec);
     scalar::Manager<Exec, Real> manager(manager_layout, config);
@@ -733,23 +764,36 @@ void unlabelled_case(const Exec& exec)
 }
 
 /// @brief Rejects an unsupported scalar condition type.
-void unknown_type_case(const Exec&)
-{ (void)scalar::parse_config("[[boundary_condition]]\npatch_id=0\nname='fixed'\n[boundary_condition.scalar.phi]\ntype='INLET_TOTAL_TP'\n", "phi"); }
+void unknown_type_case(const Exec&) {
+    (void)scalar::parse_config(
+        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
+        "[boundary_condition.scalar.phi]\ntype='INLET_TOTAL_TP'\n",
+        "phi");
+}
 
 /// @brief Rejects unknown TOML keys instead of silently ignoring misspelled parameters.
-void typo_case(const Exec&)
-{ (void)scalar::parse_config("[[boundary_condition]]\npatch_id=0\nname='fixed'\n[boundary_condition.scalar.phi]\ntype='FIXED_VALUE'\nvalue=3\nvlaue=4\n", "phi"); }
+void typo_case(const Exec&) {
+    (void)scalar::parse_config(
+        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
+        "[boundary_condition.scalar.phi]\ntype='FIXED_VALUE'\nvalue=3\nvlaue=4\n",
+        "phi");
+}
 
 /// @brief Rejects duplicate patch entries in a scalar configuration.
-void duplicate_case(const Exec&)
-{
-    const std::string entry = "[[boundary_condition]]\npatch_id=0\nname='fixed'\n[boundary_condition.scalar.phi]\ntype='ZERO_GRADIENT'\n";
+void duplicate_case(const Exec&) {
+    const std::string entry =
+        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
+        "[boundary_condition.scalar.phi]\ntype='ZERO_GRADIENT'\n";
     (void)scalar::parse_config(entry + entry, "phi");
 }
 
 /// @brief Rejects a patch entry lacking the specifically requested scalar configuration.
-void missing_scalar_case(const Exec&)
-{ (void)scalar::parse_config("[[boundary_condition]]\npatch_id=0\nname='fixed'\n[boundary_condition.scalar.other]\ntype='ZERO_GRADIENT'\n", "phi"); }
+void missing_scalar_case(const Exec&) {
+    (void)scalar::parse_config(
+        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
+        "[boundary_condition.scalar.other]\ntype='ZERO_GRADIENT'\n",
+        "phi");
+}
 
 /// @brief Rejects storage shorter than the required extended field range.
 void short_field_case(const Exec& exec)

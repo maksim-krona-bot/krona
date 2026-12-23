@@ -1,4 +1,4 @@
-#include "common/test_common_host_only.hpp"
+#include <harness/host_runner.hpp>
 
 #include <krona/mesh/generation/config.hpp>
 #include <krona/mesh/generation/grading.hpp>
@@ -33,6 +33,8 @@ using krona::test::host::equal;
 using krona::test::host::near;
 
 /// @brief Creates a unit cube with caller-selected subdivisions.
+/// @param cells Cell counts along the local `(i, j, k)` axes.
+/// @return Single-block generator configuration.
 gen::GeneratorConfig cube(std::array<std::size_t, 3> cells = {2, 3, 2}) {
     gen::GeneratorConfig config;
     for (const auto &corner : gen::hex::corners)
@@ -47,6 +49,7 @@ gen::GeneratorConfig cube(std::array<std::size_t, 3> cells = {2, 3, 2}) {
 }
 
 /// @brief Creates adjacent blocks with swapped, reversed axes and matching grading.
+/// @return Two-block generator configuration sharing a rotated interface.
 gen::GeneratorConfig rotated_channel() {
     auto config = cube();
     config.vertices.insert(config.vertices.end(), {{2, 0, 0}, {2, 1, 0}, {2, 1, 1}, {2, 0, 1}});
@@ -63,6 +66,8 @@ gen::GeneratorConfig rotated_channel() {
 }
 
 /// @brief Checks unique node coverage and agreement of scalar and batched queries.
+/// @param config Generator configuration used to build `topo`.
+/// @param topo Built macro-block topology under test.
 void check_queries(const gen::GeneratorConfig &config, const gen::MacroTopology &topo) {
     // Every generated node must be referenced, with contiguous one-based IDs.
     std::set<std::uint64_t> used;
@@ -94,6 +99,7 @@ void check_queries(const gen::GeneratorConfig &config, const gen::MacroTopology 
 }
 
 /// @brief Checks collapsed dimensions, rotated interfaces and repeated builds.
+/// @param comm Communicator shared across all ranks.
 void test_topology(mpi::CommView comm) {
     gen::MacroTopology topo;
     // Reuse the same topology with axes containing one cell and with full interiors.
@@ -148,6 +154,7 @@ void test_grading(mpi::CommView) {
 }
 
 /// @brief Checks documented examples and confirms that only rank zero reads files.
+/// @param comm Communicator shared across all ranks.
 void test_config(mpi::CommView comm) {
     const auto data = std::string{KRONA_GENERATOR_TEST_DATA};
     // An inaccessible path on nonmasters verifies that they never open the input.
@@ -165,12 +172,16 @@ void test_config(mpi::CommView comm) {
 }
 
 /// @brief Reports a failed CGNS test operation through MPI.
+/// @param status Return code from a CGNS or PCGNS library call.
 void cgns(int status) {
     if (status != CG_OK)
         mpi::fatal(cg_get_error());
 }
 
 /// @brief Reads written coordinates, connectivity, patch coverage and BC metadata.
+/// @param path Path to the CGNS file produced by `gen::write()`.
+/// @param config Generator configuration defining expected geometry.
+/// @param topo Macro-block topology defining expected connectivity and patches.
 void verify_file(const std::string &path, const gen::GeneratorConfig &config,
                  const gen::MacroTopology &topo) {
     int file = 0;
@@ -280,6 +291,8 @@ void verify_file(const std::string &path, const gen::GeneratorConfig &config,
 }
 
 /// @brief Writes and reads a fixture collectively, then removes its output.
+/// @param config Generator configuration to write and verify.
+/// @param comm Communicator shared across all ranks.
 void write_and_verify(gen::GeneratorConfig config, mpi::CommView comm) {
     const std::string path = "generator-test.cgns";
     // Reverse input winding; output must still point outward.
@@ -295,17 +308,20 @@ void write_and_verify(gen::GeneratorConfig config, mpi::CommView comm) {
 }
 
 /// @brief Checks a rotated multiblock CGNS round trip, also with tiny write buffers.
+/// @param comm Communicator shared across all ranks.
 void test_write(mpi::CommView comm) {
     write_and_verify(rotated_channel(), comm);
 }
 
 /// @brief Writes one volume cell and one-quad patches across several ranks.
+/// @param comm Communicator shared across all ranks.
 void test_write_empty(mpi::CommView comm) {
     // Four ranks leave some volume and inlet intervals empty; all must participate.
     write_and_verify(cube({1, 1, 1}), comm);
 }
 
 /// @brief Builds a minimal valid TOML document for parser rejection cases.
+/// @return Valid TOML generator configuration text.
 std::string input_text() {
     return "[mesh]\nscale = 1.0\nvertices = [[0,0,0],[1,0,0],[1,1,0],[0,1,0],"
            "[0,0,1],[1,0,1],[1,1,1],[0,1,1]]\n"
@@ -313,6 +329,9 @@ std::string input_text() {
 }
 
 /// @brief Replaces one known TOML fragment in a test input.
+/// @param text Mutable TOML document text.
+/// @param from Exact substring expected to exist in `text`.
+/// @param to Replacement substring.
 void replace(std::string &text, std::string_view from, std::string_view to) {
     const auto at = text.find(from);
     check(at != std::string::npos, "Missing test input fragment");
@@ -322,6 +341,8 @@ void replace(std::string &text, std::string_view from, std::string_view to) {
 // Each rejection case changes one valid input and must stop in production validation.
 
 /// @brief Requires topology construction to reject the supplied configuration.
+/// @param config Invalid generator configuration expected to abort.
+/// @param comm Communicator shared across all ranks.
 void expect_rejected(const gen::GeneratorConfig &config, mpi::CommView comm) {
     gen::MacroTopology topo;
     topo.build(config, comm);
@@ -329,6 +350,8 @@ void expect_rejected(const gen::GeneratorConfig &config, mpi::CommView comm) {
 }
 
 /// @brief Writes malformed TOML on rank zero and requires collective parsing to fail.
+/// @param text Invalid TOML document text written to `invalid.toml`.
+/// @param comm Communicator shared across all ranks.
 void expect_parse_rejected(std::string_view text, mpi::CommView comm) {
     const std::string path = "invalid.toml";
     if (comm.rank() == 0) {
@@ -342,6 +365,7 @@ void expect_parse_rejected(std::string_view text, mpi::CommView comm) {
 }
 
 /// @brief Rejects a block with no cells along one axis.
+/// @param comm Communicator shared across all ranks.
 void reject_zero_cells(mpi::CommView comm) {
     auto config = cube();
     config.blocks[0].cells[0] = 0;
@@ -349,6 +373,7 @@ void reject_zero_cells(mpi::CommView comm) {
 }
 
 /// @brief Rejects a block vertex ID outside the shared vertex list.
+/// @param comm Communicator shared across all ranks.
 void reject_bad_vertex(mpi::CommView comm) {
     auto config = cube();
     config.blocks[0].vertices[0] = 8;
@@ -356,6 +381,7 @@ void reject_bad_vertex(mpi::CommView comm) {
 }
 
 /// @brief Rejects macro vertices that do not belong to any block.
+/// @param comm Communicator shared across all ranks.
 void reject_unused_vertex(mpi::CommView comm) {
     auto config = cube();
     config.vertices.emplace_back(3, 3, 3);
@@ -363,6 +389,7 @@ void reject_unused_vertex(mpi::CommView comm) {
 }
 
 /// @brief Rejects two blocks formed from the same eight macro vertices.
+/// @param comm Communicator shared across all ranks.
 void reject_duplicate_block(mpi::CommView comm) {
     auto config = cube();
     config.blocks.push_back(config.blocks.front());
@@ -370,6 +397,7 @@ void reject_duplicate_block(mpi::CommView comm) {
 }
 
 /// @brief Rejects invalid HEXA_8 winding through the sampled Jacobian check.
+/// @param comm Communicator shared across all ranks.
 void reject_inverted(mpi::CommView comm) {
     auto config = cube();
     std::swap(config.blocks[0].vertices[0], config.blocks[0].vertices[1]);
@@ -377,6 +405,7 @@ void reject_inverted(mpi::CommView comm) {
 }
 
 /// @brief Rejects nonfinite coordinates before topology construction.
+/// @param comm Communicator shared across all ranks.
 void reject_nonfinite(mpi::CommView comm) {
     auto config = cube();
     config.vertices[0].x = std::numeric_limits<double>::infinity();
@@ -384,6 +413,7 @@ void reject_nonfinite(mpi::CommView comm) {
 }
 
 /// @brief Rejects invalid grading enum values supplied by C++ callers.
+/// @param comm Communicator shared across all ranks.
 void reject_grading_type(mpi::CommView comm) {
     auto config = cube();
     config.blocks[0].grading_type[0] = static_cast<gen::GradingType>(255);
@@ -391,6 +421,7 @@ void reject_grading_type(mpi::CommView comm) {
 }
 
 /// @brief Rejects clustering that rounds adjacent nodes to the same position.
+/// @param comm Communicator shared across all ranks.
 void reject_collapsed(mpi::CommView comm) {
     auto config = cube();
     config.blocks[0].grading_type[1] = gen::GradingType::TANH_BOTH;
@@ -399,6 +430,7 @@ void reject_collapsed(mpi::CommView comm) {
 }
 
 /// @brief Rejects mismatched counts on a shared rotated interface.
+/// @param comm Communicator shared across all ranks.
 void reject_shared_counts(mpi::CommView comm) {
     auto config = rotated_channel();
     ++config.blocks[1].cells[2];
@@ -406,6 +438,7 @@ void reject_shared_counts(mpi::CommView comm) {
 }
 
 /// @brief Rejects spacing that disagrees after reversing the shared axis.
+/// @param comm Communicator shared across all ranks.
 void reject_shared_grading(mpi::CommView comm) {
     auto config = rotated_channel();
     // This direction needs reciprocal grading; uniform spacing does not match.
@@ -414,6 +447,7 @@ void reject_shared_grading(mpi::CommView comm) {
 }
 
 /// @brief Rejects an internal block interface assigned to a boundary patch.
+/// @param comm Communicator shared across all ranks.
 void reject_internal_boundary(mpi::CommView comm) {
     auto config = rotated_channel();
     config.boundaries = {{"bad", {{{1, 2, 6, 5}}}}};
@@ -421,6 +455,7 @@ void reject_internal_boundary(mpi::CommView comm) {
 }
 
 /// @brief Rejects repeated assignment of the same exterior macro face.
+/// @param comm Communicator shared across all ranks.
 void reject_duplicate_boundary(mpi::CommView comm) {
     auto config = cube();
     config.boundaries = {{"bad", {{{0, 1, 2, 3}}, {{0, 1, 2, 3}}}}};
@@ -428,6 +463,7 @@ void reject_duplicate_boundary(mpi::CommView comm) {
 }
 
 /// @brief Rejects a face whose vertices cross instead of following its perimeter.
+/// @param comm Communicator shared across all ranks.
 void reject_crossed_boundary(mpi::CommView comm) {
     auto config = cube();
     config.boundaries = {{"bad", {{{0, 2, 3, 1}}}}};
@@ -435,18 +471,21 @@ void reject_crossed_boundary(mpi::CommView comm) {
 }
 
 /// @brief Rejects malformed TOML syntax.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_syntax(mpi::CommView comm) {
     std::string text = "[mesh";
     expect_parse_rejected(text, comm);
 }
 
 /// @brief Rejects misspelled top-level configuration keys.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_unknown(mpi::CommView comm) {
     auto text = "unknown = 1\n" + input_text();
     expect_parse_rejected(text, comm);
 }
 
 /// @brief Rejects floating-point cell counts even when their values are integral.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_integer(mpi::CommView comm) {
     auto text = input_text();
     replace(text, "cells = [1,1,1]", "cells = [1.0,1,1]");
@@ -454,6 +493,7 @@ void reject_parse_integer(mpi::CommView comm) {
 }
 
 /// @brief Rejects an unconvertible scale instead of silently using 1.0.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_scale(mpi::CommView comm) {
     auto text = input_text();
     replace(text, "scale = 1.0", "scale = 9223372036854775807");
@@ -461,6 +501,7 @@ void reject_parse_scale(mpi::CommView comm) {
 }
 
 /// @brief Rejects NaN scale values.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_nonfinite(mpi::CommView comm) {
     auto text = input_text();
     replace(text, "scale = 1.0", "scale = nan");
@@ -468,12 +509,14 @@ void reject_parse_nonfinite(mpi::CommView comm) {
 }
 
 /// @brief Rejects a scalar where an optional grading array is expected.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_array(mpi::CommView comm) {
     auto text = input_text() + "grading = 1\n";
     expect_parse_rejected(text, comm);
 }
 
 /// @brief Rejects incomplete three-dimensional vertex coordinates.
+/// @param comm Communicator shared across all ranks.
 void reject_parse_coordinates(mpi::CommView comm) {
     auto text = input_text();
     replace(text, "[0,0,0]", "[0,0]");
@@ -482,7 +525,10 @@ void reject_parse_coordinates(mpi::CommView comm) {
 
 } // namespace
 
-/// @brief Registers generator cases with the common host-only MPI runner.
+/// @brief Registers generator cases with the shared host-only MPI runner.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the host test harness.
 int main(int argc, char **argv) {
     constexpr std::array cases{
         Case{"topology", test_topology},

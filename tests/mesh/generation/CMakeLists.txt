@@ -1,11 +1,11 @@
-# Generator tests use MPI and CGNS directly; no Kokkos test-support target.
+# Generator tests use MPI and CGNS directly; no Kokkos harness target.
 if(NOT MPIEXEC_EXECUTABLE)
     message(FATAL_ERROR "Mesh generator tests require an MPI launcher")
 endif()
 
 add_executable(krona_test_mesh_generator test_generator.cpp)
 target_link_libraries(krona_test_mesh_generator PRIVATE
-    krona_test_support_host_only krona::mesh_generation krona::cgns)
+    krona_test_harness_host krona::mesh_generation krona::cgns)
 target_compile_definitions(krona_test_mesh_generator PRIVATE
     "KRONA_GENERATOR_TEST_DATA=\"${CMAKE_CURRENT_SOURCE_DIR}/data\"")
 
@@ -13,7 +13,7 @@ target_compile_definitions(krona_test_mesh_generator PRIVATE
 add_executable(krona_test_mesh_generator_chunks test_generator.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/mesh/generation/writer.cpp")
 target_link_libraries(krona_test_mesh_generator_chunks PRIVATE
-    krona_test_support_host_only krona::mesh_generation krona::cgns)
+    krona_test_harness_host krona::mesh_generation krona::cgns)
 target_compile_definitions(krona_test_mesh_generator_chunks PRIVATE
     KRONA_MESH_WRITE_BUFFER_BYTES=64
     "KRONA_GENERATOR_TEST_DATA=\"${CMAKE_CURRENT_SOURCE_DIR}/data\"")
@@ -25,13 +25,15 @@ function(krona_generator_test target case ranks)
     endif()
     set(workdir "${CMAKE_CURRENT_BINARY_DIR}/${name}")
     file(MAKE_DIRECTORY "${workdir}")
-    add_test(NAME "${name}"
-        COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" "${ranks}"
-            ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:${target}>" ${MPIEXEC_POSTFLAGS}
-            "${case}")
-    set_tests_properties("${name}" PROPERTIES
-        LABELS "mesh;generator;mpi" PROCESSORS "${ranks}" RUN_SERIAL TRUE TIMEOUT 180
-        WORKING_DIRECTORY "${workdir}")
+    krona_add_test(
+        NAME "${name}"
+        TARGET "${target}"
+        CASE "${case}"
+        RANKS "${ranks}"
+        LABELS "mesh;generator;mpi"
+        TIMEOUT 180
+        SERIAL)
+    set_tests_properties("${name}" PROPERTIES WORKING_DIRECTORY "${workdir}")
 endfunction()
 
 foreach(case IN ITEMS topology grading config write)
@@ -60,7 +62,7 @@ set(expected_crossed_boundary "face perimeter")
 set(expected_parse_syntax "Error while parsing")
 set(expected_parse_unknown "unexpected key")
 set(expected_parse_integer "nonnegative integer")
-set(expected_parse_scale "finite number") 
+set(expected_parse_scale "finite number")
 set(expected_parse_nonfinite "finite number")
 set(expected_parse_array "must be an array")
 set(expected_parse_coordinates "three numbers")
@@ -70,15 +72,14 @@ foreach(case IN ITEMS zero_cells bad_vertex unused_vertex duplicate_block invert
                       parse_scale parse_nonfinite parse_array parse_coordinates)
     set(workdir "${CMAKE_CURRENT_BINARY_DIR}/reject_${case}")
     file(MAKE_DIRECTORY "${workdir}")
-    add_test(NAME "mesh.generator.reject_${case}"
-        COMMAND "${CMAKE_COMMAND}"
-            "-DPROGRAM=$<TARGET_FILE:krona_test_mesh_generator>" "-DCASE=${case}"
-            "-DEXPECT=${expected_${case}}" "-DRANKS=2"
-            "-DOUTPUT=${workdir}/invalid.toml"
-            "-DMPIEXEC_EXECUTABLE=${MPIEXEC_EXECUTABLE}" "-DMPIEXEC_NUMPROC_FLAG=${MPIEXEC_NUMPROC_FLAG}"
-            "-DMPIEXEC_PREFLAGS=${MPIEXEC_PREFLAGS}" "-DMPIEXEC_POSTFLAGS=${MPIEXEC_POSTFLAGS}"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.cmake")
-    set_tests_properties("mesh.generator.reject_${case}" PROPERTIES
-        LABELS "mesh;generator;contract" PROCESSORS 2 RUN_SERIAL TRUE TIMEOUT 60
-        WORKING_DIRECTORY "${workdir}")
+    krona_add_expect_failure_test(
+        NAME "mesh.generator.reject_${case}"
+        TARGET krona_test_mesh_generator
+        CASE "${case}"
+        EXPECT "${expected_${case}}"
+        RANKS 2
+        TIMEOUT 40
+        REMOVE_FILES "${workdir}/invalid.toml"
+        LABELS "mesh;generator;contract")
+    set_tests_properties("mesh.generator.reject_${case}" PROPERTIES WORKING_DIRECTORY "${workdir}")
 endforeach()

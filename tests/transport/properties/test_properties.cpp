@@ -1,4 +1,4 @@
-#include <common/test_support.hpp>
+#include <harness/runner.hpp>
 #include <krona/transport/properties/properties.hpp>
 #include <krona/thermodynamics/ideal_gas.hpp>
 
@@ -13,12 +13,20 @@ using krona::test::check;
 using krona::test::near;
 
 /// @brief Provides only the temperature member needed by thermal coefficient laws.
-template<class R> struct Temperature { R temperature; };
+/// @tparam R Scalar temperature type.
+template<class R> struct Temperature {
+    R temperature; ///< Static temperature value.
+};
 
 /// @brief Proves that constant coefficient laws require no temperature member.
 struct ColdState {};
 
 /// @brief Compares a coefficient using a tolerance scaled by the reference magnitude.
+/// @tparam R Floating-point scalar shared by all numeric arguments.
+/// @param actual Computed value.
+/// @param expected Reference value.
+/// @param tolerance Relative tolerance multiplier.
+/// @param message Short description printed on failure.
 template<class R>
 void relative(R actual, R expected, R tolerance, std::string_view message)
 { near(actual, expected, tolerance*std::abs(expected), message); }
@@ -266,6 +274,9 @@ void reject_custom_cp(const Exec&)
 }
 
 /// @brief Runs property cases or one isolated configuration-rejection case.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv)
 {
     const std::array cases{

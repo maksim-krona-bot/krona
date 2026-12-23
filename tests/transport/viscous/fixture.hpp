@@ -1,6 +1,6 @@
 #pragma once
 
-#include "common/test_support.hpp"
+#include <harness/runner.hpp>
 
 #include <krona/thermodynamics/ideal_gas.hpp>
 #include <krona/transport/viscous/boundary_jacobian.hpp>

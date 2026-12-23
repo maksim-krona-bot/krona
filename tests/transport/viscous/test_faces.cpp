@@ -171,6 +171,10 @@ void outlet_fallback(const Exec& exec) {
 
 } // namespace viscous_test
 
+/// @brief Runs the viscous transport test suite through the shared harness.
+/// @param argc Argument count passed from the runtime.
+/// @param argv Argument vector passed from the runtime.
+/// @return Exit code reported by the test harness.
 int main(int argc, char** argv) {
     using namespace viscous_test;
     const std::array cases{test::Case{"skew_face", skew_face}, test::Case{"walls", walls},

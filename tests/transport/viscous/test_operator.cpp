@@ -1,5 +1,5 @@
 #include "fixture.hpp"
-#include "common/line_mesh.hpp"
+#include <harness/fixtures/line_mesh.hpp>
 
 #include <krona/boundary/physical/manager.hpp>
 #include <krona/fields/field_storage.hpp>

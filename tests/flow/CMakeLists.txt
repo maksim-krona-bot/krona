@@ -1,17 +1,17 @@
 add_executable(krona_test_flow test_conservative.cpp)
-target_link_libraries(krona_test_flow PRIVATE krona_test_support krona::flow)
+target_link_libraries(krona_test_flow PRIVATE krona_test_harness krona::flow)
 
-add_test(NAME flow.conservative
-    COMMAND "${MPIEXEC_EXECUTABLE}" "${MPIEXEC_NUMPROC_FLAG}" 1
-        ${MPIEXEC_PREFLAGS} "$<TARGET_FILE:krona_test_flow>" ${MPIEXEC_POSTFLAGS})
-set_tests_properties(flow.conservative PROPERTIES
-    LABELS "flow;unit" TIMEOUT 120
-    ENVIRONMENT "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
+krona_add_test(
+    NAME flow.conservative
+    TARGET krona_test_flow
+    LABELS "flow;unit"
+    TIMEOUT 120
+    ENV "OMP_NUM_THREADS=2;OMP_PROC_BIND=false")
 
 if(TARGET krona_flow_solver AND KRONA_LINALG_BACKEND STREQUAL "TRILINOS")
     add_executable(krona_test_flow_application_fixture application_fixture.cpp)
     target_link_libraries(krona_test_flow_application_fixture PRIVATE
-        krona_test_support krona::mesh_io krona::solver_fields)
+        krona_test_harness_host krona::mesh_io krona::solver_fields)
 
     add_test(NAME flow.transient_application
         COMMAND "${CMAKE_COMMAND}"

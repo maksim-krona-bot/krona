@@ -183,8 +183,8 @@ void corrected_weights(const Exec& exec)
     }
     check(non_midpoint,"gradient interpolation test lacks non-midpoint faces");
     const auto h=copy_view(output,exec);double local=0,global=0;
-    const double weight_tol=std::is_same_v<Real,float>?3e-5:1e-11;
-    const double balance_tol=std::is_same_v<Real,float>?3e-4:1e-10;
+    const double weight_tol = (std::is_same_v<Real, float>) ? 3e-5 : 1e-11;
+    const double balance_tol = (std::is_same_v<Real, float>) ? 3e-4 : 1e-10;
     for(LocalIndex i=0;i<f.host.n_own;++i){test::near(static_cast<double>(h(i)),expected[static_cast<std::size_t>(i)],weight_tol,"wrong gradient weights or owner/neighbour correction sign");local+=h(i);}
     mpi::check(MPI_Allreduce(&local,&global,1,MPI_DOUBLE,MPI_SUM,comm.native()),"correction conservation");
     test::near(global,0.0,balance_tol*comm.size(),"internal correction is not conservative across ranks");
@@ -264,8 +264,8 @@ void corrected_iterations(const Exec& exec)
     Kokkos::deep_copy(exec,base_rhs,Kokkos::subview(rhs.read(exec),Kokkos::ALL(),0));rhs.commit();
     linalg::Solver<decltype(matrix)> linear(matrix,settings());
     double error=1;int iterations=0;
-    const double target_error=std::is_same_v<Real,float>?3e-5:2e-9;
-    const double balance_tol=std::is_same_v<Real,float>?3e-4:1e-7;
+    const double target_error = (std::is_same_v<Real, float>) ? 3e-5 : 2e-9;
+    const double balance_tol = (std::is_same_v<Real, float>) ? 3e-4 : 1e-7;
     for(;iterations<60&&error>target_error;++iterations) {
         krona::boundary::scalar::Status<Exec> boundary_status_2(exec);
         boundary_status_2.begin_async();

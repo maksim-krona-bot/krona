@@ -1,7 +1,7 @@
 #pragma once
 
 #include <krona/transport/scalar/detail/checked_add.hpp>
-#include <krona/transport/scalar/diffusion/detail/face_flux.hpp>
+#include <krona/transport/scalar/diffusion/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>
 
@@ -35,7 +35,7 @@ struct CorrectionRows {
             const auto flux = interior_flux<Real>(data, face, law, correction, flags, time);
             value += data.face_owner(static_cast<std::size_t>(face)) == cell ? -flux.constant : flux.constant;
         }
-        add_checked(output, i, value, flags);
+        scalar::detail::add_checked(output, i, value, flags);
     }
 };
 
@@ -62,7 +62,7 @@ struct CorrectionBoundary {
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const auto c = geometry.template context<Real>(face, time);
         const auto flux = boundary_flux<true>(c, condition, law, correction, flags);
-        atomic_add_checked(output, static_cast<std::size_t>(c.owner), -flux.constant, flags);
+        scalar::detail::atomic_add_checked(output, static_cast<std::size_t>(c.owner), -flux.constant, flags);
     }
 };
 

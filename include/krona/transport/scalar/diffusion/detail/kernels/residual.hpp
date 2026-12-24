@@ -1,7 +1,7 @@
 #pragma once
 
 #include <krona/transport/scalar/detail/checked_add.hpp>
-#include <krona/transport/scalar/diffusion/detail/face_flux.hpp>
+#include <krona/transport/scalar/diffusion/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>
 
@@ -31,7 +31,7 @@ struct ResidualRows {
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
         const std::size_t i = static_cast<std::size_t>(cell);
         const Real own = static_cast<Real>(field(i));
-        if (!Kokkos::isfinite(own)) { flags.set(BadSystem); return; }
+        if (!Kokkos::isfinite(own)) { flags.set(scalar::detail::BadSystem); return; }
         Real residual = 0;
         for (auto k = data.offsets(i); k < data.offsets(i+1); ++k) {
             const auto face = data.faces(k);
@@ -45,7 +45,7 @@ struct ResidualRows {
             residual += flux.conductance*(value-own);
             if constexpr (corrected<Correction>) residual += owner ? -flux.constant : flux.constant;
         }
-        add_checked(output, i, residual, flags);
+        scalar::detail::add_checked(output, i, residual, flags);
     }
 };
 
@@ -77,7 +77,7 @@ struct ResidualBoundary {
         const std::size_t i = static_cast<std::size_t>(c.owner);
         const Real value = flux.owner == Real{0} ? flux.constant :
             flux.owner*static_cast<Real>(field(i))+flux.constant;
-        atomic_add_checked(output, i, -value, flags);
+        scalar::detail::atomic_add_checked(output, i, -value, flags);
     }
 };
 

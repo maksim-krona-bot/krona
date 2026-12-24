@@ -492,7 +492,7 @@ private:
     /// @brief Builds the borrowed mesh descriptor used by the inner-face kernels.
     /// @return `StencilData` borrowing mesh geometry, connectivity, and any cached metrics.
     auto stencil_data() const {
-        return detail::StencilData<Space>{plan_.mesh_view(), plan_.connectivity_view(), plan_.geometry_view()};
+        return StencilData<Space>{plan_.mesh_view(), plan_.connectivity_view(), plan_.geometry_view()};
     }
     /// @brief Returns how many rows on this rank can be written.
     /// @return Number of owned cells (`n_own`).

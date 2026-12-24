@@ -5,14 +5,19 @@
 #include <krona/fields/field_storage.hpp>
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
+#include <krona/numerics/face_quadrature/rule.hpp>
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 
+#include <Kokkos_NumericTraits.hpp>
+
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -32,6 +37,42 @@ using Vec = math::Vector3<Real>;
 using Model = bp::Incompressible<thermodynamics::ConstantDensity<Real>, false>;
 using test::check;
 using test::host_snapshot;
+
+/// @brief Computes an absolute tolerance keeping strict FP64 checks while scaling with FP32 precision and magnitude.
+template<class A = Real, class B = Real>
+double scaled_tol(double fp64_tol, double scale = 1.0, double factor = 64.0) {
+    const double eps = std::max({static_cast<double>(Kokkos::epsilon_v<A>),
+                                 static_cast<double>(Kokkos::epsilon_v<B>),
+                                 static_cast<double>(Kokkos::epsilon_v<GeometryReal>)});
+    const double mag = std::max(1.0, std::abs(scale));
+    return std::max(fp64_tol, factor * eps * mag);
+}
+
+// Compile-time lifetime guards: projection views accept lvalues and reject both mutable and const rvalues.
+using LifetimeTestManager = bp::Manager<Model, Exec, Real>;
+using PressureView = inc::PressureProjectionView<LifetimeTestManager, inc::PressureField::Pressure>;
+using CorrectionView = inc::PressureProjectionView<LifetimeTestManager, inc::PressureField::Correction>;
+static_assert(std::is_constructible_v<PressureView, LifetimeTestManager&>);
+static_assert(std::is_constructible_v<PressureView, const LifetimeTestManager&>);
+static_assert(!std::is_constructible_v<PressureView, LifetimeTestManager&&>);
+static_assert(!std::is_constructible_v<PressureView, const LifetimeTestManager&&>);
+static_assert(std::is_constructible_v<CorrectionView, LifetimeTestManager&>);
+static_assert(std::is_constructible_v<CorrectionView, const LifetimeTestManager&>);
+static_assert(!std::is_constructible_v<CorrectionView, LifetimeTestManager&&>);
+static_assert(!std::is_constructible_v<CorrectionView, const LifetimeTestManager&&>);
+template<class M>
+concept CanPressureView = requires(M&& m) { inc::pressure_boundary_view(static_cast<M&&>(m)); };
+template<class M>
+concept CanCorrectionView = requires(M&& m) { inc::pressure_correction_boundary_view(static_cast<M&&>(m)); };
+
+static_assert(CanPressureView<LifetimeTestManager&>);
+static_assert(CanPressureView<const LifetimeTestManager&>);
+static_assert(!CanPressureView<LifetimeTestManager&&>);
+static_assert(!CanPressureView<const LifetimeTestManager&&>);
+static_assert(CanCorrectionView<LifetimeTestManager&>);
+static_assert(CanCorrectionView<const LifetimeTestManager&>);
+static_assert(!CanCorrectionView<LifetimeTestManager&&>);
+static_assert(!CanCorrectionView<const LifetimeTestManager&&>);
 
 /// @brief Minimal host mesh fixture holding primary arrays and auxiliary views.
 struct Fixture {
@@ -378,8 +419,9 @@ void pressure_projection(const Exec& exec) {
     const Real h1 = static_cast<Real>(f.geometry.face_normal_dist[1]);
     const Real a1 = static_cast<Real>(f.host.face_area[1]);
     const double expected_diag = static_cast<double>(Real{1.5} * a1 / h1);
-    test::near(host_snapshot(exec, target.values)(0), expected_diag, 1e-12, "p' Dirichlet diagonal");
-    test::near(host_snapshot(exec, target.rhs)(0), 0.0, 1e-12, "p' Dirichlet zero RHS");
+    test::near(host_snapshot(exec, target.values)(0), expected_diag,
+               scaled_tol(1e-12, expected_diag), "p' Dirichlet diagonal");
+    test::near(host_snapshot(exec, target.rhs)(0), 0.0, scaled_tol(1e-12), "p' Dirichlet zero RHS");
 
     // Pressure view evaluates the profiled outlet pressure at time t = 0.25 with tangential correction.
     constexpr Real time = Real(0.25);
@@ -402,7 +444,10 @@ void pressure_projection(const Exec& exec) {
     const double expected_flux = static_cast<double>(Real{1.5} * a1 * n_dot_grad);
     const double residual = host_snapshot(exec, target.rhs)(0) -
                             host_snapshot(exec, target.values)(0) * static_cast<double>(p_owner);
-    test::near(residual, expected_flux, 1e-12, "profiled PressureOutlet exact linear flux");
+    const double flux_scale = std::max({1.0, std::abs(expected_flux),
+                                        std::abs(expected_diag * static_cast<double>(p_owner))});
+    test::near(residual, expected_flux, scaled_tol(1e-12, flux_scale),
+               "profiled PressureOutlet exact linear flux");
 }
 
 /// @brief Verifies momentum boundary assembly for no-slip, velocity inlet, slip/symmetry (axis & skewed), outlet, and mu=0.
@@ -477,7 +522,8 @@ void run_momentum_boundary(const Exec& exec) {
             const Real q_n = n.dot(n - n * n.dot(n));
             const Vec probe{Real{1}, Real{-2}, Real{3}};
             const Real q_p = probe.dot(probe - n * n.dot(probe));
-            test::near(static_cast<double>(q_n), 0.0, 1e-14, "slip projection annihilates normal");
+            test::near(static_cast<double>(q_n), 0.0, scaled_tol(1e-14, 1.0, 16.0),
+                       "slip projection annihilates normal");
             check(q_p >= Real{0}, "slip projection I - n*n^T must be positive semidefinite");
         } else if (face == 2) {
             exp_diag += static_cast<double>(coeff);
@@ -485,31 +531,38 @@ void run_momentum_boundary(const Exec& exec) {
         } else if (face == 3) {
             // Axis-aligned symmetry plane (ny = 1): y-RHS must be 0 to enforce un = 0 in 1 step.
             const Vec rhs = (u_prev - n * n.dot(u_prev + delta)) * coeff;
-            test::near(static_cast<double>(rhs.y), static_cast<double>(-coeff * delta.y), 1e-14,
-                       "axis-aligned symmetry normal RHS");
+            const double sym_scale = std::max(1.0, static_cast<double>(coeff) * std::abs(static_cast<double>(u_prev.y)));
+            test::near(static_cast<double>(rhs.y), static_cast<double>(-coeff * delta.y),
+                       scaled_tol(1e-14, sym_scale, 32.0), "axis-aligned symmetry normal RHS");
             exp_diag += static_cast<double>(coeff);
             exp_rhs = exp_rhs + rhs;
         } else if (face == 5) {
             const Vec dir = Vec{-0.5, 0.25, -1};
             const Real mu_n = dir.dot(n);
             const Vec u_bf = dir * (Real(-0.6) / mu_n);
-            test::near(static_cast<double>(u_bf.dot(n)), -0.6, 1e-14, "backflow normal speed matches un");
+            test::near(static_cast<double>(u_bf.dot(n)), -0.6, scaled_tol(1e-14, 1.0, 16.0),
+                       "backflow normal speed matches un");
             exp_diag += static_cast<double>(coeff);
             exp_rhs = exp_rhs + (u_bf - delta) * coeff;
         }
     }
-    test::near(exp_slip_residual_diff, 0.0, 1e-24, "slip deferred RHS matches slip_relation at convergence");
+    const double slip_res_tol = scaled_tol(1e-12, std::max(1.0, static_cast<double>(u_prev.y)), 32.0);
+    test::near(exp_slip_residual_diff, 0.0, slip_res_tol * slip_res_tol,
+               "slip deferred RHS matches slip_relation at convergence");
 
-    const double tol = std::is_same_v<Storage, float> ? 1e-5 : 1e-12;
     const auto vals = host_snapshot(exec, target.values);
     const auto v = target.view();
     const auto rx = host_snapshot(exec, v.rhs_x);
     const auto ry = host_snapshot(exec, v.rhs_y);
     const auto rz = host_snapshot(exec, v.rhs_z);
-    test::near(static_cast<double>(vals(0)), exp_diag, tol, "shared momentum diagonal");
-    test::near(static_cast<double>(rx(0)), static_cast<double>(exp_rhs.x), tol, "momentum rhs_x");
-    test::near(static_cast<double>(ry(0)), static_cast<double>(exp_rhs.y), tol, "momentum rhs_y");
-    test::near(static_cast<double>(rz(0)), static_cast<double>(exp_rhs.z), tol, "momentum rhs_z");
+    test::near(static_cast<double>(vals(0)), exp_diag,
+               scaled_tol<Real, Storage>(1e-12, exp_diag), "shared momentum diagonal");
+    test::near(static_cast<double>(rx(0)), static_cast<double>(exp_rhs.x),
+               scaled_tol<Real, Storage>(1e-12, static_cast<double>(exp_rhs.x)), "momentum rhs_x");
+    test::near(static_cast<double>(ry(0)), static_cast<double>(exp_rhs.y),
+               scaled_tol<Real, Storage>(1e-12, static_cast<double>(exp_rhs.y)), "momentum rhs_y");
+    test::near(static_cast<double>(rz(0)), static_cast<double>(exp_rhs.z),
+               scaled_tol<Real, Storage>(1e-12, static_cast<double>(exp_rhs.z)), "momentum rhs_z");
 
     // Zero viscosity (inviscid limit) must succeed with zero contribution.
     target.reset(exec);
@@ -561,7 +614,12 @@ void convection_inflow(const Exec& exec) {
     const auto cell_speed = inc::cell_normal_speed(ConstantVelocityReader{Vec{Real{3}, Real{-4}, Real{5}}});
     boundary::FaceContext<Real> sample_ctx{};
     sample_ctx.nx = Real{1};
-    test::near(static_cast<double>(cell_speed(sample_ctx)), 3.0, 1e-14, "cell_normal_speed projection");
+    sample_ctx.face = 1;
+    sample_ctx.area = static_cast<Real>(f.host.face_area[1]);
+    test::near(static_cast<double>(cell_speed(sample_ctx)), 3.0, scaled_tol(1e-14, 3.0, 16.0),
+               "cell_normal_speed projection");
+    test::near(static_cast<double>(speed(sample_ctx)), -1.0, scaled_tol(1e-14, 1.0, 16.0),
+               "flux_normal_speed centroid projection");
 
     double expected_rhs[3]{0.0, 0.0, 0.0};
     for (std::size_t face = 0; face < 5; ++face) {
@@ -571,7 +629,8 @@ void convection_inflow(const Exec& exec) {
             const Vec d{-1, 0.25, 0};
             const Real un = Real(-2.4) / (rho * static_cast<Real>(f.host.face_area[1]));
             u = d * (un / d.dot(Vec{1, 0, 0}));
-            test::near(static_cast<double>(u.x), static_cast<double>(un), 1e-14, "backflow normal component");
+            test::near(static_cast<double>(u.x), static_cast<double>(un), scaled_tol(1e-14, 1.0, 16.0),
+                       "backflow normal component");
         } else if (face == 2) u = Vec{Real(0.2), Real(0.4), Real(0.6)};
         else if (face == 3) u = Vec{Real(-0.1), Real(0.3), Real(0.5)};
         else if (face == 4) u = Vec{Real(0.7), Real(-0.2), Real(0.1)};
@@ -584,11 +643,12 @@ void convection_inflow(const Exec& exec) {
         ScalarTarget target(f, exec);
         status.begin_async();
         op.add_boundary_system_async(target.view(), mgr, status, tc::FaceMassFlux{mflux},
-                                     tc::NoReconstruction{}, inc::velocity_inflow(axis, speed));
+                                     tc::NoReconstruction{}, inc::velocity_inflow(axis, ConstantFaceScalar{rho}));
         (void)status.check();
-        test::near(host_snapshot(exec, target.values)(0), static_cast<double>(mf_h(5)), 1e-12,
-                   "outflow diagonal contribution");
-        test::near(host_snapshot(exec, target.rhs)(0), expected_rhs[axis], 1e-12,
+        test::near(host_snapshot(exec, target.values)(0), static_cast<double>(mf_h(5)),
+                   scaled_tol(1e-12, static_cast<double>(mf_h(5))), "outflow diagonal contribution");
+        test::near(host_snapshot(exec, target.rhs)(0), expected_rhs[axis],
+                   scaled_tol(1e-12, expected_rhs[axis]),
                    "VelocityInflow RHS matches physical boundary conditions");
     }
 
@@ -602,7 +662,114 @@ void convection_inflow(const Exec& exec) {
                                  tc::NoReconstruction{}, inc::TemperatureInflow{});
     (void)status.check();
     const double exp_t_rhs = static_cast<double>(-mf_h(0) * Real{310} - mf_h(1) * Real{295} - mf_h(3) * Real{320});
-    test::near(host_snapshot(exec, t_target.rhs)(0), exp_t_rhs, 1e-12, "TemperatureInflow RHS");
+    test::near(host_snapshot(exec, t_target.rhs)(0), exp_t_rhs,
+               scaled_tol(1e-12, exp_t_rhs), "TemperatureInflow RHS");
+}
+
+/// @brief Two-point face quadrature rule with asymmetric weights `0.25` and `0.75` for unit-area faces.
+struct AsymmetricFacePoints {
+    mesh::device::MeshView<Space> mesh;
+    std::size_t size() const { return static_cast<std::size_t>(mesh.sizes.n_faces); }
+    KOKKOS_INLINE_FUNCTION std::size_t point_count(std::size_t) const { return 2; }
+    KOKKOS_INLINE_FUNCTION numerics::face_quadrature::Point point(std::size_t face, std::size_t slot) const {
+        return {{0, slot == 0 ? GeometryReal{-0.25} : GeometryReal{0.25}, 0},
+                {mesh.geometry.face_normal_x(face), mesh.geometry.face_normal_y(face), mesh.geometry.face_normal_z(face)},
+                slot == 0 ? GeometryReal{0.25} : GeometryReal{0.75}};
+    }
+};
+
+/// @brief Supplies distinct quadrature-point fluxes on face 1 (`-0.5` at weight `0.25`, `-0.75` at weight `0.75`).
+struct SplitOutletMassFlux {
+    template<class Context>
+    KOKKOS_INLINE_FUNCTION Real operator()(const Context& c) const {
+        return c.face == 1 ? Real(-1.25) : Real{0};
+    }
+
+    template<class Context>
+    KOKKOS_INLINE_FUNCTION Real at_point(const Context& c, std::size_t slot) const {
+        if (c.face != 1) return Real{0};
+        return slot == 0 ? Real(-0.5) : Real(-0.75);
+    }
+};
+
+/// @brief Regression test for `PressureOutlet` backflow velocity and RHS under asymmetric Gauss quadrature.
+void convection_inflow_quadrature(const Exec& exec) {
+    const auto comm = mpi::CommView::world();
+    auto f = unit_cell(false);
+    // Keep face 1 (xp) at unit area so weights 0.25 and 0.75 sum to the full face area.
+    f.host.face_area[1] = GeometryReal{1};
+    f.geometry.face_area_over_normal_dist[1] = GeometryReal{1} / f.geometry.face_normal_dist[1];
+    Attached a(f, exec);
+    const Model model{{Real{1}}};
+    bp::Manager<Model, Exec, Real> mgr(a.layout, model);
+    const bp::PressureOutlet<Real> outlet{
+        Real{0}, {bp::BackflowMode::DirectionTemperature, {}, Vec{Real{-1}, Real(0.25), Real{0}}, Real{0}}};
+    for (mesh::PatchId p = 0; p < 6; ++p)
+        mgr.set(p, bp::AdiabaticWall<Real>{});
+    mgr.set(1, outlet);
+    mgr.finalize();
+
+    // Direct check: total face rate -1 split by weights 0.25 and 0.75 gives un = -1 at both points (not -4 / -1.333).
+    const auto ux_inflow = inc::velocity_inflow(0, ConstantFaceScalar{Real{1}});
+    const auto uy_inflow = inc::velocity_inflow(1, ConstantFaceScalar{Real{1}});
+    boundary::FaceContext<Real> q0{};
+    q0.face = 1; q0.nx = Real{1}; q0.area = Real(0.25);
+    boundary::FaceContext<Real> q1{};
+    q1.face = 1; q1.nx = Real{1}; q1.area = Real(0.75);
+    test::near(static_cast<double>(ux_inflow(q0, outlet, Real(-0.25))), -1.0,
+               scaled_tol(1e-14), "quadrature point 0 backflow normal speed");
+    test::near(static_cast<double>(ux_inflow(q1, outlet, Real(-0.75))), -1.0,
+               scaled_tol(1e-14), "quadrature point 1 backflow normal speed");
+    test::near(static_cast<double>(uy_inflow(q0, outlet, Real(-0.25))), 0.25,
+               scaled_tol(1e-14), "quadrature point 0 backflow tangential velocity");
+    test::near(static_cast<double>(uy_inflow(q1, outlet, Real(-0.75))), 0.25,
+               scaled_tol(1e-14), "quadrature point 1 backflow tangential velocity");
+
+    // Full ConvectionOperator with asymmetric Gauss weights and UniformMassFlux{-1} (only face 1 active).
+    const tc::ConvectionPlan<Exec, Real> plan(a.mesh.view(), a.connectivity.view(), comm, exec);
+    const AsymmetricFacePoints rule{a.mesh.view()};
+    const tc::ConvectionOperator<Exec, Real, AsymmetricFacePoints> op(plan, rule);
+    Kokkos::View<Real*, Space> mflux("quad_mflux", static_cast<std::size_t>(f.host.n_faces));
+    const auto mf_h = Kokkos::create_mirror(mflux);
+    for (LocalIndex k = 0; k < f.host.n_faces; ++k) mf_h(k) = k == 1 ? Real{-1} : Real{0};
+    Kokkos::deep_copy(exec, mflux, mf_h);
+
+    const std::array<double, 3> expected_uniform{-1.0, 0.25, 0.0};
+    ts::AssemblyStatus<Exec> status(exec);
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        ScalarTarget target(f, exec);
+        status.begin_async();
+        op.add_boundary_system_async(target.view(), mgr, status, tc::FaceMassFlux{mflux},
+                                     tc::NoReconstruction{}, inc::velocity_inflow(axis, ConstantFaceScalar{Real{1}}));
+        (void)status.check();
+        test::near(host_snapshot(exec, target.rhs)(0), expected_uniform[axis],
+                   scaled_tol(1e-12, expected_uniform[axis]),
+                   "asymmetric Gauss quadrature backflow RHS");
+
+        Kokkos::View<Real*, Space> field("field", 1), residual("residual", 1);
+        Kokkos::deep_copy(exec, field, static_cast<Real>(expected_uniform[axis]));
+        Kokkos::deep_copy(exec, residual, Real{0});
+        status.begin_async();
+        op.add_residual_async(field, residual, mgr, status, tc::FaceMassFlux{mflux},
+                              tc::NoReconstruction{}, inc::velocity_inflow(axis, ConstantFaceScalar{Real{1}}));
+        (void)status.check();
+        test::near(static_cast<double>(host_snapshot(exec, residual)(0)), expected_uniform[axis],
+                   scaled_tol(1e-12, expected_uniform[axis]),
+                   "asymmetric Gauss quadrature backflow residual");
+    }
+
+    // Point-flux provider (at_point): m0=-0.5 on w0=0.25 (un=-2) and m1=-0.75 on w1=0.75 (un=-1).
+    const std::array<double, 3> expected_split{-1.75, 0.4375, 0.0};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        ScalarTarget target(f, exec);
+        status.begin_async();
+        op.add_boundary_system_async(target.view(), mgr, status, SplitOutletMassFlux{},
+                                     tc::NoReconstruction{}, inc::velocity_inflow(axis, ConstantFaceScalar{Real{1}}));
+        (void)status.check();
+        test::near(host_snapshot(exec, target.rhs)(0), expected_split[axis],
+                   scaled_tol(1e-12, expected_split[axis]),
+                   "point-flux quadrature backflow RHS");
+    }
 }
 
 /// @brief Verifies distributed MPI ranks including interior ranks with zero boundary faces.
@@ -646,8 +813,10 @@ void distributed(const Exec& exec) {
     const auto rx = host_snapshot(exec, m_target.view().rhs_x);
     for (std::size_t i = 0; i < static_cast<std::size_t>(f.host.n_own); ++i) {
         const bool is_inlet_cell = (comm.rank() == 0 && i == 0);
-        test::near(vals(i), is_inlet_cell ? 1.0 : 0.0, 1e-12, "distributed momentum diagonal");
-        test::near(rx(i), is_inlet_cell ? 2.0 : 0.0, 1e-12, "distributed momentum rhs_x");
+        test::near(vals(i), is_inlet_cell ? 1.0 : 0.0,
+                   scaled_tol<Real, double>(1e-12, is_inlet_cell ? 1.0 : 0.0), "distributed momentum diagonal");
+        test::near(rx(i), is_inlet_cell ? 2.0 : 0.0,
+                   scaled_tol<Real, double>(1e-12, is_inlet_cell ? 2.0 : 0.0), "distributed momentum rhs_x");
     }
 }
 
@@ -657,7 +826,7 @@ struct UnsupportedCondition {};
 /// @brief Triggers one contract-violation diagnostic to verify rejection paths.
 void rejection(const Exec& exec, std::string_view which) {
     if (which == "reject_bad_component") {
-        (void)inc::velocity_inflow(3, ConstantFaceScalar{Real{-1}});
+        (void)inc::velocity_inflow(3, ConstantFaceScalar{Real{1}});
         check(false, "invalid component index was accepted");
     }
 
@@ -710,7 +879,7 @@ void rejection(const Exec& exec, std::string_view which) {
                                      tc::NoReconstruction{}, inc::TemperatureInflow{});
     else
         op.add_boundary_system_async(target.view(), mgr, status, tc::UniformMassFlux<Real>{Real{-1}},
-                                     tc::NoReconstruction{}, inc::velocity_inflow(0, ConstantFaceScalar{Real{-1}}));
+                                     tc::NoReconstruction{}, inc::velocity_inflow(0, ConstantFaceScalar{Real{1}}));
     (void)status.check();
     check(false, "invalid convection inflow input was accepted");
 }
@@ -734,6 +903,7 @@ int main(int argc, char** argv) {
         test::Case{"pressure_projection", pressure_projection},
         test::Case{"momentum_boundary", momentum_boundary},
         test::Case{"convection_inflow", convection_inflow},
+        test::Case{"convection_inflow_quadrature", convection_inflow_quadrature},
         test::Case{"float_storage", float_storage},
         test::Case{"distributed", distributed}};
     const std::array rejected{

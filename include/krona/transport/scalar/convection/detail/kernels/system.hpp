@@ -106,7 +106,7 @@ struct AddBoundary {
                         -m * boundary_increment<Real>(reconstruction, sample, flags, point), flags);
             } else if constexpr (AddRhs) {
                 scalar::detail::atomic_add_checked(target.rhs, i,
-                    -m * inflow_value<Real>(inflow, sample, condition, flags), flags);
+                    -m * inflow_value<Real>(inflow, sample, condition, m, flags), flags);
             }
         });
     }

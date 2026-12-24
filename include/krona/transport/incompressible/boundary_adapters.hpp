@@ -104,6 +104,21 @@ KOKKOS_INLINE_FUNCTION bool representable_diagonal(Real diagonal) {
     return !(diagonal > Real{0}) || stored > Value{0};
 }
 
+/// @brief Converts a signed mass flow rate, density, and face area (or quadrature weight) to outward normal velocity.
+/// @tparam Real Floating-point type of the calculation.
+/// @param mass_rate Signed outward mass flow rate at the sample (weighted by `area` under quadrature).
+/// @param rho Positive face density at the sample.
+/// @param area Face area at the centroid or area weight at a quadrature point.
+/// @return Signed outward normal velocity `mass_rate / (rho * area)`, or quiet NaN on invalid inputs.
+template<class Real>
+KOKKOS_INLINE_FUNCTION Real normal_speed_from_mass_rate(Real mass_rate, Real rho, Real area) {
+    const Real denom = rho * area;
+    if (!Kokkos::isfinite(mass_rate) || !Kokkos::isfinite(rho) || !(rho > Real{0}) ||
+        !Kokkos::isfinite(area) || !(area > Real{0}) || !Kokkos::isfinite(denom) || !(denom > Real{0}))
+        return Kokkos::quiet_NaN_v<Real>;
+    return mass_rate / denom;
+}
+
 /// @brief Evaluates the backflow velocity at a `PressureOutlet` using `boundary::physical::evaluate_face`.
 /// @tparam Real Floating-point type of the boundary calculation.
 /// @tparam Condition Direct or profiled `PressureOutlet<Real>`.
@@ -312,9 +327,9 @@ public:
     static constexpr PressureField field = Field;           ///< Projected field selector (`Pressure` or `Correction`).
 
     /// @brief Borrows a physical boundary manager without copying its patch bindings.
-    /// @param manager Finalized physical boundary manager that must outlive this view and its submissions.
+    /// @param manager Finalized physical boundary manager lvalue that must outlive this view and its submissions.
     explicit PressureProjectionView(const Manager& manager) : manager_(&manager) {}
-    PressureProjectionView(Manager&&) = delete;
+    PressureProjectionView(const Manager&&) = delete;
 
     /// @brief Returns the mesh boundary geometry view shared with the physical manager.
     /// @return Borrowed `boundary::GeometryView<memory_space>`.
@@ -377,7 +392,7 @@ private:
 
 /// @brief Creates a scalar projection view for static pressure `p` (`PressureOutlet -> FixedValue{p_out}`).
 /// @tparam Manager Instantiation of `boundary::physical::Manager`.
-/// @param manager Physical boundary manager that must outlive the returned view.
+/// @param manager Physical boundary manager lvalue that must outlive the returned view.
 /// @return `PressureProjectionView<Manager, PressureField::Pressure>` borrowing `manager`.
 template<class Manager>
 [[nodiscard]] PressureProjectionView<Manager, PressureField::Pressure>
@@ -385,9 +400,15 @@ pressure_boundary_view(const Manager& manager) {
     return PressureProjectionView<Manager, PressureField::Pressure>(manager);
 }
 
+/// @brief Disallows binding a pressure projection view to a temporary or const-rvalue manager.
+/// @tparam Manager Instantiation of `boundary::physical::Manager`.
+template<class Manager>
+PressureProjectionView<Manager, PressureField::Pressure>
+pressure_boundary_view(const Manager&&) = delete;
+
 /// @brief Creates a scalar projection view for pressure correction `p'` (`PressureOutlet -> FixedValue{0}`).
 /// @tparam Manager Instantiation of `boundary::physical::Manager`.
-/// @param manager Physical boundary manager that must outlive the returned view.
+/// @param manager Physical boundary manager lvalue that must outlive the returned view.
 /// @return `PressureProjectionView<Manager, PressureField::Correction>` borrowing `manager`.
 template<class Manager>
 [[nodiscard]] PressureProjectionView<Manager, PressureField::Correction>
@@ -395,27 +416,30 @@ pressure_correction_boundary_view(const Manager& manager) {
     return PressureProjectionView<Manager, PressureField::Correction>(manager);
 }
 
-/// @brief Computes outward normal velocity on a boundary face from signed mass flux and face density.
-/// @tparam Flux Device-callable returning signed outward mass flow rate `m_f` for a face context.
+/// @brief Disallows binding a pressure-correction projection view to a temporary or const-rvalue manager.
+/// @tparam Manager Instantiation of `boundary::physical::Manager`.
+template<class Manager>
+PressureProjectionView<Manager, PressureField::Correction>
+pressure_correction_boundary_view(const Manager&&) = delete;
+
+/// @brief Computes outward normal velocity on a centroid boundary face from signed mass flux and face density.
+/// @tparam Flux Device-callable returning signed outward mass flow rate `m_f` for a centroid face context.
 /// @tparam Density Device-callable returning positive face density `rho_f` for a face context.
+/// @details Intended for centroid-based callers such as `add_momentum_boundary_async()`, where `c.area`
+/// matches the full face area over which `flux(c)` is integrated.
 template<class Flux, class Density>
 struct FluxNormalSpeed {
     Flux flux;       ///< Signed outward mass flow rate provider.
     Density density; ///< Positive face density provider.
 
-    /// @brief Evaluates `m_f / (rho_f * A_f)` at a boundary face.
+    /// @brief Evaluates `m_f / (rho_f * A_f)` at a centroid boundary face.
     /// @tparam Real Floating-point type of the face context and result.
-    /// @param c Boundary face context supplying face area and evaluation time.
+    /// @param c Centroid boundary face context supplying full face area and evaluation time.
     /// @return Signed outward normal velocity, or quiet NaN if any input is nonfinite or nonpositive.
     template<class Real>
     KOKKOS_INLINE_FUNCTION Real operator()(const boundary::FaceContext<Real>& c) const {
-        const Real m = static_cast<Real>(flux(c));
-        const Real rho = static_cast<Real>(density(c));
-        const Real denom = rho * c.area;
-        if (!Kokkos::isfinite(m) || !Kokkos::isfinite(rho) || !(rho > Real{0}) ||
-            !Kokkos::isfinite(c.area) || !(c.area > Real{0}) || !Kokkos::isfinite(denom) || !(denom > Real{0}))
-            return Kokkos::quiet_NaN_v<Real>;
-        return m / denom;
+        return detail::normal_speed_from_mass_rate(
+            static_cast<Real>(flux(c)), static_cast<Real>(density(c)), c.area);
     }
 };
 
@@ -459,22 +483,26 @@ cell_normal_speed(Velocity velocity) {
 }
 
 /// @brief Convection inflow policy supplying one Cartesian velocity component for `boundary::physical` patches.
-/// @tparam NormalSpeed Device-callable returning signed outward normal speed at a `boundary::FaceContext<Real>`.
-/// @details Compatible with `transport::scalar::convection::ConvectionOperator`. Returns quiet NaN on
-/// `BackflowMode::Reject`, `SlipWall`, `Symmetry`, or unsupported conditions so the convection batch flags `BadInflow`.
-template<class NormalSpeed>
+/// @tparam Density Device-callable returning positive face density `rho_f` at a `boundary::FaceContext<Real>`.
+/// @details Compatible with `transport::scalar::convection::ConvectionOperator`. Uses the sample mass flow rate
+/// supplied by the operator (`c.area` is the full face area at the centroid or the quadrature weight at a Gauss point),
+/// so `un = mass_rate / (rho * c.area)` stays exact under both centroid and quadrature integration. Returns quiet NaN
+/// on `BackflowMode::Reject`, `SlipWall`, `Symmetry`, or unsupported conditions so the convection batch flags `BadInflow`.
+template<class Density>
 struct VelocityInflow {
-    std::size_t component = 0;  ///< Cartesian velocity component index (`0` = x, `1` = y, `2` = z).
-    NormalSpeed normal_speed{}; ///< Outward normal velocity provider used to resolve `PressureOutlet` backflow.
+    std::size_t component = 0; ///< Cartesian velocity component index (`0` = x, `1` = y, `2` = z).
+    Density density{};         ///< Positive face density provider used to resolve `PressureOutlet` backflow.
 
-    /// @brief Evaluates the inflow velocity component when mass enters through a boundary face.
+    /// @brief Evaluates the inflow velocity component when mass enters through a boundary face or quadrature point.
     /// @tparam Real Arithmetic type used by the convection kernel.
     /// @tparam Condition Direct or profiled physical boundary condition assigned to the patch.
-    /// @param c Boundary face context and evaluation time.
+    /// @param c Boundary face or quadrature-point context (`c.area` is face area or quadrature weight).
     /// @param condition Physical boundary condition for the active patch.
+    /// @param mass_rate Signed outward mass flow rate at `c` computed by the convection operator.
     /// @return Prescribed velocity component, or quiet NaN if inflow is missing, rejected, or invalid.
     template<class Real, class Condition>
-    KOKKOS_INLINE_FUNCTION Real operator()(const boundary::FaceContext<Real>& c, const Condition& condition) const {
+    KOKKOS_INLINE_FUNCTION Real operator()(const boundary::FaceContext<Real>& c, const Condition& condition,
+                                           Real mass_rate) const {
         KOKKOS_ASSERT(component < 3);
         const auto numeric = boundary::physical::sample_condition(condition, c);
         using Numeric = std::remove_cvref_t<decltype(numeric)>;
@@ -484,7 +512,8 @@ struct VelocityInflow {
             return math::isfinite(numeric.velocity) ? numeric.velocity[component] : Kokkos::quiet_NaN_v<Real>;
         } else if constexpr (std::is_same_v<Numeric, boundary::physical::PressureOutlet<Real>>) {
             math::Vector3<Real> backflow_velocity{};
-            const Real un = static_cast<Real>(normal_speed(c));
+            const Real un = detail::normal_speed_from_mass_rate(
+                mass_rate, static_cast<Real>(density(c)), c.area);
             if (!detail::try_outlet_backflow_velocity(condition, c, un, backflow_velocity))
                 return Kokkos::quiet_NaN_v<Real>;
             return backflow_velocity[component];
@@ -495,14 +524,14 @@ struct VelocityInflow {
 };
 
 /// @brief Builds a `VelocityInflow` policy for one Cartesian momentum component.
-/// @tparam NormalSpeed Device-callable returning signed outward normal velocity at a face context.
+/// @tparam Density Device-callable returning positive face density `rho_f` at a face context.
 /// @param component Cartesian velocity component index (`0` = x, `1` = y, `2` = z).
-/// @param normal_speed Outward normal velocity provider used on `PressureOutlet` backflow.
-/// @return `VelocityInflow<NormalSpeed>` for the requested component.
-template<class NormalSpeed>
-[[nodiscard]] VelocityInflow<NormalSpeed> velocity_inflow(std::size_t component, NormalSpeed normal_speed) {
+/// @param density Positive face density provider used on `PressureOutlet` backflow.
+/// @return `VelocityInflow<Density>` for the requested component.
+template<class Density>
+[[nodiscard]] VelocityInflow<Density> velocity_inflow(std::size_t component, Density density) {
     mpi::require(component < 3, "Incompressible boundary: velocity component index must be 0, 1, or 2");
-    return {component, normal_speed};
+    return {component, density};
 }
 
 /// @brief Convection inflow policy supplying fluid temperature for `boundary::physical` patches.

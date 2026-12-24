@@ -91,7 +91,7 @@ struct ResidualBoundary {
             const std::size_t i = static_cast<std::size_t>(sample.owner);
             const Real value = m > Real{0}
                 ? static_cast<Real>(field(i)) + boundary_increment<Real>(reconstruction, sample, flags, point)
-                : inflow_value<Real>(inflow, sample, condition, flags);
+                : inflow_value<Real>(inflow, sample, condition, m, flags);
             scalar::detail::atomic_add_checked(output, i, -m * value, flags);
         });
     }

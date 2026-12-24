@@ -7,7 +7,7 @@ if(NOT MPIEXEC_EXECUTABLE)
     message(FATAL_ERROR "Incompressible boundary adapter tests require an MPI launcher")
 endif()
 
-foreach(case IN ITEMS pressure_projection momentum_boundary convection_inflow float_storage)
+foreach(case IN ITEMS pressure_projection momentum_boundary convection_inflow convection_inflow_quadrature float_storage)
     krona_add_test(
         NAME "transport.incompressible.${case}"
         TARGET krona_test_incompressible_boundaries

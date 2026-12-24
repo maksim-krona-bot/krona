@@ -724,7 +724,7 @@ endif()
     #=== THERMODYNAMICS ===
     #======================   
 krona_interface(thermodynamics krona::execution krona::mpi)
-krona_interface(flow krona::math krona::build_config)
+krona_interface(flow krona::math krona::fields krona::thermodynamics)
 
 
     #================

@@ -8,6 +8,7 @@
 - [2. Run a batch](#2-run-a-batch)
 - [3. Report errors from helper functions](#3-report-errors-from-helper-functions)
 - [4. Rules and lifetime](#4-rules-and-lifetime)
+- [5. Measure elapsed time](#5-measure-elapsed-time)
 
 ## 1. Define a group
 
@@ -80,3 +81,7 @@ Copies of `DeviceErrors` share the same local `bool`, so passing by value works.
 - Do not nest batches or call `device_flags()` / `check()` outside an open batch (`pending()` is `true` from `begin_async()` to `check()`).
 - `Status` is rank-local (no MPI reductions) and non-copyable. Keep it alive while kernels hold its `DeviceFlags`.
 - Destroying a `Status` while `pending()` fences `exec` before freeing memory, but skips `Group::check`.
+
+## 5. Measure elapsed time
+
+Include `<krona/diagnostics/iteration_timer.hpp>` and construct an `IterationTimer` with a flag that enables timing. When enabled, `lap()` returns seconds since construction or the previous lap, and `total()` returns seconds since construction. Both return zero when disabled. The timer reads a host clock. If a phase queues asynchronous work, synchronize that work before calling `lap()` when its completion time is needed.

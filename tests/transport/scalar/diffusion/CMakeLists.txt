@@ -41,3 +41,33 @@ foreach(i RANGE "${last}")
         LABELS "transport;diffusion;contract"
         SERIAL)
 endforeach()
+
+# Standalone tests for the promoted public face-flux and stencil geometry helpers.
+add_executable(krona_test_diffusion_face_flux test_face_flux.cpp fixture.hpp)
+target_link_libraries(krona_test_diffusion_face_flux PRIVATE krona_test_harness krona::transport_scalar_diffusion)
+foreach(case IN ITEMS geometry_helpers interior_flux_linear boundary_flux_relations)
+    krona_add_test(
+        NAME "transport.scalar.diffusion.face_flux.${case}"
+        TARGET krona_test_diffusion_face_flux
+        CASE "${case}"
+        LABELS "transport;diffusion"
+        TIMEOUT 60
+        SERIAL)
+endforeach()
+set(flux_cases bad_diffusion bad_weight bad_correction bad_boundary bad_boundary_slope)
+set(flux_messages "coefficient must be finite and positive" "coefficient must be finite and positive"
+    "invalid correction data" "invalid affine boundary flux" "correction-dependent boundary slope")
+list(LENGTH flux_cases flux_count)
+math(EXPR flux_last "${flux_count}-1")
+foreach(i RANGE "${flux_last}")
+    list(GET flux_cases "${i}" case)
+    list(GET flux_messages "${i}" expected)
+    krona_add_expect_failure_test(
+        NAME "transport.scalar.diffusion.face_flux.reject_${case}"
+        TARGET krona_test_diffusion_face_flux
+        CASE "${case}"
+        EXPECT "${expected}"
+        TIMEOUT 45
+        LABELS "transport;diffusion;contract"
+        SERIAL)
+endforeach()

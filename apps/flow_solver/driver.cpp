@@ -25,7 +25,6 @@
 #include <cstdlib>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <span>
 #include <string>
 
@@ -176,16 +175,6 @@ int solve(const Options& options, mpi::CommView comm) {
 
     using Solver = fs::Solver<Exec, Real, decltype(properties)>;
 
-    // allocate gradients if needed
-    const auto gradient_size = needs_gradients ? cells : 0;
-    constexpr auto cell = fields::FieldLocation::Cell;
-    fields::FieldStorage<StorageReal, 3, Exec> grad_pressure("grad_pressure", gradient_size, cell, exec);
-    fields::FieldStorage<StorageReal, 9, Exec> grad_velocity("grad_velocity", gradient_size, cell, exec);
-    fields::FieldStorage<StorageReal, 3, Exec> grad_temperature("grad_temperature", gradient_size, cell, exec);
-    std::optional<Solver::GradientPack> gradients;
-    if (needs_gradients)
-        gradients = fields::pack(grad_pressure.view(), grad_velocity.view(), grad_temperature.view());
-
     io::solver_fields::Step initial_step;
     const auto& initial = config.initial;
     if (initial.snapshot.empty()) {
@@ -195,14 +184,14 @@ int solve(const Options& options, mpi::CommView comm) {
             {compute_value(initial.velocity[0], invalid), compute_value(initial.velocity[1], invalid),
              compute_value(initial.velocity[2], invalid)},
             compute_value(initial.temperature, invalid)};
-        fs::initialize_from_primitive(exec, conserved, primitives, gas,
+        flow::initialize_from_primitive(exec, conserved, primitives, gas,
             KOKKOS_LAMBDA(std::size_t) { return reference; });
     } else {
         initial_step = initialize_from_snapshot(exec, initial.snapshot, block, comm, conserved, primitives, gas);
     }
 
     Solver solver(host, mesh_view, connectivity.view(), geometry.view(), device.halo_plan(),
-                  conserved, primitives, gradients, gas, properties, settings, comm, exec);
+                  conserved, primitives, gas, properties, settings, comm, exec);
 
     const bool root = comm.rank() == 0;
     const char* flow_name = config.viscous_enabled ? "navier_stokes" : "euler";

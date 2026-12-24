@@ -3,7 +3,7 @@
 #include <krona/mpi/error.hpp>
 #include <krona/mesh/device/validation.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
-#include <krona/transport/scalar/diffusion/detail/geometry.hpp>
+#include <krona/transport/scalar/diffusion/stencil_data.hpp>
 
 #include <Kokkos_NumericTraits.hpp>
 

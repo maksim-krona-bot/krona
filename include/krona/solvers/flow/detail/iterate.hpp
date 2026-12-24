@@ -1,15 +1,19 @@
+#pragma once
+
+#include <krona/solvers/flow/detail/assembly.hpp>
+#include <krona/solvers/flow/detail/prepare_fields.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 namespace krona::solvers::flow {
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
 template<class Boundary>
 IterationResult Solver<Exec, Real, Properties, EOS, Storage>::iterate(const Boundary& boundary) {
     mpi::require(!history_, "Flow: iterate requires steady options");
-    const StepContext step;
-    detail::IterationTimer timer{options_.measure_iteration_time};
-    IterationResult iteration;
-    assemble_residual(boundary, iteration, timer, step);
-    finish_iteration(boundary, iteration, timer, true, step);
-    return iteration;
+    return evaluate_iteration(boundary, StepContext{}, [](double) { return true; });
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
@@ -60,52 +64,68 @@ StepResult Solver<Exec, Real, Properties, EOS, Storage>::advance(const Boundary&
 template<class Exec, class Real, class Properties, class EOS, class Storage>
 template<class Boundary, class Observe>
 SolveResult Solver<Exec, Real, Properties, EOS, Storage>::solve_iterations(const Boundary& boundary,
-                                                                           const Observe& observe, 
+                                                                           const Observe& observe,
                                                                            const StepContext& step) {
     const auto& control = options_.pseudo_time;
     SolveResult result;
     while (true) {
-        detail::IterationTimer timer{options_.measure_iteration_time};
-        IterationResult iteration;
-        assemble_residual(boundary, iteration, timer, step);
-        result.final_residual = iteration.residual_norm;
-        if (result.updates == 0) result.initial_residual = result.final_residual;
-        const double tolerance = std::max(control.absolute_tolerance, control.relative_tolerance * result.initial_residual);
-        result.converged = result.final_residual <= tolerance;
-        const bool update = !result.converged && result.updates < control.maximum_iterations;
-        finish_iteration(boundary, iteration, timer, update, step);
+        const auto iteration = evaluate_iteration(boundary, step, [&](double residual_norm) {
+            result.final_residual = residual_norm;
+            if (result.updates == 0) result.initial_residual = residual_norm;
+            const double tolerance = std::max(control.absolute_tolerance,
+                                              control.relative_tolerance * result.initial_residual);
+            result.converged = residual_norm <= tolerance;
+            return !result.converged && result.updates < control.maximum_iterations;
+        });
         observe(result.updates, iteration);
-        if (!update) return result;
+        if (!iteration.linear_iterations) return result;
         ++result.updates;
     }
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
-template<class Boundary>
-void Solver<Exec, Real, Properties, EOS, Storage>::finish_iteration(const Boundary& boundary, 
-                                                                    IterationResult& result, 
-                                                                    detail::IterationTimer& timer, 
-                                                                    bool update, const StepContext& step) {
-    if (update) assemble_jacobian(boundary, step);
-    result.euler = eu::assembly_report(status_.check());
-    if (update) {
-        matrix_.commit();
-        result.timings.jacobian = timer.lap();
-        solve_linear_update(result, timer);
-    }
+template<class Boundary, class DecideUpdate>
+IterationResult Solver<Exec, Real, Properties, EOS, Storage>::evaluate_iteration(const Boundary& boundary, 
+                                                                                 const StepContext& step, 
+                                                                                 const DecideUpdate& decide_update) {
+    diagnostics::IterationTimer timer{options_.measure_iteration_time};
+    IterationResult result;
+    prepare_cell_fields(boundary, step.time);
+
+    const auto evaluate = [&](const auto& rule) {
+        with_face_reconstruction(rule, [&](const auto& reconstruction) {
+            if (timer.active() && (gradient_ || quadratic_)) exec_.fence("Flow: field preparation complete");
+            result.timings.prepare_fields = timer.lap();
+
+            assemble_residual(boundary, reconstruction, rule, step, result);
+            result.timings.residual = timer.lap();
+            const bool update = decide_update(result.residual_norm);
+            if (update) assemble_jacobian(boundary, reconstruction, step);
+            result.euler = eu::assembly_report(status_.check());
+            if (update) {
+                matrix_.commit();
+                result.timings.jacobian = timer.lap();
+                solve_linear_update(result, timer);
+            }
+        });
+    };
+    if (quadrature_) evaluate(*quadrature_);
+    else evaluate(eu::CentroidIntegration{});
+
     result.timings.total = timer.total();
+    return result;
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
-void Solver<Exec, Real, Properties, EOS, Storage>::solve_linear_update(IterationResult& result, 
-                                                                       detail::IterationTimer& timer) {
+void Solver<Exec, Real, Properties, EOS, Storage>::solve_linear_update(IterationResult& result,
+                                                                       diagnostics::IterationTimer& timer) {
     const auto solved = linear_.solve_from_zero(rhs_, increment_, result.residual_norm, exec_);
     mpi::require(solved.converged, "Flow: linear solve did not converge");
     result.linear_iterations = solved.iterations;
     if (solved.residual_checked) result.linear_residual_norm = solved.residual_norm;
     result.timings.linear_solve = timer.lap();
     detail::update_state<Real, Storage>(exec_, conserved_, increment_.read(exec_),
-        detail::primitive_views(field_), eos_, static_cast<Real>(options_.pseudo_time.relaxation));
+        krona::flow::detail::primitive_views(field_), eos_, static_cast<Real>(options_.pseudo_time.relaxation));
     increment_.commit();
     result.timings.update_state = timer.lap();
 }

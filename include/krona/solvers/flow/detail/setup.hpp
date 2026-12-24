@@ -1,11 +1,19 @@
+#pragma once
+
+#include <krona/solvers/flow/detail/solver_declaration.hpp>
+#include <krona/transport/detail/component_pack.hpp>
+
+#include <cmath>
+#include <limits>
+#include <utility>
+
 namespace krona::solvers::flow {
-namespace ct = transport::compressible;
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
 Solver<Exec, Real, Properties, EOS, Storage>::Solver(
     const mesh::host::MeshPart& host, Mesh mesh, Connectivity connectivity, Geometry geometry,
     mesh::host::HaloPlanView halo_plan, ConservativePack conserved, PrimitivePack primitives,
-    std::optional<GradientPack> gradients, EOS eos, Properties properties, Options options,
+    EOS eos, Properties properties, Options options,
     mpi::CommView comm, Exec exec)
     : exec_(exec), options_(checked(std::move(options))), mesh_(mesh), connectivity_(connectivity),
       conserved_(conserved), field_(primitives), eos_(eos), properties_(properties),
@@ -15,7 +23,7 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
       rhs_(matrix_.distribution()), increment_(matrix_.distribution()), linear_(matrix_, options_.linear),
       residual_("flow_solver/residual", static_cast<std::size_t>(mesh.sizes.n_own), fields::FieldLocation::OwnCell, exec),
       status_(exec), temporal_(static_cast<std::size_t>(mesh.sizes.n_own), exec),
-      gradients_(gradients), field_halo_(mesh, halo_plan, comm, options_.field_tag, exec) {
+      field_halo_(mesh, halo_plan, comm, options_.field_tag, exec) {
     const std::size_t owned = static_cast<std::size_t>(mesh.sizes.n_own);
     if (options_.time) {
         const std::size_t layers = options_.time->scheme == ct::TimeScheme::Bdf2 ? 2 : 1;
@@ -42,31 +50,28 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
     }
 
     if (options_.needs_gradients()) {
-        mpi::require(gradients_.has_value(), "Flow: missing primitive gradient fields");
-        transport::detail::validate_pack<Exec, 15, true>(*gradients_, cells);
-        transport::detail::reject_exact_alias(field_, *gradients_);
-        transport::detail::reject_exact_alias(conserved_, *gradients_);
         gradient_.emplace(mesh_, connectivity_, geometry, options_.gradient, exec_);
         mpi::require(field_.size() >= gradient_->required_input_size(), "Flow: missing primitive boundary slots");
+        gradients_.emplace("flow_solver/gradients", cells, fields::FieldLocation::Cell, exec_);
     }
 
     if (options_.reconstruction.method == ct::ReconstructionMethod::Quadratic)
         quadratic_.emplace(host, exec_);
 
     if (gradient_ || quadratic_) {
-        gradient_halo_.emplace(mesh_, halo_plan, comm, options_.gradient_tag, exec_);
+        derivative_halo_.emplace(mesh_, halo_plan, comm, options_.gradient_tag, exec_);
         if (gradient_)
-            gradient_halo_->add_pack(*gradients_);
+            derivative_halo_->add_field(gradients_->view());
         if (quadratic_)
             for (const auto& field : quadratic_->derivative_fields())
-                gradient_halo_->add_field(field);
+                derivative_halo_->add_field(field);
         if (options_.reconstruction.cell_limiter == ct::CellLimiter::BarthJespersen) {
             mpi::require(field_.size() >= cell_stencil_.required_value_entries(),
                          "Flow: missing primitive boundary slots for the cell limiter");
             factors_.emplace("flow_solver/limiter", cells, fields::FieldLocation::Cell, exec_);
-            gradient_halo_->add_field(factors_->view());
+            derivative_halo_->add_field(factors_->view());
         }
-        gradient_halo_->prepare();
+        derivative_halo_->prepare();
     }
 }
 

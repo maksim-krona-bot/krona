@@ -10,17 +10,21 @@ namespace krona::solvers::detail {
 
 namespace rec = numerics::reconstruction;
 
-/// @brief Owns the shared geometry and fitted derivatives for a set of reconstructed variables.
-/// @tparam WeightReal Storage precision of the uploaded fit weights.
+/// @brief Holds the mesh data and coefficients used to reconstruct cell fields.
+/// @tparam Exec Execution space that fits and evaluates the polynomials.
+/// @tparam Components Number of field components that share the same fit weights.
+/// @tparam Storage Value type of the fitted gradients and Hessians.
+/// @tparam WeightReal Value type of the fit weights stored in the plan.
 template<class Exec, std::size_t Components, class Storage, class WeightReal = GeometryReal>
 class QuadraticWorkspace {
+    /// @brief Counts of constant, linear, and quadratic fits over the owned cells.
     using Counts = std::array<std::size_t, 3>;
 
-    mesh::host::MeshAuxGeometry host_moments_; // HostSpace storage borrows these arrays.
-    mesh::device::AuxGeometryStorage<Exec> moments_;
-    Counts counts_{};
-    rec::QuadraticPlan<Exec, WeightReal> plan_;
-    rec::QuadraticCoefficients<Exec, Components, Storage> coefficients_;
+    mesh::host::MeshAuxGeometry host_moments_;                           ///< Owns the moments borrowed by moments_ in host memory.
+    mesh::device::AuxGeometryStorage<Exec> moments_;                     ///< Makes cell second moments available when evaluating the reconstruction.
+    Counts counts_{};                                                    ///< Local counts by polynomial degree, from zero to two.
+    rec::QuadraticPlan<Exec, WeightReal> plan_;                          ///< Stencils and fit weights shared by all components.
+    rec::QuadraticCoefficients<Exec, Components, Storage> coefficients_; ///< Fitted gradients and Hessians in local cell order.
 
     static auto make_plan(const mesh::host::MeshPart& host, const mesh::host::MeshAuxGeometry& moments,
                           const Exec& exec, Counts& counts) {

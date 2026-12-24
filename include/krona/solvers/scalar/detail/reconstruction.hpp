@@ -13,6 +13,9 @@ namespace ts = transport::scalar;
 /// @tparam Real Scalar type storing the selected MUSCL parameter.
 /// @tparam Gradients Provider of the Cartesian derivative vectors.
 /// @tparam Visitor Host callable receiving the configured trace.
+/// @param options Selected reconstruction, slope limiter and skew correction.
+/// @param gradients Supplies the cell derivatives used by the trace.
+/// @param visit Called with the configured trace before any face kernels are launched.
 template<class Real, class Gradients, class Visitor>
 void with_reconstruction(const ts::ReconstructionOptions& options, Gradients gradients, const Visitor& visit) {
     using Method = ts::ReconstructionMethod;

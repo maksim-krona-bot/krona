@@ -219,11 +219,12 @@ int solve(const Options& options, mpi::CommView comm) {
         time = result.time;
         const auto accepted = start_step + static_cast<std::uint64_t>(step + 1);
         if (detailed) {
-            for (int outer = 0; outer < config.outer.iterations; ++outer)
-                std::fprintf(stderr, "  step=%llu outer=%d linear=%d\n", static_cast<unsigned long long>(accepted), outer + 1,
-                    result.linear_iterations[static_cast<std::size_t>(outer)]);
-            std::fprintf(stderr, "  accepted step=%llu t=%.8g outer=%d\n",
-                         static_cast<unsigned long long>(accepted), static_cast<double>(time), config.outer.iterations);
+            const auto updates = result.linear_iterations.size();
+            for (std::size_t outer = 0; outer < updates; ++outer)
+                std::fprintf(stderr, "  step=%llu outer=%zu linear=%d\n",
+                    static_cast<unsigned long long>(accepted), outer + 1, result.linear_iterations[outer]);
+            std::fprintf(stderr, "  accepted step=%llu t=%.8g outer=%zu\n",
+                         static_cast<unsigned long long>(accepted), static_cast<double>(time), updates);
         }
 
         const bool final_step = step + 1 == steps;

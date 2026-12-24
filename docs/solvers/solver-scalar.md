@@ -13,7 +13,7 @@
 
 The solver owns the CSR matrix, RHS, linear solver, halo exchanges, gradient and limiter workspace, and accepted time levels. It updates a borrowed, writable scalar `FieldView`. The caller can allocate this field with `FieldsManager` or a standalone `FieldStorage`. Keep the field allocation, mesh data and partition communicator alive for the life of the solver. Initialize the owned values before the first solve.
 
-The field contains owned cells followed by MPI ghosts. Append one slot per physical boundary face when `options.needs_gradients()` is true or convection uses a cell limiter. The solver refreshes ghost values and requested boundary samples during the outer iterations. On return from a solve, the owned values are ready. Ghosts and boundary samples may still reflect an earlier iterate.
+The field contains owned cells followed by MPI ghosts. Append one slot per boundary face when `options.needs_gradients()` is true or convection uses a cell limiter. During outer passes with explicit corrections, the solver exchanges the scalar ghosts and fills the boundary slots required by the selected operators. Only the owned scalar is guaranteed current on return. Ghosts and boundary samples may still hold values from before the last update.
 
 Construct the solver with the host partition, matching device mesh and cell-to-face incidence, auxiliary geometry view and halo plan. When gradients are needed, attach the metrics selected by `numerics::gradient::requirements()`. Diffusion can compute face normal distances and area-to-distance ratios from the mesh or reuse cached values. The same applies to the face interpolation weights and nonorthogonality vectors used by its correction.
 
@@ -68,21 +68,27 @@ The solver builds the CSR pattern once. Each call to `solve_steady()` or `advanc
 | Diffusion | Two-point diffusion and the implicit part of the boundary flux. | Prescribed diffusive boundary terms, with zero explicit correction. |
 | Source | Zero. | Integrated source $sV$. |
 
-Here $M=\rho V$ is the integrated cell mass and the time weights $w_j$ include the inverse step size. Each history term uses the mass stored with that accepted scalar field. Spatial assembly evaluates physical boundary contributions through the boundary manager. The physical-face field slots are used by gradients and limiters.
+Here $M=\rho V$ is the integrated cell mass and the time weights $w_j$ include the inverse step size. Each history term uses the mass stored with that accepted scalar field. Spatial assembly evaluates boundary fluxes through the boundary manager. The boundary slots supply samples to the gradient and limiter operators.
 
-### 2. Update the explicit corrections
+### 2. Prepare the fields and assemble the corrections
 
-When the selected schemes need gradients, each outer pass exchanges the current scalar ghosts, fills the physical boundary samples, and computes owned gradients. Corrected diffusion uses the available gradients when first filling those samples. The gradient workspace starts at zero. If cell limiting and corrected diffusion are both active, the solver refreshes the boundary samples with the new gradients before computing limiter factors. It then exchanges the gradients and active factors across MPI interfaces.
+For each outer pass with explicit corrections, the solver prepares fields in this order.
 
-Quadratic convection builds its fitting weights once from the host mesh's centroids, cell moments and face neighbours. Each outer pass fits the owned polynomials after the scalar halo exchange and publishes their gradients and Hessians to the ghost cells. `quadratic_degree_counts()` reports the local owned-cell counts for the constant, linear and quadratic fits.
+1. Exchange the current scalar ghosts. Fill boundary samples when the gradient operator or cell limiter needs them.
+2. Compute owned cell gradients or fit the owned quadratic polynomials, as required by the active schemes. Quadratic fitting weights are built once from the mesh centroids, cell moments and face neighbours.
+3. Compute active limiter factors and exchange the derivatives and factors used across MPI interfaces.
 
-The solver restores the base RHS, adds the selected higher-order convection and nonorthogonal diffusion corrections, and reuses the base matrix. With first-order convection and uncorrected diffusion, all outer passes use the same assembled linear system.
+For nonorthogonal diffusion, the first boundary samples use the gradient left by the previous preparation, including across solve calls. The workspace starts at zero when the solver is constructed. When cell limiting is also active, the solver fills the boundary samples a second time with the new gradient, then computes the limiter factors. The new gradient also supplies the explicit diffusion correction.
+
+The solver restores the base RHS and adds the convection and diffusion corrections using the prepared fields. The matrix stays fixed during the outer passes. When the active operators use only the base system, the solver skips field preparation and correction assembly.
+
+`quadratic_degree_counts()` reports the local owned-cell counts for the constant, linear and quadratic fits.
 
 ### 3. Solve and accept
 
-Each outer pass solves for the scalar using the current owned field as its initial guess. It applies the configured relaxation and uses that updated field in the next pass. The solver performs the fixed number of passes in `options.outer.iterations`. It requires linear convergence for each frozen system. The full residual with corrections re-evaluated at the final field is outside that check. In particular, `options.linear.verify_residual` checks the frozen linear system.
+Each linear solve starts from the current owned scalar. When the RHS has no explicit corrections, the solver solves the base system once and applies the full update. With explicit corrections, the solver runs `options.outer.iterations` passes and applies `options.outer.relaxation` after each solve. It requires linear convergence for each frozen system. The full residual with corrections re-evaluated at the final field is outside that check. In particular, `options.linear.verify_residual` checks the frozen linear system.
 
-After the final pass, a transient solve saves the updated owned field and its cell masses in the accepted history and advances the time. The result reports the evaluation time and the linear iteration count of each outer pass. A steady diffusion problem with only prescribed fluxes or gradients requires the caller to provide a reference or handle the constant nullspace.
+After the final pass, a transient solve saves the updated owned field and its cell masses in the accepted history and advances the time. The result reports the evaluation time and one linear iteration count per solve that was performed. A steady diffusion problem with only prescribed fluxes or gradients requires the caller to provide a reference or handle the constant nullspace.
 
 ## 4. Execution and synchronization
 

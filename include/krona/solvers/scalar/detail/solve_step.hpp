@@ -1,0 +1,166 @@
+#pragma once
+
+#include <krona/numerics/gradient/correction.hpp>
+#include <krona/solvers/scalar/detail/reconstruction.hpp>
+#include <krona/solvers/scalar/detail/solver_declaration.hpp>
+
+namespace krona::solvers::scalar {
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary, class Flux, class Law, class Source, class TimeTerm>
+void Solver<Exec, Real, Storage, Layout>::assemble_base_system(const Boundary& boundary, const Flux& flux,
+                                                   const Law& law, const Source& source,
+                                                               Real time, const TimeTerm& add_time) {
+    mpi::require(boundary.execution_space() == exec_, "Scalar solver: boundary uses another execution instance");
+    const auto target = ts::make_system_view(matrix_, rhs_, assembly_, exec_);
+    Kokkos::deep_copy(exec_, target.values, SolverReal{0});
+    Kokkos::deep_copy(exec_, target.rhs, SolverReal{0});
+    status_.begin_async();
+    add_time(target);
+
+    // The implicit convection block uses upwind. Higher-order corrections enter the RHS below.
+    with_convection([&](const auto& convection) {
+        convection.add_system_async(target, boundary, status_, flux, cv::NoReconstruction{},
+                                    cv::FixedValueInflow{}, time);
+    });
+    if (diffusion_)
+        diffusion_->add_system_async(target, boundary, status_, law, time);
+    sources_.add_async(target.rhs, status_, source);
+
+    (void)status_.check();
+    if (derivative_halo_) Kokkos::deep_copy(exec_, base_rhs_, target.rhs);
+    matrix_.commit();
+    rhs_.commit();
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary, class Flux, class Law>
+StepResult<Real> Solver<Exec, Real, Storage, Layout>::solve_updates(const Boundary& boundary, const Flux& flux,
+                                                                    const Law& law, Real time) {
+    StepResult<Real> result{time, {}};
+    if (!derivative_halo_) {
+        result.linear_iterations.push_back(solve_linear_update(Real{1}));
+        return result;
+    }
+
+    result.linear_iterations.reserve(static_cast<std::size_t>(options_.outer.iterations));
+    const auto relaxation = static_cast<Real>(options_.outer.relaxation);
+    using Correction = decltype(gr::GradientCorrection{gr::cell_gradients(gradients_->view())});
+    const auto correction = gradients_ ? Correction{gr::cell_gradients(gradients_->view())} : Correction{};
+    status_.begin_async();
+
+    const auto run = [&](const auto& add_convection, const auto& prepare_limiters) {
+        for (int outer = 0; outer < options_.outer.iterations; ++outer) {
+            prepare_fields(boundary, law, correction, time, prepare_limiters);
+            assemble_corrected_rhs(boundary, law, correction, time, add_convection);
+            result.linear_iterations.push_back(solve_linear_update(relaxation));
+        }
+    };
+    if (stencil_)
+        with_convection_correction(boundary, flux, time, run);
+    else
+        run([](const auto&) {}, [] {});
+
+    (void)status_.check();
+    return result;
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary, class Law, class Correction, class PrepareLimiters>
+void Solver<Exec, Real, Storage, Layout>::prepare_fields(const Boundary& boundary, const Law& law,
+                                                         const Correction& correction, Real time,
+                                                         const PrepareLimiters& prepare_limiters) {
+    field_halo_.exchange();
+    const auto fill_boundary = [&](const auto& boundary_correction) {
+        if (diffusion_)
+            boundary.apply_async(field_, status_, law, boundary_correction, time);
+        else
+            boundary.apply_async(field_, status_, bc::NoFluxLaw{}, boundary_correction, time);
+    };
+
+    // Corrected diffusion starts from the previous gradient, or zero on a fresh solver.
+    if (options_.nonorthogonal_correction) fill_boundary(correction);
+    else if (gradient_ || cell_stencil_) fill_boundary(gr::NoCorrection{});
+
+    if (gradient_) gradient_->apply_async(field_, gradients_->view());
+    if (quadratic_) quadratic_->fit_async(exec_, fields::pack(field_));
+    if (cell_stencil_ && options_.nonorthogonal_correction) fill_boundary(correction);
+    prepare_limiters();
+    derivative_halo_->exchange();
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary, class Law, class Correction, class AddConvection>
+void Solver<Exec, Real, Storage, Layout>::assemble_corrected_rhs(const Boundary& boundary, const Law& law,
+                                                                 const Correction& correction, Real time,
+                                                                 const AddConvection& add_convection) {
+    const auto rhs = Kokkos::subview(rhs_.overwrite(exec_), Kokkos::ALL(), 0);
+    Kokkos::deep_copy(exec_, rhs, base_rhs_);
+    add_convection(rhs);
+    if (options_.nonorthogonal_correction)
+        diffusion_->add_correction_async(rhs, boundary, status_, law, correction, time);
+    rhs_.commit();
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary, class Flux, class Visit>
+void Solver<Exec, Real, Storage, Layout>::with_convection_correction(const Boundary& boundary, const Flux& flux,
+                                                                    Real time, const Visit& visit) {
+    const auto values = fields::pack(field_);
+    const auto factors = fields::pack(factors_->view());
+    const auto limit = options_.reconstruction.cell_limiter;
+
+    with_convection([&](const auto& convection) {
+        const auto with_traces = [&](const auto& inner, const auto& boundary_trace) {
+            const auto traces = rec::FaceTraces{inner, boundary_trace, *stencil_};
+            const auto reconstruction = cv::make_reconstruction(rec::limited(traces, factors), values);
+            const auto checks = [&] {
+                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(convection)>, CentroidConvection>)
+                    return rec::FaceChecks{traces};
+                else
+                    return rec::QuadratureFaceChecks{traces, convection.integration_rule()};
+            }();
+
+            visit([&](const auto& rhs) {
+                convection.add_correction_async(rhs, boundary, status_, flux, reconstruction, time);
+            }, [&] {
+                if (limit == ts::CellLimiter::BarthJespersen) {
+                    rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors);
+                } else if (limit == ts::CellLimiter::Venkatakrishnan) {
+                    const auto epsilon = static_cast<Real>(options_.reconstruction.regularization);
+                    rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors,
+                        rec::Venkatakrishnan{rec::ConstantRegularization<Real>{epsilon}});
+                }
+            });
+        };
+        if (quadratic_) {
+            const auto trace = rec::Trace{rec::PointSides{}, quadratic_->formula()};
+            with_traces(trace, trace);
+        } else {
+            const auto gradients = rec::gradient_pack(gradients_->view());
+            const auto boundary_trace = rec::Trace{rec::PointSides{}, rec::Linear{gradients}};
+            detail::with_reconstruction<Real>(options_.reconstruction, gradients,
+                [&](auto inner) { with_traces(inner, boundary_trace); });
+        }
+    });
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+int Solver<Exec, Real, Storage, Layout>::solve_linear_update(Real relaxation) {
+    const auto field = field_.component(0);
+    solution_.copy_from_component(field, exec_);
+    const auto solved = linear_.solve(rhs_, solution_);
+    mpi::require(solved.converged, "Scalar transport: linear solve did not converge");
+
+    if (relaxation == Real{1}) {
+        solution_.copy_to_component(field, exec_);
+    } else {
+        const auto candidate = solution_.read(exec_);
+        Kokkos::parallel_for("scalar_solver/relax", Policy(exec_, 0, owned_),
+            detail::RelaxSolution<Real, Storage, decltype(field), decltype(candidate)>{field, candidate, relaxation});
+        solution_.commit();
+    }
+    return solved.iterations;
+}
+
+} // namespace krona::solvers::scalar

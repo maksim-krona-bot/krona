@@ -3,7 +3,7 @@
 #include "../field_snapshot.hpp"
 
 #include <krona/flow/primitive.hpp>
-#include <krona/solvers/flow/initial_state.hpp>
+#include <krona/flow/initial_state.hpp>
 
 #include <array>
 #include <limits>
@@ -46,7 +46,7 @@ io::solver_fields::Step initialize_from_snapshot(const Exec& exec, const std::fi
     Kokkos::deep_copy(exec, pressure, p);
     Kokkos::deep_copy(exec, velocity, u);
     Kokkos::deep_copy(exec, temperature, t);
-    solvers::flow::initialize_from_primitive(exec, conserved, primitives, eos, KOKKOS_LAMBDA(std::size_t cell) {
+    flow::initialize_from_primitive(exec, conserved, primitives, eos, KOKKOS_LAMBDA(std::size_t cell) {
         return flow::Primitive<Real, true>{pressure(cell),
             {velocity(3 * cell), velocity(3 * cell + 1), velocity(3 * cell + 2)}, temperature(cell)};
     });

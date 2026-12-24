@@ -2,13 +2,15 @@
 
 `krona::flow` defines the shared state and flux structs for compressible flow, converts between conservative densities and `(rho, u, e)`, and provides the 5×5 state-transformation Jacobians between conservative and primitive variables.
 
-Link `krona::flow` in CMake and include the header for the type or function you use. All functions run inline on host or device with no allocations, MPI, or fences.
+Link `krona::flow` in CMake and include the header for the type or function you use. The pointwise state and flux functions run inline on host or device.
 
 | Header | Main API | Contents |
 | --- | --- | --- |
 | `<krona/flow/primitive.hpp>` | `Primitive<Real, Thermal>` | `pressure`, `velocity` (plus `temperature` when `Thermal == true`). |
 | `<krona/flow/conservative.hpp>` | `Conservative<Scalar>`, `InternalEnergyState<Scalar>`, `to_conservative()`, `try_split_conservative()` | Conserved densities and conversions to/from `(rho, u, e)`. |
 | `<krona/flow/flux.hpp>` | `Flux<Real = ComputeReal>` | `mass`, `momentum`, `energy` flux per unit face area. |
+| `<krona/flow/primitive_fields.hpp>` | `PrimitiveViews`, `primitive_components()`, `primitive_views()` | Borrowed component views for reading and writing primitive states. |
+| `<krona/flow/initial_state.hpp>` | `initialize_from_primitive()` | Initializes the owned primitive and conservative fields from a device sampler and an equation of state. |
 | `<krona/flow/state_jacobian.hpp>` | `primitive_from_conservative_jacobian()`, `conservative_from_primitive_jacobian()` | 5×5 `math::Matrix5<Real>` derivatives between $U$ and $W$. |
 
 `Conservative` and `Flux` both support componentwise `+`, `-`, and scalar `*`. Velocity and momentum use `math::Vector3`.
@@ -18,6 +20,7 @@ Link `krona::flow` in CMake and include the header for the type or function you 
 - [1. From specific quantities to conservative densities](#1-from-specific-quantities-to-conservative-densities)
 - [2. From conservative densities to thermodynamic inputs](#2-from-conservative-densities-to-thermodynamic-inputs)
 - [3. State transformation Jacobians](#3-state-transformation-jacobians)
+- [4. Initialize state fields](#4-initialize-state-fields)
 
 ## 1. From specific quantities to conservative densities
 
@@ -127,3 +130,9 @@ E\rho_p + \rho e_p & \rho u & \rho v & \rho w & E\rho_T + \rho e_T
 $$
 
 For the single-state physical Euler flux Jacobian $\partial F_n / \partial U$, see [NUMERICS-RIEMANN.md](../numerics/numerics-riemann.md#8-physical-flux-jacobian).
+
+## 4. Initialize state fields
+
+`initialize_from_primitive(exec, conserved, primitives, eos, initial)` calls `initial(cell)` on the supplied execution space for each owned cell. The sampler returns pressure, velocity and temperature as a thermal `Primitive`. The EOS supplies density and specific internal energy. The helper writes both packs and waits for validation before returning. It aborts the MPI job if a state cannot be converted or stored.
+
+Pass a writable conservative pack in density, three momentum components and energy density order. Its length sets the number of owned cells. The writable primitive pack takes pressure, three velocity components and temperature in that order. Any ghost or boundary slots after the owned entries remain untouched.

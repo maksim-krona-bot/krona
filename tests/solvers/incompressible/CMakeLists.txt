@@ -14,7 +14,10 @@ foreach(case IN ITEMS
     taylor_green_temporal
     nonorthogonal_poiseuille
     variable_viscosity_and_thermal
-    mixed_fp32_smoke)
+    mixed_fp32_smoke
+    quadratic_without_limiter_cell_sized_velocity
+    compatibility_fp32_storage
+    hydrostatic_body_force)
     krona_add_test(
         NAME "solvers.incompressible.${case}"
         TARGET krona_test_simple_solver
@@ -44,6 +47,7 @@ set(reject_cases
     reject_duplicate_tags
     reject_negative_nonorth_correctors
     reject_incompatible_neumann
+    reject_small_imbalance_fp32_storage
     reject_steady_on_transient
     reject_advance_without_history
     reject_thermal_tag_collision)
@@ -53,6 +57,7 @@ set(reject_messages
     "pressure_relaxation must be finite"
     "MPI halo tags must be pairwise distinct"
     "nonorthogonal_correctors must be nonnegative"
+    "incompatible pure-Neumann pressure-correction RHS"
     "incompatible pure-Neumann pressure-correction RHS"
     "solve_steady requires the steady time scheme"
     "initialize transient history before advancing"

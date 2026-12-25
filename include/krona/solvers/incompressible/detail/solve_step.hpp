@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <utility>
 
 namespace krona::solvers::incompressible {
@@ -123,30 +124,39 @@ void SimpleSolver<Exec, Real, Storage, Layout>::initialize_history(const Boundar
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-template<class Boundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(const Boundary& boundary,
-                                                                       Real time, bool refresh_twice) {
+template<class Boundary, class PressureBoundary>
+void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(
+    const Boundary& boundary, const PressureBoundary& pressure_boundary, Real time, bool refresh_twice) {
     using CondReal = detail::boundary_real_t<std::remove_cvref_t<Boundary>>;
-    const auto p_bc = inc::pressure_boundary_view(boundary);
+    constexpr bool use_default =
+        std::is_same_v<std::remove_cvref_t<PressureBoundary>, detail::DefaultPressureBoundary>;
     const auto update = [&](auto correction) {
         status_.begin_async();
-        inc::fill_pressure_boundary_async(p_bc, pressure_.component(0), status_, correction, time);
-        if (options_.extrapolate_inlet_pressure) {
-            const auto flags = status_.template device_flags<detail::SolverDiagnosticGroup>(exec_);
-            const auto gp_reader = gr::cell_gradients(grad_p_.view());
-            boundary.for_each_patch([&](boundary::PatchRange range, const auto& condition) {
-                using C = std::remove_cvref_t<decltype(condition)>;
-                if constexpr (std::is_same_v<bp::condition_type_t<C>, bp::VelocityInlet<CondReal>>) {
-                    Kokkos::parallel_for("incompressible_solver/extrapolate_inlet_p",
-                        LocalPolicy(exec_, range.begin, range.end),
-                        detail::ExtrapolateInletPressureKernel<Space, Real, CondReal, C,
-                                                               decltype(pressure_.component(0)),
-                                                               decltype(gp_reader),
-                                                               decltype(flags)>{
-                            boundary.geometry_view(), mesh_.sizes.n_own,
-                            pressure_.component(0), gp_reader, flags, time});
-                }
-            });
+        if constexpr (use_default) {
+            const auto p_bc = inc::pressure_boundary_view(boundary);
+            inc::fill_pressure_boundary_async(p_bc, pressure_.component(0), status_, correction, time);
+            if (options_.extrapolate_inlet_pressure) {
+                const auto flags = status_.template device_flags<detail::SolverDiagnosticGroup>(exec_);
+                const auto gp_reader = gr::cell_gradients(grad_p_.view());
+                boundary.for_each_patch([&](boundary::PatchRange range, const auto& condition) {
+                    using C = std::remove_cvref_t<decltype(condition)>;
+                    if constexpr (std::is_same_v<bp::condition_type_t<C>, bp::VelocityInlet<CondReal>>) {
+                        Kokkos::parallel_for("incompressible_solver/extrapolate_inlet_p",
+                            LocalPolicy(exec_, range.begin, range.end),
+                            detail::ExtrapolateInletPressureKernel<Space, Real, CondReal, C,
+                                                                   decltype(pressure_.component(0)),
+                                                                   decltype(gp_reader),
+                                                                   decltype(flags)>{
+                                boundary.geometry_view(), mesh_.sizes.n_own,
+                                pressure_.component(0), gp_reader, flags, time});
+                    }
+                });
+            }
+        } else {
+            using PBReal = inc::detail::scalar_boundary_real_t<std::remove_cvref_t<PressureBoundary>>;
+            static_assert(std::is_same_v<Real, PBReal>,
+                          "Incompressible solver: Real must match the physical pressure boundary's scalar type");
+            inc::fill_pressure_boundary_async(pressure_boundary, pressure_.component(0), status_, correction, time);
         }
         (void)status_.check();
         pressure_gradient_.apply_async(pressure_, grad_p_.view());
@@ -158,7 +168,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(const Bou
         if (refresh_twice) update(gr::GradientCorrection{gr::cell_gradients(grad_p_.view())});
     } else {
         update(gr::NoCorrection{});
-        if (refresh_twice && options_.extrapolate_inlet_pressure) update(gr::NoCorrection{});
+        if (refresh_twice && use_default && options_.extrapolate_inlet_pressure) update(gr::NoCorrection{});
     }
 }
 
@@ -185,13 +195,16 @@ void SimpleSolver<Exec, Real, Storage, Layout>::prepare_velocity_derivatives(con
         });
         (void)status_.check();
     };
-    if (options_.nonorthogonal_correction && grad_u_) {
-        const auto gu = gr::cell_gradients(grad_u_->view(), 0);
-        const auto gv = gr::cell_gradients(grad_u_->view(), 1);
-        const auto gw = gr::cell_gradients(grad_u_->view(), 2);
-        fill_boundary(detail::VelocityGradientCorrection<decltype(gu), decltype(gv), decltype(gw)>{gu, gv, gw});
-    } else {
-        fill_boundary(bp::ZeroVelocityIncrement{});
+    // Only gradients and cell limiters read extended velocity boundary slots; quadratic fits use real cells only.
+    if (velocity_gradient_ || cell_stencil_) {
+        if (options_.nonorthogonal_correction && grad_u_) {
+            const auto gu = gr::cell_gradients(grad_u_->view(), 0);
+            const auto gv = gr::cell_gradients(grad_u_->view(), 1);
+            const auto gw = gr::cell_gradients(grad_u_->view(), 2);
+            fill_boundary(detail::VelocityGradientCorrection<decltype(gu), decltype(gv), decltype(gw)>{gu, gv, gw});
+        } else {
+            fill_boundary(bp::ZeroVelocityIncrement{});
+        }
     }
     if (velocity_gradient_) velocity_gradient_->apply_async(velocity_, grad_u_->view());
     if (quadratic_) quadratic_->fit_async(exec_, fields::pack(velocity_));
@@ -348,26 +361,56 @@ void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
     const bool local_anchor = ts::has_local_diffusion_anchor(p_report);
 
     record.continuity_residual = global_l2(base_p_rhs_, "incompressible_solver/continuity_norm");
-    auto compat_opts = options_.compatibility;
     const bool anchored = inc::has_global_diffusion_anchor(comm_, local_anchor);
-    if (!anchored) {
-        // Closed pure-Neumann domains have zero boundary flux, so scale the roundoff floor by total face flux magnitude.
-        AccumulationReal local_abs_flux = AccumulationReal{0};
-        if (mesh_.sizes.n_faces > 0) {
-            Kokkos::parallel_reduce("incompressible_solver/flux_abs_sum",
-                LocalPolicy(exec_, 0, mesh_.sizes.n_faces),
-                detail::SumAbsRangeKernel<StorageView>{mass_flux_star_}, local_abs_flux);
-        }
-        const AccumulationReal global_abs_flux = mpi::allreduce<mpi::Reduction::sum>(comm_, local_abs_flux);
-        const AccumulationReal eps = std::max({static_cast<AccumulationReal>(Kokkos::epsilon_v<Real>),
-                                               static_cast<AccumulationReal>(Kokkos::epsilon_v<Storage>),
-                                               static_cast<AccumulationReal>(Kokkos::epsilon_v<SolverReal>),
-                                               static_cast<AccumulationReal>(Kokkos::epsilon_v<GeometryReal>)});
-        const AccumulationReal roundoff_floor = static_cast<AccumulationReal>(1024) * eps * global_abs_flux;
-        compat_opts.absolute_tolerance = std::max(compat_opts.absolute_tolerance, roundoff_floor);
-    }
+    auto raw_compat_opts = options_.compatibility;
+    raw_compat_opts.fail_on_incompatible = false;
     const auto compat = inc::check_pressure_compatibility(
-        comm_, exec_, mesh_, base_p_rhs_, mass_flux_star_, anchored, compat_opts);
+        comm_, exec_, mesh_, base_p_rhs_, mass_flux_star_, anchored, raw_compat_opts);
+    if (!compat.anchored) {
+        AccumulationReal local_abs[2]{AccumulationReal{0}, AccumulationReal{0}};
+        if (mesh_.sizes.n_inner_faces > 0) {
+            Kokkos::parallel_reduce("incompressible_solver/inner_flux_abs_sum",
+                LocalPolicy(exec_, 0, mesh_.sizes.n_inner_faces),
+                detail::SumAbsRangeKernel<StorageView>{mass_flux_star_}, local_abs[0]);
+        }
+        if (mesh_.sizes.n_faces > mesh_.sizes.n_inner_faces) {
+            Kokkos::parallel_reduce("incompressible_solver/boundary_flux_abs_sum",
+                LocalPolicy(exec_, mesh_.sizes.n_inner_faces, mesh_.sizes.n_faces),
+                detail::SumAbsRangeKernel<StorageView>{mass_flux_star_}, local_abs[1]);
+        }
+        AccumulationReal global_abs[2]{};
+        mpi::allreduce<mpi::Reduction::sum>(
+            comm_, std::span<const AccumulationReal>{local_abs},
+            std::span<AccumulationReal>{global_abs});
+        const AccumulationReal global_bf_abs = global_abs[1];
+        const AccumulationReal global_all_abs = global_abs[0] + global_abs[1];
+
+        // Physical mass balance depends only on outer boundary fluxes; internal fluxes cancel identically.
+        const AccumulationReal boundary_limit =
+            options_.compatibility.absolute_tolerance +
+            options_.compatibility.relative_tolerance * global_bf_abs;
+        const bool boundary_ok =
+            std::isfinite(compat.boundary_flux) && std::isfinite(global_bf_abs) &&
+            (std::abs(compat.boundary_flux) <= boundary_limit);
+
+        // Bound only the rounding error introduced while assembling and summing the Poisson RHS.
+        const AccumulationReal assembly_eps = std::max(
+            static_cast<AccumulationReal>(Kokkos::epsilon_v<SolverReal>),
+            static_cast<AccumulationReal>(Kokkos::epsilon_v<AccumulationReal>));
+        const AccumulationReal assembly_roundoff =
+            static_cast<AccumulationReal>(1024) * assembly_eps * global_all_abs;
+        const AccumulationReal user_rhs_limit =
+            options_.compatibility.absolute_tolerance +
+            options_.compatibility.relative_tolerance * compat.scale;
+        const AccumulationReal assembly_defect = compat.imbalance + compat.boundary_flux;
+        const bool rhs_ok =
+            std::isfinite(compat.imbalance) && std::isfinite(compat.scale) &&
+            std::isfinite(global_all_abs) &&
+            (std::abs(assembly_defect) <= std::max(user_rhs_limit, assembly_roundoff));
+
+        if ((!boundary_ok || !rhs_ok) && options_.compatibility.fail_on_incompatible)
+            mpi::fatal("Incompressible continuity: incompatible pure-Neumann pressure-correction RHS");
+    }
     record.pressure_anchored = compat.anchored;
     record.pressure_compatibility_imbalance = static_cast<double>(compat.imbalance);
     last_anchored_ = compat.anchored;
@@ -456,9 +499,11 @@ void SimpleSolver<Exec, Real, Storage, Layout>::update_fields_and_check_continui
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-template<class Boundary, class Viscosity, class BodyForce, class TimeTerm, class RcTransient>
+template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary,
+         class TimeTerm, class RcTransient>
 SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
     const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force,
+    const PressureBoundary& pressure_boundary,
     Real time, const TimeTerm& add_time, const RcTransient& run_rhie_chow) {
     using CondReal = detail::boundary_real_t<std::remove_cvref_t<Boundary>>;
     static_assert(std::is_same_v<Real, CondReal>,
@@ -490,7 +535,7 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
 
         velocity_halo_.exchange();
         snapshot_previous_iterate();
-        prepare_pressure_field(boundary, time, iter == 0);
+        prepare_pressure_field(boundary, pressure_boundary, time, iter == 0);
         prepare_velocity_derivatives(boundary, time);
 
         // Assemble shared momentum CSR matrix and 3 delta-form residuals.
@@ -633,9 +678,10 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-template<class Boundary, class Viscosity, class BodyForce>
+template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary>
 SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(
-    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force) {
+    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force,
+    const PressureBoundary& pressure_boundary) {
     mpi::require(hist_capacity_ == 0,
                  "Incompressible solver: solve_steady requires the steady time scheme");
     if (!mass_flux_initialized_) initialize_mass_flux(boundary, Real{0});
@@ -643,7 +689,7 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(
     const transport::UniformCoefficient<Real> rho_face{rho_};
     const auto grad_p_reader = gr::cell_gradients(grad_p_.view());
     return run_simple_loop(
-        boundary, viscosity, body_force, Real{0},
+        boundary, viscosity, body_force, pressure_boundary, Real{0},
         [](const auto&, const auto&, const auto&, auto&) {},
         [&](auto relax_lag, auto vel_corr) {
             inc::compute_rhie_chow_mass_flux_async<Real>(
@@ -655,9 +701,10 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-template<class Boundary, class Viscosity, class BodyForce>
+template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary>
 StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(
-    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force) {
+    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force,
+    const PressureBoundary& pressure_boundary) {
     mpi::require(hist_capacity_ > 0 && hist_size_ > 0,
                  "Incompressible solver: initialize transient history before advancing");
     const Real next = next_time();
@@ -681,7 +728,7 @@ StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(
                                     decltype(u1.component(2)), transport::UniformCoefficient<Real>>
             lvl1{m_hist_[1 - hist_latest_], u1.component(0), u1.component(1), u1.component(2), rho_face};
         solve = run_simple_loop(
-            boundary, viscosity, body_force, next,
+            boundary, viscosity, body_force, pressure_boundary, next,
             [&](auto mom_mat, auto u_pack, auto r_pack, auto& st) {
                 temporal1_.add_jacobian_async(mom_mat, st, deriv, mass_new);
                 temporal3_.add_residual_async(u_pack, r_pack, st, deriv, mass_new, hist3);
@@ -710,7 +757,7 @@ StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(
                                     decltype(u0.component(2)), transport::UniformCoefficient<Real>>
             lvl0{m_hist_[hist_latest_], u0.component(0), u0.component(1), u0.component(2), rho_face};
         solve = run_simple_loop(
-            boundary, viscosity, body_force, next,
+            boundary, viscosity, body_force, pressure_boundary, next,
             [&](auto mom_mat, auto u_pack, auto r_pack, auto& st) {
                 temporal1_.add_jacobian_async(mom_mat, st, deriv, mass_new);
                 temporal3_.add_residual_async(u_pack, r_pack, st, deriv, mass_new, hist3);

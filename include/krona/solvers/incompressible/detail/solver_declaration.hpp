@@ -169,27 +169,46 @@ public:
     /// @tparam Viscosity Face dynamic viscosity provider (`mu >= 0`) accepted by `DiffusionOperator`,
     ///                   `add_momentum_boundary_async`, and `add_transpose_viscous_async`.
     /// @tparam BodyForce `detail::NoMomentumSource` or device-callable returning `math::Vector3<...>` per owned cell.
+    /// @tparam PressureBoundary `detail::DefaultPressureBoundary` or a finalized scalar pressure boundary view
+    ///                          (`boundary::scalar::Manager` or `PressureProjectionView`) for physical `p`.
     /// @param boundary Finalized physical boundary manager for this mesh and execution instance.
     /// @param viscosity Dynamic viscosity provider (constant, cell-interpolated, or face-valued).
     /// @param body_force Optional volumetric momentum source `f_P` (defaults to zero).
+    /// @param pressure_boundary Optional boundary view for filling physical `p` slots (for example,
+    ///                          `NormalGradient{rho * dot(g, n)}` under body forces). Defaults to
+    ///                          `pressure_boundary_view(boundary)` plus optional inlet extrapolation.
+    ///                          The pressure-correction solve for `p'` always uses
+    ///                          `pressure_correction_boundary_view(boundary)`.
     /// @return Convergence flag, iteration count, anchor status, and per-iteration residual/mass history.
-    template<class Boundary, class Viscosity, class BodyForce = detail::NoMomentumSource>
+    template<class Boundary, class Viscosity,
+             class BodyForce = detail::NoMomentumSource,
+             class PressureBoundary = detail::DefaultPressureBoundary>
     [[nodiscard]] SolveResult solve_steady(const Boundary& boundary,
                                            const Viscosity& viscosity,
-                                           const BodyForce& body_force = {});
+                                           const BodyForce& body_force = {},
+                                           const PressureBoundary& pressure_boundary = {});
 
     /// @brief Collectively advances one fixed transient step (`BackwardEuler` or `BDF2`) and accepts the state.
     /// @tparam Boundary Finalized `boundary::physical::Manager` with `boundary_real_t<Boundary> == Real`.
     /// @tparam Viscosity Face dynamic viscosity provider (`mu >= 0`).
     /// @tparam BodyForce `detail::NoMomentumSource` or device-callable returning `math::Vector3<...>` per owned cell.
+    /// @tparam PressureBoundary `detail::DefaultPressureBoundary` or a finalized scalar pressure boundary view
+    ///                          (`boundary::scalar::Manager` or `PressureProjectionView`) for physical `p`.
     /// @param boundary Finalized physical boundary manager for this mesh and execution instance.
     /// @param viscosity Dynamic viscosity provider evaluated at `next_time()`.
     /// @param body_force Optional volumetric momentum source `f_P` evaluated at `next_time()`.
+    /// @param pressure_boundary Optional boundary view for filling physical `p` slots at `next_time()`.
+    ///                          When supplied, `extrapolate_inlet_pressure` is skipped so explicit patch
+    ///                          conditions are preserved; `p'` always uses
+    ///                          `pressure_correction_boundary_view(boundary)`.
     /// @return Accepted time, actual time scheme used (startup uses `BackwardEuler`), and SIMPLE summary.
-    template<class Boundary, class Viscosity, class BodyForce = detail::NoMomentumSource>
+    template<class Boundary, class Viscosity,
+             class BodyForce = detail::NoMomentumSource,
+             class PressureBoundary = detail::DefaultPressureBoundary>
     [[nodiscard]] StepResult<Real> advance(const Boundary& boundary,
                                            const Viscosity& viscosity,
-                                           const BodyForce& body_force = {});
+                                           const BodyForce& body_force = {},
+                                           const PressureBoundary& pressure_boundary = {});
 
 private:
     using CentroidConvection = cv::ConvectionOperator<Exec, Real>;
@@ -302,11 +321,14 @@ private:
 
     /// @brief Refreshes `p` ghosts, boundary slots, and `grad(p)` (with ghosts).
     /// @tparam Boundary Finalized physical boundary manager.
+    /// @tparam PressureBoundary `detail::DefaultPressureBoundary` or a caller-supplied scalar pressure boundary view.
     /// @param boundary Physical boundary manager.
+    /// @param pressure_boundary Explicit physical pressure boundary view, or `DefaultPressureBoundary{}` to project `boundary`.
     /// @param time Evaluation time.
-    /// @param refresh_twice When true and nonorthogonal correction is active, refreshes boundary slots once more.
-    template<class Boundary>
-    void prepare_pressure_field(const Boundary& boundary, Real time, bool refresh_twice);
+    /// @param refresh_twice When true and nonorthogonal correction (or default inlet extrapolation) is active, refreshes boundary slots once more.
+    template<class Boundary, class PressureBoundary>
+    void prepare_pressure_field(const Boundary& boundary, const PressureBoundary& pressure_boundary,
+                                Real time, bool refresh_twice);
 
     /// @brief Refreshes velocity boundary slots, derivatives, quadratic fits, and limiter factors.
     /// @tparam Boundary Finalized physical boundary manager.
@@ -325,19 +347,23 @@ private:
     /// @tparam Boundary Finalized physical boundary manager.
     /// @tparam Viscosity Face dynamic viscosity provider.
     /// @tparam BodyForce `NoMomentumSource` or volumetric force functor.
+    /// @tparam PressureBoundary `DefaultPressureBoundary` or explicit scalar pressure boundary view.
     /// @tparam TimeTerm Callable adding transient Jacobian and residual terms, or no-op in steady mode.
     /// @tparam RcTransient Callable invoking `compute_rhie_chow_mass_flux_async` with active transient lag.
     /// @param boundary Physical boundary manager.
     /// @param viscosity Dynamic viscosity provider.
     /// @param body_force Optional volumetric momentum source.
+    /// @param pressure_boundary Explicit physical pressure boundary view, or `DefaultPressureBoundary{}`.
     /// @param time Evaluation time.
     /// @param add_time Adds implicit diagonal and 3-component residual time terms.
     /// @param run_rhie_chow Dispatches Rhie-Chow with steady or active transient history lag.
     /// @return Convergence summary and per-iteration diagnostics.
-    template<class Boundary, class Viscosity, class BodyForce, class TimeTerm, class RcTransient>
+    template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary,
+             class TimeTerm, class RcTransient>
     [[nodiscard]] SolveResult run_simple_loop(const Boundary& boundary,
                                               const Viscosity& viscosity,
                                               const BodyForce& body_force,
+                                              const PressureBoundary& pressure_boundary,
                                               Real time,
                                               const TimeTerm& add_time,
                                               const RcTransient& run_rhie_chow);

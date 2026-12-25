@@ -309,4 +309,73 @@ inline MeshFixture make_quad_box_mesh(int nx, int ny, double lx, double ly, doub
     return fix;
 }
 
+/// @brief Builds the same structured 1-cell-thick box mesh with hex cell-node topology populated
+/// so `QuadraticWorkspace` can compute `CellSecondMoments`.
+inline MeshFixture make_hex_box_mesh(int nx, int ny, double lx, double ly, double lz,
+                                     double skew_x = 0.0, double skew_y = 0.0,
+                                     int rank = 0, int nprocs = 1) {
+    MeshFixture fix = make_quad_box_mesh(nx, ny, lx, ly, lz, skew_x, skew_y, rank, nprocs);
+    auto& m = fix.host;
+
+    const double dx = lx / static_cast<double>(nx);
+    const double dy = ly / static_cast<double>(ny);
+    const double pi = std::numbers::pi;
+    const auto node_id = [nx, ny](int i, int j, int k) -> LocalIndex {
+        return static_cast<LocalIndex>((k * (ny + 1) + j) * (nx + 1) + i);
+    };
+
+    m.node_x.reserve(static_cast<std::size_t>(2 * (nx + 1) * (ny + 1)));
+    m.node_y.reserve(static_cast<std::size_t>(2 * (nx + 1) * (ny + 1)));
+    m.node_z.reserve(static_cast<std::size_t>(2 * (nx + 1) * (ny + 1)));
+    for (int k = 0; k <= 1; ++k) {
+        for (int j = 0; j <= ny; ++j) {
+            for (int i = 0; i <= nx; ++i) {
+                const double s = static_cast<double>(i) / static_cast<double>(nx);
+                const double t = static_cast<double>(j) / static_cast<double>(ny);
+                const double x = lx * s + skew_x * dx * std::sin(pi * s) * std::sin(2.0 * pi * t);
+                const double y = ly * t + skew_y * dy * std::sin(pi * s) * std::sin(pi * t);
+                m.node_x.push_back(static_cast<GeometryReal>(x));
+                m.node_y.push_back(static_cast<GeometryReal>(y));
+                m.node_z.push_back(static_cast<GeometryReal>(k * lz));
+            }
+        }
+    }
+    m.n_nodes = m.n_nodes_own = static_cast<LocalIndex>(m.node_x.size());
+
+    const int base = nx / nprocs;
+    const int rem = nx % nprocs;
+    const int i_begin = rank * base + std::min(rank, rem);
+    const int i_count = base + (rank < rem ? 1 : 0);
+    const int i_end = i_begin + i_count;
+    const bool has_left = (rank > 0) && (i_count > 0);
+    const bool has_right = (rank + 1 < nprocs) && (i_count > 0);
+
+    m.cell_type.reserve(static_cast<std::size_t>(m.n_cells));
+    m.cell_nodes.reserve(static_cast<std::size_t>(m.n_cells) * 8);
+    m.cell_nodes_offsets.clear();
+    m.cell_nodes_offsets.reserve(static_cast<std::size_t>(m.n_cells) + 1);
+    m.cell_nodes_offsets.push_back(0);
+
+    const auto push_hex = [&](int i, int j) {
+        const std::array<LocalIndex, 8> c{
+            node_id(i, j, 0), node_id(i + 1, j, 0), node_id(i + 1, j + 1, 0), node_id(i, j + 1, 0),
+            node_id(i, j, 1), node_id(i + 1, j, 1), node_id(i + 1, j + 1, 1), node_id(i, j + 1, 1)};
+        m.cell_type.push_back(mesh::CellType::HEXA);
+        m.cell_nodes.insert(m.cell_nodes.end(), c.begin(), c.end());
+        m.cell_nodes_offsets.push_back(m.cell_nodes.size());
+    };
+    for (int i = i_begin; i < i_end; ++i)
+        for (int j = 0; j < ny; ++j)
+            push_hex(i, j);
+    if (has_left)
+        for (int j = 0; j < ny; ++j)
+            push_hex(i_begin - 1, j);
+    if (has_right)
+        for (int j = 0; j < ny; ++j)
+            push_hex(i_end, j);
+
+    fix.connectivity = mesh::host::build_aux_connectivity(m, mesh::AuxConnType::CellFaces);
+    return fix;
+}
+
 } // namespace krona::test_incompressible

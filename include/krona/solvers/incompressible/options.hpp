@@ -37,7 +37,7 @@ struct Options {
     double continuity_tolerance = 1.0e-8;                              ///< Relative stopping target for the pre-correction continuity residual.
     double absolute_tolerance = 0.0;                                   ///< Absolute residual floor combined via `max(abs_tol, rel_tol * ref)`.
     bool transient_rhie_chow_lag = true;                               ///< Include Choi/Majumdar transient history lag terms in Rhie-Chow fluxes.
-    bool extrapolate_inlet_pressure = true;                            ///< Linearly extrapolate static `p` to `VelocityInlet` boundary slots for `grad(p)`.
+    bool extrapolate_inlet_pressure = true;                            ///< Linearly extrapolate static `p` to `VelocityInlet` slots when using the default pressure BC projection.
     transport::incompressible::CompatibilityOptions compatibility;     ///< Tolerance and failure policy for pure-Neumann global RHS compatibility.
     linalg::SolverOptions momentum_linear = make_default_momentum_linear(); ///< Krylov solver controls for the shared momentum matrix.
     linalg::SolverOptions pressure_linear = make_default_pressure_linear(); ///< Krylov solver controls for the SPD pressure-correction matrix.

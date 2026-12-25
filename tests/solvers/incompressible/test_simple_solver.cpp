@@ -861,6 +861,342 @@ void reject_thermal_tag_collision(const Exec& exec) {
     (void)thermal;
 }
 
+/// @brief Constant volumetric momentum body-force provider usable on host and device.
+struct ConstantBodyForce {
+    Vec value{};
+
+    KOKKOS_INLINE_FUNCTION Vec operator()(std::size_t) const noexcept { return value; }
+};
+
+/// @brief Regression: `Quadratic` without a limiter accepts a velocity field of size exactly `n_cells`
+/// and runs real iterations without writing extended boundary slots.
+void test_quadratic_without_limiter_cell_sized_velocity(const Exec& exec) {
+    const mpi::CommView comm = mpi::CommView::world();
+    constexpr int nx = 4;
+    constexpr int ny = 4;
+    const auto fix = test_incompressible::make_hex_box_mesh(nx, ny, 1.0, 1.0, 1.0);
+    test_incompressible::DeviceFixture<Exec, Real> dev(fix, exec);
+    const auto inlet_type = bp::velocity_inlet<Real>(ParabolicVelocity{Real{1.0}, Real{1.0}}, Real{0});
+    bp::Manager<Model, Exec, Real, decltype(inlet_type)> mgr(dev.layout, Model{{Real{1.0}}});
+    bind_poiseuille_bc(mgr, Real{1.0}, Real{1.0});
+
+    const std::size_t n_cells = static_cast<std::size_t>(fix.host.n_cells);
+    check(n_cells == 16, "expected 16 cells on 4x4 mesh");
+    fields::FieldStorage<Storage, 3, Exec> u("test/u_quad_cell", n_cells, fields::FieldLocation::Cell, exec);
+    fields::FieldStorage<Storage, 1, Exec> p("test/p_quad_cell", dev.layout.required_field_size(),
+                                             fields::FieldLocation::CellExtnd, exec);
+    u.fill_async(exec, Storage{0});
+    p.fill_async(exec, Storage{0});
+    exec.fence("test quad init");
+
+    si::Options opt;
+    opt.density = 1.0;
+    opt.convection = true;
+    opt.transpose_viscous = false;
+    opt.nonorthogonal_correction = false;
+    opt.reconstruction.method = ts::ReconstructionMethod::Quadratic;
+    opt.reconstruction.cell_limiter = ts::CellLimiter::None;
+    opt.max_iterations = 3;
+    opt.compatibility.relative_tolerance = std::max(1.0e-10, precision_tol(1.0e-10, 1.0, 4096.0));
+    check(opt.reconstructs(), "Quadratic reconstruction must be active");
+    check(!opt.needs_velocity_gradients(), "Quadratic without nonorth/transpose must not need grad(u)");
+    check(!opt.needs_velocity_boundary_samples(),
+          "Quadratic without limiter/grad(u) must not need velocity boundary slots");
+    check(u.view().size() == n_cells, "velocity field must have extent exactly n_cells");
+
+    si::SimpleSolver<Exec, Real, Storage> solver(
+        fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+    const auto counts = solver.quadratic_degree_counts();
+    check(counts[0] + counts[1] + counts[2] == static_cast<std::size_t>(fix.host.n_own),
+          "QuadraticWorkspace degree counts must cover every owned cell");
+
+    const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{0.25}});
+    check(res.iterations >= 1, "Quadratic solver must perform at least one iteration");
+    const auto ux = to_doubles(exec, u.view().component(0));
+    const auto uy = to_doubles(exec, u.view().component(1));
+    double max_ux = 0.0;
+    for (std::size_t i = 0; i < n_cells; ++i) {
+        check(std::isfinite(ux[i]) && std::isfinite(uy[i]), "Quadratic velocity must remain finite");
+        max_ux = std::max(max_ux, std::abs(ux[i]));
+    }
+    check(max_ux > 0.1, "Quadratic Poiseuille iterations must develop nontrivial flow");
+}
+
+/// @brief Regression: closed box with `Storage = float` must reject a small real boundary imbalance
+/// (`1.0` in vs `1.00005` out) even when `absolute_tolerance = 0` and `relative_tolerance = 1e-10`.
+void reject_small_imbalance_fp32_storage(const Exec& exec) {
+    const auto fix = test_incompressible::make_quad_box_mesh(4, 4, 1.0, 1.0, 1.0);
+    test_incompressible::DeviceFixture<Exec, Real> dev(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(dev.layout, Model{{Real{1}}});
+    mgr.set(0, bp::VelocityInlet<Real>{Vec{Real{1.0}, Real{0}, Real{0}}, Real{0}});
+    mgr.set(1, bp::VelocityInlet<Real>{Vec{Real{1.00005}, Real{0}, Real{0}}, Real{0}});
+    mgr.set(2, bp::AdiabaticWall<Real>{});
+    mgr.set(3, bp::AdiabaticWall<Real>{});
+    mgr.set(4, bp::Symmetry{});
+    mgr.set(5, bp::Symmetry{});
+    mgr.finalize();
+
+    fields::FieldStorage<float, 3, Exec> u("test/u_fp32_imb", dev.layout.required_field_size(),
+                                           fields::FieldLocation::CellExtnd, exec);
+    fields::FieldStorage<float, 1, Exec> p("test/p_fp32_imb", dev.layout.required_field_size(),
+                                           fields::FieldLocation::CellExtnd, exec);
+    u.fill_async(exec, 0.0f);
+    p.fill_async(exec, 0.0f);
+    exec.fence("test init");
+
+    si::Options opt;
+    opt.density = 1.0;
+    opt.max_iterations = 2;
+    opt.compatibility.absolute_tolerance = 0.0;
+    opt.compatibility.relative_tolerance = 1.0e-10;
+    opt.compatibility.fail_on_incompatible = true;
+
+    si::SimpleSolver<Exec, Real, float> solver(
+        fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+        fix.halo_plan(), u.view(), p.view(), opt, mpi::CommView::world(), exec);
+    (void)solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
+}
+
+/// @brief Regression: with `Storage = float`, compatible closed internal flow passes strict tolerances,
+/// `fail_on_incompatible = false` reports the pre-pinning imbalance without aborting, and user
+/// `absolute_tolerance` keeps its intended meaning.
+void test_compatibility_fp32_storage(const Exec& exec) {
+    const mpi::CommView comm = mpi::CommView::world();
+    const auto fix = test_incompressible::make_quad_box_mesh(4, 4, 1.0, 1.0, 1.0);
+    test_incompressible::DeviceFixture<Exec, Real> dev(fix, exec);
+
+    // A. Compatible closed cavity with significant internal flow passes abs_tol = 0, rel_tol = 1e-10.
+    {
+        bp::Manager<Model, Exec, Real> mgr(dev.layout, Model{{Real{1}}});
+        bind_cavity_bc(mgr, Real{1.0});
+
+        fields::FieldStorage<float, 3, Exec> u("test/u_cav_fp32", dev.layout.required_field_size(),
+                                               fields::FieldLocation::CellExtnd, exec);
+        fields::FieldStorage<float, 1, Exec> p("test/p_cav_fp32", dev.layout.required_field_size(),
+                                               fields::FieldLocation::CellExtnd, exec);
+        auto uh = Kokkos::create_mirror_view(u.view().kokkos_view());
+        Kokkos::deep_copy(uh, 0.0f);
+        for (LocalIndex c = 0; c < fix.host.n_own; ++c) {
+            const auto k = static_cast<std::size_t>(c);
+            const double x = static_cast<double>(fix.host.cell_centroid_x[k]);
+            const double y = static_cast<double>(fix.host.cell_centroid_y[k]);
+            uh(k, 0) = static_cast<float>(10.0 * (y - 0.5));
+            uh(k, 1) = static_cast<float>(-10.0 * (x - 0.5));
+        }
+        Kokkos::deep_copy(exec, u.view().kokkos_view(), uh);
+        p.fill_async(exec, 0.0f);
+        exec.fence("test cav fp32 init");
+
+        si::Options opt;
+        opt.density = 1.0;
+        opt.max_iterations = 5;
+        opt.compatibility.absolute_tolerance = 0.0;
+        opt.compatibility.relative_tolerance = 1.0e-10;
+        opt.compatibility.fail_on_incompatible = true;
+
+        si::SimpleSolver<Exec, Real, float> solver(
+            fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
+        check(!res.pressure_anchored, "closed cavity must remain unanchored");
+        check(res.iterations >= 1, "closed cavity must execute at least one iteration");
+    }
+
+    // B & C. Imbalanced box (1.0 in vs 1.00005 out) with fail_on_incompatible = false and with permissive abs_tol.
+    {
+        bp::Manager<Model, Exec, Real> mgr(dev.layout, Model{{Real{1}}});
+        mgr.set(0, bp::VelocityInlet<Real>{Vec{Real{1.0}, Real{0}, Real{0}}, Real{0}});
+        mgr.set(1, bp::VelocityInlet<Real>{Vec{Real{1.00005}, Real{0}, Real{0}}, Real{0}});
+        mgr.set(2, bp::AdiabaticWall<Real>{});
+        mgr.set(3, bp::AdiabaticWall<Real>{});
+        mgr.set(4, bp::Symmetry{});
+        mgr.set(5, bp::Symmetry{});
+        mgr.finalize();
+
+        // B. Nonfatal mode must report pre-pinning imbalance instead of aborting.
+        {
+            fields::FieldStorage<float, 3, Exec> u("test/u_nf_fp32", dev.layout.required_field_size(),
+                                                   fields::FieldLocation::CellExtnd, exec);
+            fields::FieldStorage<float, 1, Exec> p("test/p_nf_fp32", dev.layout.required_field_size(),
+                                                   fields::FieldLocation::CellExtnd, exec);
+            u.fill_async(exec, 0.0f);
+            p.fill_async(exec, 0.0f);
+            exec.fence("test nf init");
+
+            si::Options opt;
+            opt.density = 1.0;
+            opt.max_iterations = 1;
+            opt.compatibility.absolute_tolerance = 0.0;
+            opt.compatibility.relative_tolerance = 1.0e-10;
+            opt.compatibility.fail_on_incompatible = false;
+
+            si::SimpleSolver<Exec, Real, float> solver(
+                fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+                fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
+            check(!res.pressure_anchored, "imbalanced closed box must remain unanchored");
+            check(std::abs(res.history[0].pressure_compatibility_imbalance) >= 4.0e-5,
+                  "pre-pinning compatibility imbalance must reflect the 5e-5 mass defect");
+        }
+
+        // C. User absolute_tolerance = 1e-4 allows the 5e-5 defect even with fail_on_incompatible = true.
+        {
+            fields::FieldStorage<float, 3, Exec> u("test/u_at_fp32", dev.layout.required_field_size(),
+                                                   fields::FieldLocation::CellExtnd, exec);
+            fields::FieldStorage<float, 1, Exec> p("test/p_at_fp32", dev.layout.required_field_size(),
+                                                   fields::FieldLocation::CellExtnd, exec);
+            u.fill_async(exec, 0.0f);
+            p.fill_async(exec, 0.0f);
+            exec.fence("test at init");
+
+            si::Options opt;
+            opt.density = 1.0;
+            opt.max_iterations = 1;
+            opt.compatibility.absolute_tolerance = 1.0e-4;
+            opt.compatibility.relative_tolerance = 1.0e-10;
+            opt.compatibility.fail_on_incompatible = true;
+
+            si::SimpleSolver<Exec, Real, float> solver(
+                fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+                fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
+            check(!res.pressure_anchored && res.iterations == 1,
+                  "user absolute_tolerance must allow imbalances within the requested bound");
+        }
+    }
+}
+
+/// @brief Regression: hydrostatic balance (`rho = 1`, `u = 0`, `p = y`, `f = (0, 1, 0)`) preserves rest
+/// with consistent physical pressure BCs, while keeping default behavior and pure-Neumann `p'` unchanged.
+void test_hydrostatic_body_force(const Exec& exec) {
+    const mpi::CommView comm = mpi::CommView::world();
+    const auto fix = test_incompressible::make_quad_box_mesh(4, 4, 1.0, 1.0, 1.0);
+    test_incompressible::DeviceFixture<Exec, Real> dev(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(dev.layout, Model{{Real{1}}});
+    mgr.set(0, bp::AdiabaticWall<Real>{});
+    mgr.set(1, bp::AdiabaticWall<Real>{});
+    mgr.set(2, bp::AdiabaticWall<Real>{});
+    mgr.set(3, bp::AdiabaticWall<Real>{});
+    mgr.set(4, bp::Symmetry{});
+    mgr.set(5, bp::Symmetry{});
+    mgr.finalize();
+
+    // Physically consistent Neumann BCs for p = y: dp/dn = f . n.
+    bs::Manager<Exec, Real> p_bc(dev.layout);
+    p_bc.set(0, bs::NormalGradient<Real>{Real{0}});
+    p_bc.set(1, bs::NormalGradient<Real>{Real{0}});
+    p_bc.set(2, bs::NormalGradient<Real>{Real{-1}});
+    p_bc.set(3, bs::NormalGradient<Real>{Real{1}});
+    p_bc.set(4, bs::NormalGradient<Real>{Real{0}});
+    p_bc.set(5, bs::NormalGradient<Real>{Real{0}});
+    p_bc.finalize();
+
+    const ConstantBodyForce gravity{Vec{Real{0}, Real{1}, Real{0}}};
+    const auto init_hydrostatic = [&](auto& u, auto& p) {
+        u.fill_async(exec, Storage{0});
+        auto ph = Kokkos::create_mirror_view(p.view().component(0));
+        Kokkos::deep_copy(ph, Storage{0});
+        for (LocalIndex c = 0; c < fix.host.n_own; ++c) {
+            const auto k = static_cast<std::size_t>(c);
+            ph(k) = static_cast<Storage>(fix.host.cell_centroid_y[k]);
+        }
+        Kokkos::deep_copy(exec, p.view().component(0), ph);
+        exec.fence("test hydrostatic init");
+    };
+
+    const double tol = precision_tol(1.0e-12, 1.0, 64.0);
+
+    // A. Consistent physical pressure BCs preserve exact hydrostatic rest on iteration 1 (steady).
+    {
+        fields::FieldStorage<Storage, 3, Exec> u("test/u_hyd", dev.layout.required_field_size(),
+                                                 fields::FieldLocation::CellExtnd, exec);
+        fields::FieldStorage<Storage, 1, Exec> p("test/p_hyd", dev.layout.required_field_size(),
+                                                 fields::FieldLocation::CellExtnd, exec);
+        init_hydrostatic(u, p);
+
+        si::Options opt;
+        opt.density = 1.0;
+        opt.max_iterations = 2;
+        opt.momentum_tolerance = std::max(1.0e-12, tol);
+        opt.continuity_tolerance = std::max(1.0e-12, tol);
+
+        si::SimpleSolver<Exec, Real, Storage> solver(
+            fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}}, gravity, p_bc);
+        check(!res.pressure_anchored, "closed hydrostatic box must keep pure-Neumann p' projection");
+        check(res.history[0].total_momentum_residual <= tol,
+              "hydrostatic momentum residual on iteration 1 must vanish to roundoff: " +
+                  std::to_string(res.history[0].total_momentum_residual));
+
+        const auto ux = to_doubles(exec, u.view().component(0));
+        const auto uy = to_doubles(exec, u.view().component(1));
+        const auto uz = to_doubles(exec, u.view().component(2));
+        const auto pv = to_doubles(exec, p.view().component(0));
+        double max_u = 0.0;
+        double max_p_err = 0.0;
+        for (LocalIndex c = 0; c < fix.host.n_own; ++c) {
+            const auto k = static_cast<std::size_t>(c);
+            max_u = std::max({max_u, std::abs(ux[k]), std::abs(uy[k]), std::abs(uz[k])});
+            max_p_err = std::max(max_p_err, std::abs(pv[k] - static_cast<double>(fix.host.cell_centroid_y[k])));
+        }
+        check(max_u <= tol, "hydrostatic velocity must stay zero to roundoff: max_u=" + std::to_string(max_u));
+        check(max_p_err <= tol, "hydrostatic pressure must stay equal to y: err=" + std::to_string(max_p_err));
+    }
+
+    // B. Consistent physical pressure BCs also preserve rest in transient advance().
+    {
+        fields::FieldStorage<Storage, 3, Exec> u("test/u_hyd_tr", dev.layout.required_field_size(),
+                                                 fields::FieldLocation::CellExtnd, exec);
+        fields::FieldStorage<Storage, 1, Exec> p("test/p_hyd_tr", dev.layout.required_field_size(),
+                                                 fields::FieldLocation::CellExtnd, exec);
+        init_hydrostatic(u, p);
+
+        si::Options opt;
+        opt.density = 1.0;
+        opt.time_scheme = ts::TimeScheme::BackwardEuler;
+        opt.time_step = 0.1;
+        opt.max_iterations = 2;
+        opt.momentum_tolerance = std::max(1.0e-12, tol);
+        opt.continuity_tolerance = std::max(1.0e-12, tol);
+
+        si::SimpleSolver<Exec, Real, Storage> solver(
+            fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        solver.initialize_history(mgr, Real{0});
+        const auto sr = solver.advance(mgr, transport::UniformCoefficient<Real>{Real{1}}, gravity, p_bc);
+        check(!sr.solve.pressure_anchored, "transient hydrostatic box must keep pure-Neumann p' projection");
+        check(sr.solve.history[0].total_momentum_residual <= tol,
+              "transient hydrostatic momentum residual must vanish to roundoff");
+    }
+
+    // C. Default projection (omitting p_bc) preserves previous NormalGradient{0} behavior.
+    {
+        fields::FieldStorage<Storage, 3, Exec> u("test/u_hyd_def", dev.layout.required_field_size(),
+                                                 fields::FieldLocation::CellExtnd, exec);
+        fields::FieldStorage<Storage, 1, Exec> p("test/p_hyd_def", dev.layout.required_field_size(),
+                                                 fields::FieldLocation::CellExtnd, exec);
+        init_hydrostatic(u, p);
+
+        si::Options opt;
+        opt.density = 1.0;
+        opt.max_iterations = 1;
+
+        si::SimpleSolver<Exec, Real, Storage> solver(
+            fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}}, gravity);
+        check(res.iterations == 1, "default hydrostatic comparison expects one iteration");
+        const auto uy = to_doubles(exec, u.view().component(1));
+        double max_uy = 0.0;
+        for (LocalIndex c = 0; c < fix.host.n_own; ++c)
+            max_uy = std::max(max_uy, std::abs(uy[static_cast<std::size_t>(c)]));
+        check(max_uy > 1.0e-3,
+              "default zero-gradient pressure BC reproduces the spurious hydrostatic velocity");
+    }
+}
+
 template<void (*Fn)(const Exec&)>
 void with_runtime(const Exec& exec) {
     linalg::Runtime runtime(mpi::CommView::world());
@@ -878,6 +1214,9 @@ int main(int argc, char** argv) {
         test::Case{"nonorthogonal_poiseuille", with_runtime<test_nonorthogonal_poiseuille>},
         test::Case{"variable_viscosity_and_thermal", with_runtime<test_variable_viscosity_and_thermal>},
         test::Case{"mixed_fp32_smoke", with_runtime<test_mixed_fp32_smoke>},
+        test::Case{"quadratic_without_limiter_cell_sized_velocity", with_runtime<test_quadratic_without_limiter_cell_sized_velocity>},
+        test::Case{"compatibility_fp32_storage", with_runtime<test_compatibility_fp32_storage>},
+        test::Case{"hydrostatic_body_force", with_runtime<test_hydrostatic_body_force>},
         test::Case{"distributed", with_runtime<test_distributed>},
         test::Case{"reject_bad_density", with_runtime<reject_bad_density>},
         test::Case{"reject_bad_velocity_relaxation", with_runtime<reject_bad_velocity_relaxation>},
@@ -885,6 +1224,7 @@ int main(int argc, char** argv) {
         test::Case{"reject_duplicate_tags", with_runtime<reject_duplicate_tags>},
         test::Case{"reject_negative_nonorth_correctors", with_runtime<reject_negative_nonorth_correctors>},
         test::Case{"reject_incompatible_neumann", with_runtime<reject_incompatible_neumann>},
+        test::Case{"reject_small_imbalance_fp32_storage", with_runtime<reject_small_imbalance_fp32_storage>},
         test::Case{"reject_steady_on_transient", with_runtime<reject_steady_on_transient>},
         test::Case{"reject_advance_without_history", with_runtime<reject_advance_without_history>},
         test::Case{"reject_thermal_tag_collision", with_runtime<reject_thermal_tag_collision>}};

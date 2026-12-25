@@ -76,6 +76,9 @@ inline constexpr bool is_slip_or_symmetry =
 /// @brief Zero-overhead default tag for zero volumetric momentum body force.
 struct NoMomentumSource {};
 
+/// @brief Zero-overhead default tag for projecting physical pressure BCs from the physical boundary manager.
+struct DefaultPressureBoundary {};
+
 /// @brief Extracts the scalar type configured on a physical boundary manager.
 /// @tparam Manager Instantiation of `boundary::physical::Manager`.
 template<class Manager>

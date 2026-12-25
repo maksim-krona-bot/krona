@@ -840,6 +840,9 @@ krona_interface(transport_incompressible
 if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
     krona_interface(solver_scalar krona::transport_scalar krona::time_derivative krona::linalg krona::mesh_host
                     krona::face_quadrature)
+    krona_interface(solver_incompressible krona::transport_incompressible krona::transport_scalar
+                    krona::solver_scalar krona::time_derivative krona::linalg krona::mesh_host
+                    krona::face_quadrature)
     krona_interface(solver_flow krona::transport_compressible_config krona::transport_euler
                     krona::transport_viscous krona::transport_transient krona::flow krona::gradient krona::halo krona::linalg krona::mesh_host
                     krona::face_quadrature)

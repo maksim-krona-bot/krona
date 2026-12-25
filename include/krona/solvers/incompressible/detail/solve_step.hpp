@@ -386,9 +386,14 @@ void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
         const AccumulationReal global_all_abs = global_abs[0] + global_abs[1];
 
         // Physical mass balance depends only on outer boundary fluxes; internal fluxes cancel identically.
-        const AccumulationReal boundary_limit =
+        // Allow only the rounding error from storing individual boundary face fluxes in Storage precision.
+        const AccumulationReal boundary_storage_roundoff =
+            static_cast<AccumulationReal>(4) *
+            static_cast<AccumulationReal>(Kokkos::epsilon_v<Storage>) * global_bf_abs;
+        const AccumulationReal boundary_limit = std::max(
             options_.compatibility.absolute_tolerance +
-            options_.compatibility.relative_tolerance * global_bf_abs;
+                options_.compatibility.relative_tolerance * global_bf_abs,
+            boundary_storage_roundoff);
         const bool boundary_ok =
             std::isfinite(compat.boundary_flux) && std::isfinite(global_bf_abs) &&
             (std::abs(compat.boundary_flux) <= boundary_limit);

@@ -868,6 +868,15 @@ struct ConstantBodyForce {
     KOKKOS_INLINE_FUNCTION Vec operator()(std::size_t) const noexcept { return value; }
 };
 
+/// @brief Inlet profile delivering exact total flux `1.0` split as `1/3` across three faces on `4x4`.
+/// @details Storing each face flux in `float` yields `3 * float(1/3) = 1.0000000298`, reproducing a
+/// `2.98e-8` boundary rounding residual against an exact `1.0` outlet.
+struct ThirdSplitInlet {
+    KOKKOS_INLINE_FUNCTION Vec operator()(const boundary::FaceContext<Real>& c) const {
+        return {c.y < Real{0.75} ? Real{4} / Real{3} : Real{0}, Real{0}, Real{0}};
+    }
+};
+
 /// @brief Regression: `Quadratic` without a limiter accepts a velocity field of size exactly `n_cells`
 /// and runs real iterations without writing extended boundary slots.
 void test_quadratic_without_limiter_cell_sized_velocity(const Exec& exec) {
@@ -1063,6 +1072,42 @@ void test_compatibility_fp32_storage(const Exec& exec) {
             const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
             check(!res.pressure_anchored && res.iterations == 1,
                   "user absolute_tolerance must allow imbalances within the requested bound");
+        }
+    }
+
+    // D. Compatible unit inflow/outflow with FP32 face-flux rounding (~2.98e-8) passes default tolerances.
+    {
+        const auto inlet_type = bp::velocity_inlet<Real>(ThirdSplitInlet{}, Real{0});
+        bp::Manager<Model, Exec, Real, decltype(inlet_type)> mgr(dev.layout, Model{{Real{1}}});
+        mgr.set(0, inlet_type);
+        mgr.set(1, bp::VelocityInlet<Real>{Vec{Real{1.0}, Real{0}, Real{0}}, Real{0}});
+        mgr.set(2, bp::AdiabaticWall<Real>{});
+        mgr.set(3, bp::AdiabaticWall<Real>{});
+        mgr.set(4, bp::Symmetry{});
+        mgr.set(5, bp::Symmetry{});
+        mgr.finalize();
+
+        fields::FieldStorage<float, 3, Exec> u("test/u_round_fp32", dev.layout.required_field_size(),
+                                               fields::FieldLocation::CellExtnd, exec);
+        fields::FieldStorage<float, 1, Exec> p("test/p_round_fp32", dev.layout.required_field_size(),
+                                               fields::FieldLocation::CellExtnd, exec);
+        u.fill_async(exec, 0.0f);
+        p.fill_async(exec, 0.0f);
+        exec.fence("test round init");
+
+        si::Options opt;
+        opt.density = 1.0;
+        opt.max_iterations = 2;
+
+        si::SimpleSolver<Exec, Real, float> solver(
+            fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
+            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
+        check(!res.pressure_anchored && res.iterations >= 1,
+              "compatible unit-flux pure-Neumann box with FP32 rounding must pass default tolerances");
+        if constexpr (std::is_same_v<SolverReal, double>) {
+            check(std::abs(res.history[0].pressure_compatibility_imbalance) >= 2.0e-8,
+                  "test must exercise nonzero FP32 boundary rounding (~2.98e-8)");
         }
     }
 }

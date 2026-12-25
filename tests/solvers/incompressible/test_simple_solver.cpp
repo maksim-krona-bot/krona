@@ -869,13 +869,58 @@ struct ConstantBodyForce {
 };
 
 /// @brief Inlet profile delivering exact total flux `1.0` split as `1/3` across three faces on `4x4`.
-/// @details Storing each face flux in `float` yields `3 * float(1/3) = 1.0000000298`, reproducing a
-/// `2.98e-8` boundary rounding residual against an exact `1.0` outlet.
+/// @details Computing or storing each face flux in `float` yields `3 * float(1/3) = 1.0000000298`,
+/// reproducing a `2.98e-8` boundary rounding residual against an exact `1.0` outlet.
+template<class FluxReal>
 struct ThirdSplitInlet {
-    KOKKOS_INLINE_FUNCTION Vec operator()(const boundary::FaceContext<Real>& c) const {
-        return {c.y < Real{0.75} ? Real{4} / Real{3} : Real{0}, Real{0}, Real{0}};
+    KOKKOS_INLINE_FUNCTION math::Vector3<FluxReal> operator()(
+        const boundary::FaceContext<FluxReal>& c) const {
+        return {c.y < FluxReal{0.75} ? FluxReal{4} / FluxReal{3} : FluxReal{0},
+                FluxReal{0}, FluxReal{0}};
     }
 };
+
+/// @brief Runs the balanced unit-flux pure-Neumann regression for a chosen `(Real, Storage)` pair.
+template<class FluxReal, class FieldStorage>
+void check_balanced_third_split(const Exec& exec, const test_incompressible::MeshFixture& fix,
+                                mpi::CommView comm) {
+    using FluxVec = math::Vector3<FluxReal>;
+    using FluxModel = bp::Incompressible<thermodynamics::ConstantDensity<FluxReal>, false>;
+
+    test_incompressible::DeviceFixture<Exec, FluxReal> fdev(fix, exec);
+    const auto inlet_type = bp::velocity_inlet<FluxReal>(ThirdSplitInlet<FluxReal>{}, FluxReal{0});
+    bp::Manager<FluxModel, Exec, FluxReal, decltype(inlet_type)> mgr(fdev.layout, FluxModel{{FluxReal{1}}});
+    mgr.set(0, inlet_type);
+    mgr.set(1, bp::VelocityInlet<FluxReal>{FluxVec{FluxReal{1.0}, FluxReal{0}, FluxReal{0}}, FluxReal{0}});
+    mgr.set(2, bp::AdiabaticWall<FluxReal>{});
+    mgr.set(3, bp::AdiabaticWall<FluxReal>{});
+    mgr.set(4, bp::Symmetry{});
+    mgr.set(5, bp::Symmetry{});
+    mgr.finalize();
+
+    fields::FieldStorage<FieldStorage, 3, Exec> u("test/u_round_fp32", fdev.layout.required_field_size(),
+                                                  fields::FieldLocation::CellExtnd, exec);
+    fields::FieldStorage<FieldStorage, 1, Exec> p("test/p_round_fp32", fdev.layout.required_field_size(),
+                                                  fields::FieldLocation::CellExtnd, exec);
+    u.fill_async(exec, FieldStorage{0});
+    p.fill_async(exec, FieldStorage{0});
+    exec.fence("test round init");
+
+    si::Options opt;
+    opt.density = 1.0;
+    opt.max_iterations = 2;
+
+    si::SimpleSolver<Exec, FluxReal, FieldStorage> solver(
+        fix.host, fdev.mesh.view(), fdev.connectivity.view(), fdev.geometry.view(),
+        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+    const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<FluxReal>{FluxReal{1}});
+    check(!res.pressure_anchored && res.iterations >= 1,
+          "compatible unit-flux pure-Neumann box with FP32 rounding must pass default tolerances");
+    if constexpr (std::is_same_v<SolverReal, double>) {
+        check(std::abs(res.history[0].pressure_compatibility_imbalance) >= 2.0e-8,
+              "test must exercise nonzero FP32 boundary rounding (~2.98e-8)");
+    }
+}
 
 /// @brief Regression: `Quadratic` without a limiter accepts a velocity field of size exactly `n_cells`
 /// and runs real iterations without writing extended boundary slots.
@@ -1075,41 +1120,10 @@ void test_compatibility_fp32_storage(const Exec& exec) {
         }
     }
 
-    // D. Compatible unit inflow/outflow with FP32 face-flux rounding (~2.98e-8) passes default tolerances.
-    {
-        const auto inlet_type = bp::velocity_inlet<Real>(ThirdSplitInlet{}, Real{0});
-        bp::Manager<Model, Exec, Real, decltype(inlet_type)> mgr(dev.layout, Model{{Real{1}}});
-        mgr.set(0, inlet_type);
-        mgr.set(1, bp::VelocityInlet<Real>{Vec{Real{1.0}, Real{0}, Real{0}}, Real{0}});
-        mgr.set(2, bp::AdiabaticWall<Real>{});
-        mgr.set(3, bp::AdiabaticWall<Real>{});
-        mgr.set(4, bp::Symmetry{});
-        mgr.set(5, bp::Symmetry{});
-        mgr.finalize();
-
-        fields::FieldStorage<float, 3, Exec> u("test/u_round_fp32", dev.layout.required_field_size(),
-                                               fields::FieldLocation::CellExtnd, exec);
-        fields::FieldStorage<float, 1, Exec> p("test/p_round_fp32", dev.layout.required_field_size(),
-                                               fields::FieldLocation::CellExtnd, exec);
-        u.fill_async(exec, 0.0f);
-        p.fill_async(exec, 0.0f);
-        exec.fence("test round init");
-
-        si::Options opt;
-        opt.density = 1.0;
-        opt.max_iterations = 2;
-
-        si::SimpleSolver<Exec, Real, float> solver(
-            fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
-        const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
-        check(!res.pressure_anchored && res.iterations >= 1,
-              "compatible unit-flux pure-Neumann box with FP32 rounding must pass default tolerances");
-        if constexpr (std::is_same_v<SolverReal, double>) {
-            check(std::abs(res.history[0].pressure_compatibility_imbalance) >= 2.0e-8,
-                  "test must exercise nonzero FP32 boundary rounding (~2.98e-8)");
-        }
-    }
+    // D. Compatible unit inflow/outflow with FP32 rounding (~2.98e-8) passes default tolerances
+    // for both FP32 storage (`(Real, float)`) and FP32 compute with FP64 storage (`(float, double)`).
+    check_balanced_third_split<Real, float>(exec, fix, comm);
+    check_balanced_third_split<float, double>(exec, fix, comm);
 }
 
 /// @brief Regression: hydrostatic balance (`rho = 1`, `u = 0`, `p = y`, `f = (0, 1, 0)`) preserves rest

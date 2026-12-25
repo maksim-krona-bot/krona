@@ -72,7 +72,7 @@ target_link_libraries(krona_test_incompressible_momentum PRIVATE
     krona::transport_transient
     krona::mesh_device)
 
-foreach(case IN ITEMS pressure_source transpose_viscous relaxation shared_matrix_equivalence mixed_conversions)
+foreach(case IN ITEMS pressure_source transpose_viscous transpose_viscous_slip_symmetry relaxation shared_matrix_equivalence mixed_conversions)
     krona_add_test(
         NAME "transport.incompressible.${case}"
         TARGET krona_test_incompressible_momentum
@@ -102,6 +102,8 @@ set(momentum_reject_cases
     reject_transpose_bad_bulk_viscosity
     reject_transpose_nan_gradient
     reject_transpose_bad_normal
+    reject_transpose_ungrouped_faces
+    reject_transpose_unsupported_boundary
     reject_relaxation_alpha_zero
     reject_relaxation_alpha_gt_one
     reject_relaxation_alpha_nan
@@ -117,6 +119,8 @@ set(momentum_reject_messages
     "viscosity must be finite and nonnegative"
     "nonfinite or unrepresentable matrix/RHS contribution"
     "nonfinite or unrepresentable matrix/RHS contribution"
+    "faces must be grouped"
+    "unsupported or invalid boundary condition"
     "alpha_u must be finite"
     "alpha_u must be finite"
     "alpha_u must be finite"

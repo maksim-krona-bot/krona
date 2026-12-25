@@ -1,11 +1,13 @@
 #pragma once
 
+#include <krona/boundary/patches.hpp>
 #include <krona/math/vector3.hpp>
 #include <krona/mesh/device/aux_view.hpp>
 #include <krona/mesh/device/mesh_view.hpp>
 #include <krona/mpi/error.hpp>
 #include <krona/numerics/viscous/constitutive.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
+#include <krona/transport/incompressible/boundary/detail/common.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
 #include <krona/transport/scalar/detail/views.hpp>
@@ -37,7 +39,81 @@ KOKKOS_INLINE_FUNCTION math::Vector3<Real> read_gradient3(const Vector& v) {
     return {static_cast<Real>(v[0]), static_cast<Real>(v[1]), static_cast<Real>(v[2])};
 }
 
-/// @brief Evaluates and accumulates `A_f * (tau - mu * grad(u)) * n_f` across local faces.
+/// @brief Verifies that the boundary manager borrows the same compute mesh as `mesh`.
+/// @tparam Space Kokkos memory space of the borrowed mesh view.
+/// @tparam Boundary Instantiation of `boundary::physical::Manager`.
+/// @param mesh Primary compute mesh passed to `add_transpose_viscous_async()`.
+/// @param boundary Physical boundary manager supplying patch conditions for boundary faces.
+template<class Space, class Boundary>
+void validate_transpose_boundary(mesh::device::MeshView<Space> mesh, const Boundary& boundary) {
+    const auto b = boundary.geometry_view();
+    const auto& g = mesh.geometry;
+    mpi::require(b.n_cells == mesh.sizes.n_cells && b.n_inner_faces == mesh.sizes.n_inner_faces &&
+                     b.face_owner.data() == mesh.connectivity.face_owner.data() &&
+                     b.cell_x.data() == g.cell_centroid_x.data() &&
+                     b.cell_y.data() == g.cell_centroid_y.data() &&
+                     b.cell_z.data() == g.cell_centroid_z.data() &&
+                     b.face_x.data() == g.face_centroid_x.data() &&
+                     b.face_y.data() == g.face_centroid_y.data() &&
+                     b.face_z.data() == g.face_centroid_z.data() &&
+                     b.normal_x.data() == g.face_normal_x.data() &&
+                     b.normal_y.data() == g.face_normal_y.data() &&
+                     b.normal_z.data() == g.face_normal_z.data() &&
+                     b.face_area.data() == g.face_area.data(),
+                 "Incompressible transpose viscous: boundary manager must use the same compute mesh");
+}
+
+/// @brief Evaluates the remainder viscous force `A_f * (tau - mu * grad(u)) * n_f` on one face.
+/// @tparam Real Floating-point arithmetic type.
+/// @tparam Viscosity Device-callable returning dynamic shear viscosity `mu >= 0`.
+/// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0`.
+/// @tparam Flags Writable device flags containing `transport::incompressible::DiagnosticGroup`.
+/// @param c Face context supplying outward unit normal, area, and evaluation time.
+/// @param gu Interpolated or owner-cell gradient of u-velocity.
+/// @param gv Interpolated or owner-cell gradient of v-velocity.
+/// @param gw Interpolated or owner-cell gradient of w-velocity.
+/// @param viscosity Dynamic shear viscosity provider.
+/// @param bulk_viscosity Bulk viscosity provider.
+/// @param free_slip When true (for `SlipWall` and `Symmetry`), keeps only the normal traction component.
+/// @param flags Batch diagnostics flagged on invalid viscosity, geometry, or gradient inputs.
+/// @param force_out Receives the integrated remainder viscous force on success.
+/// @return True when a valid finite force was computed and should be accumulated.
+template<class Real, class Viscosity, class BulkViscosity, class Flags>
+KOKKOS_INLINE_FUNCTION bool evaluate_remainder_force(
+    const scalar::diffusion::InteriorFaceContext<Real>& c,
+    math::Vector3<Real> gu, math::Vector3<Real> gv, math::Vector3<Real> gw,
+    const Viscosity& viscosity, const BulkViscosity& bulk_viscosity,
+    bool free_slip, Flags flags, math::Vector3<Real>& force_out) {
+    if (!Kokkos::isfinite(c.area) || c.area < Real{0}) {
+        flags.set(AssemblyFlag::BadSystem);
+        return false;
+    }
+    if (c.area == Real{0}) return false;
+
+    const math::Vector3<Real> n{c.nx, c.ny, c.nz};
+    const Real mu = static_cast<Real>(viscosity(c));
+    const Real bulk = static_cast<Real>(bulk_viscosity(c));
+    const auto grad = numerics::viscous::velocity_gradient<Real>(gu, gv, gw);
+    const auto tau_n = numerics::viscous::NewtonianStress{}.traction(grad, n, mu, bulk);
+    if (!tau_n.valid()) {
+        flags.set(tau_n.status == numerics::viscous::Status::InvalidCoefficient
+                      ? AssemblyFlag::BadViscosity
+                      : AssemblyFlag::BadSystem);
+        return false;
+    }
+    const math::Vector3<Real> grad_u_n{gu.dot(n), gv.dot(n), gw.dot(n)};
+    math::Vector3<Real> remainder = tau_n.value - grad_u_n * mu;
+    if (free_slip) remainder = n * (remainder.dot(n) / n.norm2());
+    const auto force = remainder * c.area;
+    if (!math::isfinite(force)) {
+        flags.set(AssemblyFlag::BadSystem);
+        return false;
+    }
+    force_out = force;
+    return true;
+}
+
+/// @brief Accumulates `A_f * tau_rem * n_f` on interior and MPI-interface faces `[0, n_inner_faces)`.
 /// @tparam Space Memory space of the borrowed mesh and geometry views.
 /// @tparam Real Floating-point arithmetic type used for face interpolation and stress evaluation.
 /// @tparam RhsX Writable rank-one owned-cell RHS/residual view for x-momentum.
@@ -46,16 +122,15 @@ KOKKOS_INLINE_FUNCTION math::Vector3<Real> read_gradient3(const Vector& v) {
 /// @tparam GradU Device-callable cell gradient reader for u-velocity.
 /// @tparam GradV Device-callable cell gradient reader for v-velocity.
 /// @tparam GradW Device-callable cell gradient reader for w-velocity.
-/// @tparam Viscosity Device-callable returning dynamic shear viscosity `mu >= 0` for a face context.
-/// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0` for a face context.
+/// @tparam Viscosity Device-callable returning dynamic shear viscosity `mu >= 0`.
+/// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0`.
 /// @tparam Flags Writable device flags containing `transport::incompressible::DiagnosticGroup`.
 template<class Space, class Real, class RhsX, class RhsY, class RhsZ,
          class GradU, class GradV, class GradW, class Viscosity, class BulkViscosity, class Flags>
-struct TransposeViscousKernel {
+struct TransposeViscousInnerKernel {
     scalar::diffusion::StencilData<Space> stencil; ///< Borrowed mesh geometry and optional cached metrics.
     LocalIndex n_own;                              ///< Number of owned cells updated on this rank.
     LocalIndex n_cells;                            ///< Number of real cells (owned plus MPI ghosts).
-    LocalIndex n_inner_faces;                      ///< Count of interior and MPI-interface faces `[0, n_inner_faces)`.
     RhsX rhs_x;                                    ///< Owned-cell RHS or residual for x-momentum.
     RhsY rhs_y;                                    ///< Owned-cell RHS or residual for y-momentum.
     RhsZ rhs_z;                                    ///< Owned-cell RHS or residual for z-momentum.
@@ -68,29 +143,74 @@ struct TransposeViscousKernel {
     Real time;                                     ///< Physical evaluation time passed to providers.
 
     /// @brief Adds `+A_f * tau_rem * n_f` to owner and `-A_f * tau_rem * n_f` to an owned neighbour.
-    /// @param face Local face index across interior, MPI-interface, and boundary faces.
+    /// @param face Local index in `[0, n_inner_faces)`.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
-        const bool is_inner = face < n_inner_faces;
-        scalar::diffusion::InteriorFaceContext<Real> c{};
-        math::Vector3<Real> gu{};
-        math::Vector3<Real> gv{};
-        math::Vector3<Real> gw{};
+        const auto metrics = stencil.template interior<Real, false>(face, time);
+        const auto& c = metrics.context;
+        if (c.owner < 0 || c.owner >= n_own || c.neighbour < 0 || c.neighbour >= n_cells ||
+            !Kokkos::isfinite(c.owner_weight) || !(c.owner_weight >= Real{0} && c.owner_weight <= Real{1})) {
+            flags.set(AssemblyFlag::BadSystem);
+            return;
+        }
+        const std::size_t o = static_cast<std::size_t>(c.owner);
+        const std::size_t n = static_cast<std::size_t>(c.neighbour);
+        const Real w_o = c.owner_weight;
+        const Real w_n = Real{1} - w_o;
+        const auto gu = read_gradient3<Real>(grad_u(o)) * w_o + read_gradient3<Real>(grad_u(n)) * w_n;
+        const auto gv = read_gradient3<Real>(grad_v(o)) * w_o + read_gradient3<Real>(grad_v(n)) * w_n;
+        const auto gw = read_gradient3<Real>(grad_w(o)) * w_o + read_gradient3<Real>(grad_w(n)) * w_n;
 
-        if (is_inner) {
-            const auto metrics = stencil.template interior<Real, false>(face, time);
-            c = metrics.context;
-            if (c.owner < 0 || c.owner >= n_own || c.neighbour < 0 || c.neighbour >= n_cells ||
-                !Kokkos::isfinite(c.owner_weight) || !(c.owner_weight >= Real{0} && c.owner_weight <= Real{1})) {
-                flags.set(AssemblyFlag::BadSystem);
-                return;
-            }
-            const std::size_t o = static_cast<std::size_t>(c.owner);
-            const std::size_t n = static_cast<std::size_t>(c.neighbour);
-            const Real w_o = c.owner_weight;
-            const Real w_n = Real{1} - w_o;
-            gu = read_gradient3<Real>(grad_u(o)) * w_o + read_gradient3<Real>(grad_u(n)) * w_n;
-            gv = read_gradient3<Real>(grad_v(o)) * w_o + read_gradient3<Real>(grad_v(n)) * w_n;
-            gw = read_gradient3<Real>(grad_w(o)) * w_o + read_gradient3<Real>(grad_w(n)) * w_n;
+        math::Vector3<Real> force{};
+        if (!evaluate_remainder_force(c, gu, gv, gw, viscosity, bulk_viscosity, false, flags, force)) return;
+
+        atomic_add_checked(rhs_x, o, force.x, flags);
+        atomic_add_checked(rhs_y, o, force.y, flags);
+        atomic_add_checked(rhs_z, o, force.z, flags);
+        if (c.neighbour < n_own) {
+            atomic_add_checked(rhs_x, n, -force.x, flags);
+            atomic_add_checked(rhs_y, n, -force.y, flags);
+            atomic_add_checked(rhs_z, n, -force.z, flags);
+        }
+    }
+};
+
+/// @brief Accumulates `A_f * tau_rem * n_f` on one physical boundary patch, projecting slip/symmetry walls.
+/// @tparam Space Memory space of the borrowed mesh and geometry views.
+/// @tparam Real Floating-point arithmetic type used for stress evaluation and flux scaling.
+/// @tparam CondReal Scalar type configured on the physical boundary manager.
+/// @tparam Condition Concrete physical condition stored on the active boundary patch.
+/// @tparam RhsX Writable rank-one owned-cell RHS/residual view for x-momentum.
+/// @tparam RhsY Writable rank-one owned-cell RHS/residual view for y-momentum.
+/// @tparam RhsZ Writable rank-one owned-cell RHS/residual view for z-momentum.
+/// @tparam GradU Device-callable cell gradient reader for u-velocity.
+/// @tparam GradV Device-callable cell gradient reader for v-velocity.
+/// @tparam GradW Device-callable cell gradient reader for w-velocity.
+/// @tparam Viscosity Device-callable returning dynamic shear viscosity `mu >= 0`.
+/// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0`.
+/// @tparam Flags Writable device flags containing `transport::incompressible::DiagnosticGroup`.
+template<class Space, class Real, class CondReal, class Condition, class RhsX, class RhsY, class RhsZ,
+         class GradU, class GradV, class GradW, class Viscosity, class BulkViscosity, class Flags>
+struct TransposeViscousBoundaryKernel {
+    scalar::diffusion::StencilData<Space> stencil; ///< Borrowed mesh geometry views.
+    LocalIndex n_own;                              ///< Number of owned cells updated on this rank.
+    Condition condition;                           ///< Physical boundary condition assigned to the active patch.
+    RhsX rhs_x;                                    ///< Owned-cell RHS or residual for x-momentum.
+    RhsY rhs_y;                                    ///< Owned-cell RHS or residual for y-momentum.
+    RhsZ rhs_z;                                    ///< Owned-cell RHS or residual for z-momentum.
+    GradU grad_u;                                  ///< Cell gradient reader for u-velocity.
+    GradV grad_v;                                  ///< Cell gradient reader for v-velocity.
+    GradW grad_w;                                  ///< Cell gradient reader for w-velocity.
+    Viscosity viscosity;                           ///< Dynamic shear viscosity provider `mu >= 0`.
+    BulkViscosity bulk_viscosity;                  ///< Bulk viscosity provider `zeta >= 0`.
+    Flags flags;                                   ///< Diagnostics for the open assembly batch.
+    Real time;                                     ///< Physical evaluation time passed to providers.
+
+    /// @brief Adds `+A_f * tau_rem * n_f` to the owner cell, retaining only the normal component on slip/symmetry walls.
+    /// @param face Local index of a face on the active boundary patch.
+    KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
+        using Numeric = boundary::physical::condition_type_t<std::remove_cvref_t<Condition>>;
+        if constexpr (!is_incompressible_condition<Numeric, CondReal>) {
+            flags.set(AssemblyFlag::BadBoundary);
         } else {
             const std::size_t f = static_cast<std::size_t>(face);
             const LocalIndex owner = stencil.face_owner(f);
@@ -108,46 +228,22 @@ struct TransposeViscousKernel {
             const math::Vector3<Real> cc{static_cast<Real>(stencil.cell_x(o)),
                                          static_cast<Real>(stencil.cell_y(o)),
                                          static_cast<Real>(stencil.cell_z(o))};
-            c = {face, owner, LocalIndex{-1}, fc.x, fc.y, fc.z, n.x, n.y, n.z,
-                 (fc - cc).dot(n), static_cast<Real>(stencil.area(f)), time, Real{1}};
-            gu = read_gradient3<Real>(grad_u(o));
-            gv = read_gradient3<Real>(grad_v(o));
-            gw = read_gradient3<Real>(grad_w(o));
-        }
+            const scalar::diffusion::InteriorFaceContext<Real> c{
+                face, owner, LocalIndex{-1}, fc.x, fc.y, fc.z, n.x, n.y, n.z,
+                (fc - cc).dot(n), static_cast<Real>(stencil.area(f)), time, Real{1}};
 
-        if (!Kokkos::isfinite(c.area) || c.area < Real{0}) {
-            flags.set(AssemblyFlag::BadSystem);
-            return;
-        }
-        if (c.area == Real{0}) return;
+            const auto gu = read_gradient3<Real>(grad_u(o));
+            const auto gv = read_gradient3<Real>(grad_v(o));
+            const auto gw = read_gradient3<Real>(grad_w(o));
 
-        const math::Vector3<Real> n{c.nx, c.ny, c.nz};
-        const Real mu = static_cast<Real>(viscosity(c));
-        const Real bulk = static_cast<Real>(bulk_viscosity(c));
-        const auto grad = numerics::viscous::velocity_gradient<Real>(gu, gv, gw);
-        const auto tau_n = numerics::viscous::NewtonianStress{}.traction(grad, n, mu, bulk);
-        if (!tau_n.valid()) {
-            flags.set(tau_n.status == numerics::viscous::Status::InvalidCoefficient
-                          ? AssemblyFlag::BadViscosity
-                          : AssemblyFlag::BadSystem);
-            return;
-        }
-        const math::Vector3<Real> grad_u_n{gu.dot(n), gv.dot(n), gw.dot(n)};
-        const auto force = (tau_n.value - grad_u_n * mu) * c.area;
-        if (!math::isfinite(force)) {
-            flags.set(AssemblyFlag::BadSystem);
-            return;
-        }
+            // Slip walls and symmetry planes transmit zero tangential viscous shear stress.
+            constexpr bool free_slip = is_slip_or_symmetry<Numeric, CondReal>;
+            math::Vector3<Real> force{};
+            if (!evaluate_remainder_force(c, gu, gv, gw, viscosity, bulk_viscosity, free_slip, flags, force)) return;
 
-        const std::size_t owner = static_cast<std::size_t>(c.owner);
-        atomic_add_checked(rhs_x, owner, force.x, flags);
-        atomic_add_checked(rhs_y, owner, force.y, flags);
-        atomic_add_checked(rhs_z, owner, force.z, flags);
-        if (is_inner && c.neighbour < n_own) {
-            const std::size_t neigh = static_cast<std::size_t>(c.neighbour);
-            atomic_add_checked(rhs_x, neigh, -force.x, flags);
-            atomic_add_checked(rhs_y, neigh, -force.y, flags);
-            atomic_add_checked(rhs_z, neigh, -force.z, flags);
+            atomic_add_checked(rhs_x, o, force.x, flags);
+            atomic_add_checked(rhs_y, o, force.y, flags);
+            atomic_add_checked(rhs_z, o, force.z, flags);
         }
     }
 };
@@ -158,6 +254,7 @@ struct TransposeViscousKernel {
 /// @tparam Real Floating-point type used for face interpolation, stress evaluation, and flux scaling.
 /// @tparam Policy `TransposeViscous` to assemble, or `NoTransposeViscous` to skip at compile time.
 /// @tparam Space Kokkos memory space of the borrowed mesh and optional geometry cache.
+/// @tparam Boundary Instantiation of `boundary::physical::Manager` matching `mesh`.
 /// @tparam RhsX Writable rank-one owned-cell RHS or residual view for x-momentum.
 /// @tparam RhsY Writable rank-one owned-cell RHS or residual view for y-momentum.
 /// @tparam RhsZ Writable rank-one owned-cell RHS or residual view for z-momentum.
@@ -167,8 +264,9 @@ struct TransposeViscousKernel {
 /// @tparam Viscosity Device-callable returning dynamic shear viscosity `mu >= 0` for a face context.
 /// @tparam Status Diagnostic status registering `transport::incompressible::DiagnosticGroup`.
 /// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0` (defaults to zero).
-/// @param mesh Borrowed device mesh with `FaceCells`, `CellGeometry`, and `FaceGeometry`.
+/// @param mesh Borrowed device mesh with `faces_grouped == true`, `FaceCells`, `CellGeometry`, and `FaceGeometry`.
 /// @param aux_geometry Optional cached diffusion metrics (`{}` computes weights on demand).
+/// @param boundary Finalized physical boundary manager borrowing the same compute mesh.
 /// @param rhs_x Initialized owned-cell RHS or residual view for x-momentum (incremented).
 /// @param rhs_y Initialized owned-cell RHS or residual view for y-momentum (incremented).
 /// @param rhs_z Initialized owned-cell RHS or residual view for z-momentum (incremented).
@@ -182,15 +280,18 @@ struct TransposeViscousKernel {
 /// @param policy Zero-overhead policy tag (`TransposeViscous{}` or `NoTransposeViscous{}`).
 /// @details Computes `tau_rem * n = tau * n - mu * (grad(u) * n)` using `numerics::viscous::NewtonianStress`,
 /// matching `mu * grad(u)^T + (zeta - 2/3 * mu) * div(u) * I`. Following the `r = b - A * u` convention,
-/// each face adds `+A_f * tau_rem * n_f` to its owner and `-A_f * tau_rem * n_f` to an owned neighbour.
+/// each interior/interface face adds `+A_f * tau_rem * n_f` to its owner and `-A_f * tau_rem * n_f` to an
+/// owned neighbour. On `SlipWall` and `Symmetry` patches, only the normal component `n * (dot(t, n) / |n|^2)`
+/// is retained so zero tangential shear stress is added, matching `transport::viscous::detail::wall_traction()`.
 /// Under `NoTransposeViscous`, the function returns immediately with no validation or kernel launch.
 template<class Real = ComputeReal, class Policy = TransposeViscous,
-         class Space, class RhsX, class RhsY, class RhsZ,
+         class Space, class Boundary, class RhsX, class RhsY, class RhsZ,
          class GradU, class GradV, class GradW,
          class Viscosity, class Status,
          class BulkViscosity = transport::UniformCoefficient<Real>>
 void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
                                  mesh::device::AuxGeometryView<Space> aux_geometry,
+                                 const Boundary& boundary,
                                  RhsX rhs_x, RhsY rhs_y, RhsZ rhs_z,
                                  GradU grad_u, GradV grad_v, GradW grad_w,
                                  Viscosity viscosity, Status& status,
@@ -214,12 +315,17 @@ void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
 
         mpi::guarded([&] {
             mpi::require(std::isfinite(time), "Incompressible transpose viscous: time must be finite");
+            mpi::require(mesh.sizes.faces_grouped,
+                         "Incompressible transpose viscous: faces must be grouped");
             mpi::require(mesh.sizes.n_own >= 0 && mesh.sizes.n_cells >= mesh.sizes.n_own &&
-                             mesh.sizes.n_inner_faces >= 0 && mesh.sizes.n_faces >= mesh.sizes.n_inner_faces &&
+                             mesh.sizes.n_internal_faces >= 0 &&
+                             mesh.sizes.n_internal_faces <= mesh.sizes.n_inner_faces &&
+                             mesh.sizes.n_faces >= mesh.sizes.n_inner_faces &&
                              mesh.has(mesh::device::MeshData::FaceCells |
                                       mesh::device::MeshData::CellGeometry |
                                       mesh::device::MeshData::FaceGeometry),
                          "Incompressible transpose viscous: attach face connectivity, cell geometry, and face geometry");
+            detail::validate_transpose_boundary(mesh, boundary);
 
             const auto owned = static_cast<std::size_t>(mesh.sizes.n_own);
             const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
@@ -234,17 +340,33 @@ void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
             detail::validate_face_coefficient<Exec>(mesh, viscosity);
             detail::validate_face_coefficient<Exec>(mesh, bulk_viscosity);
 
+            const auto& exec = status.execution_space_instance();
+            mpi::require(boundary.execution_space() == exec,
+                         "Incompressible transpose viscous: boundary execution instance mismatch");
             if (mesh.sizes.n_faces == 0) return;
 
-            const auto& exec = status.execution_space_instance();
             const auto flags = status.template device_flags<DiagnosticGroup>(exec);
             const scalar::diffusion::StencilData<Space> stencil(mesh, {}, aux_geometry);
-            Kokkos::parallel_for("incompressible/transpose_viscous", Range(exec, 0, mesh.sizes.n_faces),
-                detail::TransposeViscousKernel<Space, Real, RhsX, RhsY, RhsZ, GradU, GradV, GradW,
-                                               Viscosity, BulkViscosity, Flags>{
-                    stencil, mesh.sizes.n_own, mesh.sizes.n_cells, mesh.sizes.n_inner_faces,
-                    rhs_x, rhs_y, rhs_z, grad_u, grad_v, grad_w,
-                    viscosity, bulk_viscosity, flags, time});
+            if (mesh.sizes.n_inner_faces > 0) {
+                Kokkos::parallel_for("incompressible/transpose_viscous_inner",
+                    Range(exec, 0, mesh.sizes.n_inner_faces),
+                    detail::TransposeViscousInnerKernel<Space, Real, RhsX, RhsY, RhsZ, GradU, GradV, GradW,
+                                                        Viscosity, BulkViscosity, Flags>{
+                        stencil, mesh.sizes.n_own, mesh.sizes.n_cells,
+                        rhs_x, rhs_y, rhs_z, grad_u, grad_v, grad_w,
+                        viscosity, bulk_viscosity, flags, time});
+            }
+            boundary.for_each_patch([&](boundary::PatchRange range, const auto& condition) {
+                using C = std::remove_cvref_t<decltype(condition)>;
+                using CondReal = detail::boundary_real_t<std::remove_cvref_t<Boundary>>;
+                Kokkos::parallel_for("incompressible/transpose_viscous_boundary",
+                    Range(exec, range.begin, range.end),
+                    detail::TransposeViscousBoundaryKernel<Space, Real, CondReal, C, RhsX, RhsY, RhsZ, GradU, GradV, GradW,
+                                                           Viscosity, BulkViscosity, Flags>{
+                        stencil, mesh.sizes.n_own, condition,
+                        rhs_x, rhs_y, rhs_z, grad_u, grad_v, grad_w,
+                        viscosity, bulk_viscosity, flags, time});
+            });
         });
     }
 }

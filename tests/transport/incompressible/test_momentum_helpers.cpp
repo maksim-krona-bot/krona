@@ -137,6 +137,55 @@ void add_mesh_face(Fixture& f, LocalIndex owner, LocalIndex neigh,
     f.geometry.face_non_ortho_z.push_back(t.z);
 }
 
+/// @brief Builds a single cell with six labelled boundary faces (one optionally tilted by 45 degrees).
+Fixture unit_cell(bool tilt_px = false) {
+    Fixture f;
+    auto& m = f.host;
+    m.rank = 0;
+    m.nprocs = 1;
+    m.n_own = 1;
+    m.n_cells = 1;
+    m.n_cells_g = 1;
+    m.faces_grouped = true;
+    m.cell_centroid_x = {GeometryReal{0.5}};
+    m.cell_centroid_y = {GeometryReal{0.5}};
+    m.cell_centroid_z = {GeometryReal{0.5}};
+    m.cell_volume = {GeometryReal{1}};
+    m.patches.resize(6);
+    const char* names[6]{"xm", "xp", "ym", "yp", "zm", "zp"};
+    for (std::size_t p = 0; p < 6; ++p) m.patches[p].name = names[p];
+
+    const GeometryReal s = static_cast<GeometryReal>(1.0 / std::sqrt(2.0));
+    add_mesh_face(f, 0, -1, 0, GeometryReal{0.5}, GeometryReal{0.5}, -1, 0, 0, 1, 0);
+    if (tilt_px)
+        add_mesh_face(f, 0, -1, GeometryReal{1.0}, GeometryReal{0.7}, GeometryReal{0.5}, s, s, 0, GeometryReal{1.4}, 1);
+    else
+        add_mesh_face(f, 0, -1, GeometryReal{1.0}, GeometryReal{0.5}, GeometryReal{0.5}, 1, 0, 0, 1, 1);
+    add_mesh_face(f, 0, -1, GeometryReal{0.5}, 0, GeometryReal{0.5}, 0, -1, 0, 1, 2);
+    add_mesh_face(f, 0, -1, GeometryReal{0.5}, 1, GeometryReal{0.5}, 0, 1, 0, 1, 3);
+    add_mesh_face(f, 0, -1, GeometryReal{0.5}, GeometryReal{0.5}, 0, 0, 0, -1, 1, 4);
+    add_mesh_face(f, 0, -1, GeometryReal{0.5}, GeometryReal{0.5}, 1, 0, 0, 1, 1, 5);
+
+    m.n_internal_faces = 0;
+    m.n_inner_faces = 0;
+    m.n_faces = static_cast<LocalIndex>(m.face_owner.size());
+    m.n_bfaces_g = static_cast<std::uint64_t>(m.n_faces);
+    m.n_labeled_bfaces_g = m.n_bfaces_g;
+    f.geometry.n_faces = m.n_faces;
+    f.geometry.n_cells = m.n_cells;
+    f.geometry.active_mask = mesh::AuxGeomType::FaceNormalDistance | mesh::AuxGeomType::FaceAreaOverNormalDistance |
+                             mesh::AuxGeomType::FaceInterpolationWeights | mesh::AuxGeomType::FaceNonOrthogonalityVector;
+    build_cell_faces(f);
+    return f;
+}
+
+/// @brief Assigns `AdiabaticWall` to every patch and finalizes `mgr`.
+void set_all_walls(bp::Manager<Model, Exec, Real>& mgr, std::size_t patch_count) {
+    for (std::size_t p = 0; p < patch_count; ++p)
+        mgr.set(static_cast<mesh::PatchId>(p), bp::AdiabaticWall<Real>{});
+    mgr.finalize();
+}
+
 /// @brief Builds a closed 2-cell unit-box pair `[0,1]x[0,1]x[0,1]` and `[1,2]x[0,1]x[0,1]`.
 Fixture two_cell_box(bool non_unit_volumes = false) {
     Fixture f;
@@ -453,6 +502,8 @@ void test_pressure_source(const Exec& exec) {
 void test_transpose_viscous(const Exec& exec) {
     auto fix = two_cell_box(false);
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     const auto mesh = a.mesh.view();
     const auto aux_geom = a.geometry.view();
 
@@ -471,7 +522,7 @@ void test_transpose_viscous(const Exec& exec) {
          rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, rx, ry, rz, gu, gv, gw,
+    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw,
                                      transport::UniformCoefficient<Real>{Real{2.5}}, status);
     status.check();
     {
@@ -492,7 +543,7 @@ void test_transpose_viscous(const Exec& exec) {
     ry = upload<Real>({Real{0}, Real{0}}, exec);
     rz = upload<Real>({Real{0}, Real{0}}, exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, {}, rx, ry, rz, gu, gv, gw, mu_var, status);
+    inc::add_transpose_viscous_async(mesh, {}, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
     status.check();
     {
         const auto hx = host_snapshot(exec, rx);
@@ -518,7 +569,7 @@ void test_transpose_viscous(const Exec& exec) {
     ry = upload<Real>({Real{0}, Real{0}}, exec);
     rz = upload<Real>({Real{0}, Real{0}}, exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, rx, ry, rz, gu, gv, gw,
+    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw,
                                      transport::UniformCoefficient<Real>{Real{1.5}}, status, zeta_var);
     status.check();
     {
@@ -540,18 +591,157 @@ void test_transpose_viscous(const Exec& exec) {
     ry = upload<Real>({Real{9}, Real{10}}, exec);
     rz = upload<Real>({Real{11}, Real{12}}, exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, rx, ry, rz, gu_bad, gu_bad, gu_bad,
+    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu_bad, gu_bad, gu_bad,
                                      transport::UniformCoefficient<Real>{Real{-1}}, status,
                                      transport::UniformCoefficient<Real>{Real{-2}}, Real{0},
                                      inc::NoTransposeViscous{});
     inc::add_transpose_viscous_async<Real, inc::NoTransposeViscous>(
-        mesh, aux_geom, rx, ry, rz, gu_bad, gu_bad, gu_bad,
+        mesh, aux_geom, mgr, rx, ry, rz, gu_bad, gu_bad, gu_bad,
         transport::UniformCoefficient<Real>{Real{-1}}, status);
     status.check();
     check(host_snapshot(exec, rx)(0) == Real{7} &&
               host_snapshot(exec, ry)(1) == Real{10} &&
               host_snapshot(exec, rz)(1) == Real{12},
           "NoTransposeViscous skips completely");
+}
+
+/// @brief Verifies zero tangential viscous force on axis-aligned and tilted slip/symmetry walls.
+void test_transpose_viscous_slip_symmetry(const Exec& exec) {
+    struct ScratchEntries { inc::IdentityDiagonal<Space> diagonal; };
+    inc::AssemblyStatus<Exec> status(exec);
+
+    // 1. Axis-aligned SlipWall at yp (face 3, n=(0,1,0), area=1, mu=1) with dv/dx = -0.5.
+    //    Unprojected tau_rem * n would add (-0.5, 0, 0) to the tangential x-momentum RHS.
+    {
+        auto fix = unit_cell(false);
+        Attached a(fix, exec);
+        bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+        for (mesh::PatchId p = 0; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+        mgr.set(3, bp::SlipWall<Real>{});
+        mgr.finalize();
+
+        auto mu_vals = upload<Real>({Real{0}, Real{0}, Real{0}, Real{1}, Real{0}, Real{0}}, exec);
+        transport::FaceCoefficient<decltype(mu_vals)> mu_face{mu_vals};
+        auto z = upload<Real>({Real{0}}, exec);
+        auto dvdx = upload<Real>({Real{-0.5}}, exec);
+        auto gu = gr::cell_gradients(z, z, z);
+        auto gv = gr::cell_gradients(dvdx, z, z);
+        auto gw = gr::cell_gradients(z, z, z);
+
+        auto ux = upload<Real>({Real{1.2}}, exec), uy = upload<Real>({Real{0.3}}, exec), uz = upload<Real>({Real{-0.4}}, exec);
+        auto rx = upload<Real>({Real{0}}, exec), ry = upload<Real>({Real{0}}, exec), rz = upload<Real>({Real{0}}, exec);
+        auto bc_diag = upload<Real>({Real{0}}, exec);
+        const inc::MomentumSystemView<decltype(bc_diag), decltype(rx), decltype(ry), decltype(rz), ScratchEntries>
+            bc_scratch{bc_diag, rx, ry, rz, {inc::IdentityDiagonal<Space>{1}}};
+        const PrevVelocityReader prev_u{ux, uy, uz};
+        const FaceMassFlux zero_flux{upload<Real>(std::vector<Real>(6, Real{0}), exec)};
+        const transport::UniformCoefficient<Real> one_rho{Real{1}};
+
+        status.begin_async();
+        inc::add_transpose_viscous_async(a.mesh.view(), a.geometry.view(), mgr, rx, ry, rz, gu, gv, gw, mu_face, status);
+        status.check();
+        check(std::abs(host_snapshot(exec, rx)(0)) <= scaled_tol(1e-13, 1.0), "axis-aligned slip explicit fx == 0");
+        check(std::abs(host_snapshot(exec, ry)(0)) <= scaled_tol(1e-13, 1.0), "axis-aligned slip explicit fy == 0");
+        check(std::abs(host_snapshot(exec, rz)(0)) <= scaled_tol(1e-13, 1.0), "axis-aligned slip explicit fz == 0");
+
+        // Add implicit slip boundary contribution: total tangential x/z force must remain zero.
+        status.begin_async();
+        inc::add_momentum_boundary_async(bc_scratch, mgr, status, mu_face, prev_u,
+                                         inc::flux_normal_speed(zero_flux, one_rho), bp::ZeroVelocityIncrement{}, Real{0});
+        status.check();
+        const double total_fx = static_cast<double>(host_snapshot(exec, rx)(0)) -
+                                static_cast<double>(host_snapshot(exec, bc_diag)(0)) * static_cast<double>(host_snapshot(exec, ux)(0));
+        const double total_fz = static_cast<double>(host_snapshot(exec, rz)(0)) -
+                                static_cast<double>(host_snapshot(exec, bc_diag)(0)) * static_cast<double>(host_snapshot(exec, uz)(0));
+        check(std::abs(total_fx) <= scaled_tol(1e-13, 2.0), "axis-aligned slip total tangential fx == 0");
+        check(std::abs(total_fz) <= scaled_tol(1e-13, 2.0), "axis-aligned slip total tangential fz == 0");
+    }
+
+    // 2. Symmetry plane at yp (face 3, n=(0,1,0)): tangential components zeroed while normal remainder preserved.
+    {
+        auto fix = unit_cell(false);
+        Attached a(fix, exec);
+        bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+        for (mesh::PatchId p = 0; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+        mgr.set(3, bp::Symmetry{});
+        mgr.finalize();
+
+        auto mu_vals = upload<Real>({Real{0}, Real{0}, Real{0}, Real{1}, Real{0}, Real{0}}, exec);
+        transport::FaceCoefficient<decltype(mu_vals)> mu_face{mu_vals};
+        auto z = upload<Real>({Real{0}}, exec);
+        auto gux = upload<Real>({Real{-0.2}}, exec), guy = upload<Real>({Real{0.4}}, exec);
+        auto gvx = upload<Real>({Real{-0.5}}, exec), gvy = upload<Real>({Real{0.8}}, exec);
+        auto gwz = upload<Real>({Real{-0.6}}, exec);
+        auto gu = gr::cell_gradients(gux, guy, z);
+        auto gv = gr::cell_gradients(gvx, gvy, z);
+        auto gw = gr::cell_gradients(z, z, gwz);
+        auto rx = upload<Real>({Real{0}}, exec), ry = upload<Real>({Real{0}}, exec), rz = upload<Real>({Real{0}}, exec);
+
+        status.begin_async();
+        inc::add_transpose_viscous_async(a.mesh.view(), a.geometry.view(), mgr, rx, ry, rz, gu, gv, gw, mu_face, status);
+        status.check();
+        check(std::abs(host_snapshot(exec, rx)(0)) <= scaled_tol(1e-13, 2.0), "symmetry explicit fx == 0");
+        check(std::abs(host_snapshot(exec, ry)(0) - 0.8) <= scaled_tol(1e-13, 2.0), "symmetry normal remainder preserved");
+        check(std::abs(host_snapshot(exec, rz)(0)) <= scaled_tol(1e-13, 2.0), "symmetry explicit fz == 0");
+    }
+
+    // 3. 45-degree tilted SlipWall at xp (face 1, n=(s,s,0), area=1.4, mu=1.3): total tangential force == 0.
+    {
+        auto fix = unit_cell(true);
+        Attached a(fix, exec);
+        bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+        for (mesh::PatchId p = 0; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+        mgr.set(1, bp::SlipWall<Real>{});
+        mgr.finalize();
+
+        auto mu_vals = upload<Real>({Real{0}, Real{1.3}, Real{0}, Real{0}, Real{0}, Real{0}}, exec);
+        transport::FaceCoefficient<decltype(mu_vals)> mu_face{mu_vals};
+        auto gux = upload<Real>({Real{0.5}}, exec), guy = upload<Real>({Real{-0.3}}, exec), guz = upload<Real>({Real{0.2}}, exec);
+        auto gvx = upload<Real>({Real{-0.5}}, exec), gvy = upload<Real>({Real{0.2}}, exec), gvz = upload<Real>({Real{-0.4}}, exec);
+        auto gwx = upload<Real>({Real{0.1}}, exec), gwy = upload<Real>({Real{-0.25}}, exec), gwz = upload<Real>({Real{-0.7}}, exec);
+        auto gu = gr::cell_gradients(gux, guy, guz);
+        auto gv = gr::cell_gradients(gvx, gvy, gvz);
+        auto gw = gr::cell_gradients(gwx, gwy, gwz);
+
+        auto ux = upload<Real>({Real{0.7}}, exec), uy = upload<Real>({Real{-0.4}}, exec), uz = upload<Real>({Real{0.3}}, exec);
+        auto rx_e = upload<Real>({Real{0}}, exec), ry_e = upload<Real>({Real{0}}, exec), rz_e = upload<Real>({Real{0}}, exec);
+        auto rx_i = upload<Real>({Real{0}}, exec), ry_i = upload<Real>({Real{0}}, exec), rz_i = upload<Real>({Real{0}}, exec);
+        auto bc_diag = upload<Real>({Real{0}}, exec);
+        const inc::MomentumSystemView<decltype(bc_diag), decltype(rx_i), decltype(ry_i), decltype(rz_i), ScratchEntries>
+            bc_scratch{bc_diag, rx_i, ry_i, rz_i, {inc::IdentityDiagonal<Space>{1}}};
+        const PrevVelocityReader prev_u{ux, uy, uz};
+        const FaceMassFlux zero_flux{upload<Real>(std::vector<Real>(6, Real{0}), exec)};
+        const transport::UniformCoefficient<Real> one_rho{Real{1}};
+
+        status.begin_async();
+        inc::add_transpose_viscous_async(a.mesh.view(), a.geometry.view(), mgr, rx_e, ry_e, rz_e, gu, gv, gw, mu_face, status);
+        inc::add_momentum_boundary_async(bc_scratch, mgr, status, mu_face, prev_u,
+                                         inc::flux_normal_speed(zero_flux, one_rho), bp::ZeroVelocityIncrement{}, Real{0});
+        status.check();
+
+        const double s = 1.0 / std::sqrt(2.0);
+        const math::Vector3<double> n{s, s, 0.0};
+        const math::Vector3<double> t{-s, s, 0.0};
+        const math::Vector3<double> f_exp{
+            static_cast<double>(host_snapshot(exec, rx_e)(0)),
+            static_cast<double>(host_snapshot(exec, ry_e)(0)),
+            static_cast<double>(host_snapshot(exec, rz_e)(0))};
+        const double d_bc = static_cast<double>(host_snapshot(exec, bc_diag)(0));
+        const math::Vector3<double> f_imp{
+            static_cast<double>(host_snapshot(exec, rx_i)(0)) - d_bc * 0.7,
+            static_cast<double>(host_snapshot(exec, ry_i)(0)) - d_bc * (-0.4),
+            static_cast<double>(host_snapshot(exec, rz_i)(0)) - d_bc * 0.3};
+        const auto f_tot = f_exp + f_imp;
+
+        // Expected normal remainder: area * n . (mu * grad(u)^T - 2/3 * mu * div(u) * I) * n.
+        const double div_u = 0.5 + 0.2 - 0.7;
+        const double expected_n = 1.4 * 1.3 * (0.5 * s * s + (-0.3 - 0.5) * s * s + 0.2 * s * s - (2.0 / 3.0) * div_u);
+        check(std::abs(f_exp.dot(t)) <= scaled_tol(1e-13, 3.0), "tilted slip explicit tangential xy == 0");
+        check(std::abs(f_exp.z) <= scaled_tol(1e-13, 3.0), "tilted slip explicit tangential z == 0");
+        check(std::abs(f_exp.dot(n) - expected_n) <= scaled_tol(1e-13, 3.0), "tilted slip normal remainder matches");
+        check(std::abs(f_tot.dot(t)) <= scaled_tol(1e-13, 5.0), "tilted slip total tangential xy == 0");
+        check(std::abs(f_tot.z) <= scaled_tol(1e-13, 5.0), "tilted slip total tangential z == 0");
+    }
 }
 
 /// @brief Verifies `IdentityDiagonal`, `merge_momentum_boundary_diagonal_async`, and `apply_momentum_relaxation_async`.
@@ -714,7 +904,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
     diff_op.add_inner_residual_async(u_ky, r_y, status, {}, diff_law, gr::GradientCorrection{gv});
     diff_op.add_inner_residual_async(u_kz, r_z, status, {}, diff_law, gr::GradientCorrection{gw});
     inc::add_pressure_source_async(src_op, r_x, r_y, r_z, grad_p, status);
-    inc::add_transpose_viscous_async(mesh, aux_geom, r_x, r_y, r_z, gu, gv, gw, mu_face, status);
+    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, r_x, r_y, r_z, gu, gv, gw, mu_face, status);
     inc::merge_momentum_boundary_diagonal_async(shared_mat, bc_diag, u_kx, u_ky, u_kz, r_x, r_y, r_z, status);
     status.check();
 
@@ -774,7 +964,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
         inc::add_momentum_boundary_async(b_target, mgr, status, mu_face, prev_u,
                                          inc::flux_normal_speed(flux, rho_face), zero_corr, Real{0});
         src_op.add_async(b_c, status, inc::pressure_gradient_source<Real>(c, grad_p));
-        inc::add_transpose_viscous_async(mesh, aux_geom, bx, by, bz, gu, gv, gw, mu_face, status);
+        inc::add_transpose_viscous_async(mesh, aux_geom, mgr, bx, by, bz, gu, gv, gw, mu_face, status);
         status.check();
 
         const auto hA_c = host_snapshot(exec, A_c);
@@ -812,6 +1002,8 @@ void test_shared_matrix_equivalence(const Exec& exec) {
 void test_mixed_conversions(const Exec& exec) {
     auto fix = two_cell_box(true);
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     const auto mesh = a.mesh.view();
     const auto aux_geom = a.geometry.view();
     ts::SourceOperator<Exec, double> source_op(mesh, exec);
@@ -843,7 +1035,7 @@ void test_mixed_conversions(const Exec& exec) {
     AllStatus status(exec);
     status.begin_async();
     inc::add_pressure_source_async(source_op, rx, ry, rz, grad_p, status);
-    inc::add_transpose_viscous_async<double>(mesh, aux_geom, rx, ry, rz, gu, gv, gw, mu, status);
+    inc::add_transpose_viscous_async<double>(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu, status);
     inc::merge_momentum_boundary_diagonal_async<double>(mat, bc_diag, ux, uy, uz, rx, ry, rz, status);
     inc::apply_momentum_relaxation_async<double>(mat, mesh.geometry.cell_volume, d_out, 0.5, status);
     status.check();
@@ -864,6 +1056,8 @@ void test_distributed(const Exec& exec) {
     const auto comm = mpi::CommView::world();
     auto fix = distributed_line(comm);
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     const auto mesh = a.mesh.view();
     const auto aux_geom = a.geometry.view();
     const auto n_own = static_cast<std::size_t>(fix.host.n_own);
@@ -892,7 +1086,7 @@ void test_distributed(const Exec& exec) {
     ts::SourceOperator<Exec, Real> source_op(mesh, exec);
     AllStatus status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, rx, ry, rz, gu, gv, gw, mu_var, status);
+    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
     inc::add_pressure_source_async(source_op, rx, ry, rz, grad_p, status);
     status.check();
 
@@ -987,6 +1181,8 @@ void reject_pressure_source_mismatched_rhs(const Exec& exec) {
 void reject_transpose_bad_viscosity(const Exec& exec) {
     auto fix = two_cell_box();
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     auto z = upload<Real>({Real{0}, Real{0}}, exec);
     auto g = gr::cell_gradients(z, z, z);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
@@ -994,7 +1190,7 @@ void reject_transpose_bad_viscosity(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{-0.1}}, status);
     status.check();
 }
@@ -1002,6 +1198,8 @@ void reject_transpose_bad_viscosity(const Exec& exec) {
 void reject_transpose_bad_bulk_viscosity(const Exec& exec) {
     auto fix = two_cell_box();
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     auto z = upload<Real>({Real{0}, Real{0}}, exec);
     auto g = gr::cell_gradients(z, z, z);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
@@ -1009,7 +1207,7 @@ void reject_transpose_bad_bulk_viscosity(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status,
                                      transport::UniformCoefficient<Real>{Real{-0.2}});
     status.check();
@@ -1018,6 +1216,8 @@ void reject_transpose_bad_bulk_viscosity(const Exec& exec) {
 void reject_transpose_nan_gradient(const Exec& exec) {
     auto fix = two_cell_box();
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     auto bad = upload<Real>({Kokkos::quiet_NaN_v<Real>, Real{0}}, exec);
     auto z = upload<Real>({Real{0}, Real{0}}, exec);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
@@ -1025,7 +1225,7 @@ void reject_transpose_nan_gradient(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, rx, ry, rz,
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz,
                                      gr::cell_gradients(bad, z, z), gr::cell_gradients(z, z, z), gr::cell_gradients(z, z, z),
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status);
     status.check();
@@ -1035,6 +1235,8 @@ void reject_transpose_bad_normal(const Exec& exec) {
     auto fix = two_cell_box();
     fix.host.face_normal_x[0] = GeometryReal{2.0};
     Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
     auto z = upload<Real>({Real{0}, Real{0}}, exec);
     auto g = gr::cell_gradients(z, z, z);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
@@ -1042,7 +1244,45 @@ void reject_transpose_bad_normal(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
+                                     transport::UniformCoefficient<Real>{Real{1.0}}, status);
+    status.check();
+}
+
+void reject_transpose_ungrouped_faces(const Exec& exec) {
+    auto fix = two_cell_box();
+    Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
+    auto ungrouped = a.mesh.view();
+    ungrouped.sizes.faces_grouped = false;
+    auto z = upload<Real>({Real{0}, Real{0}}, exec);
+    auto g = gr::cell_gradients(z, z, z);
+    auto rx = upload<Real>({Real{0}, Real{0}}, exec);
+    auto ry = upload<Real>({Real{0}, Real{0}}, exec);
+    auto rz = upload<Real>({Real{0}, Real{0}}, exec);
+    inc::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    inc::add_transpose_viscous_async(ungrouped, {}, mgr, rx, ry, rz, g, g, g,
+                                     transport::UniformCoefficient<Real>{Real{1.0}}, status);
+    status.check();
+}
+
+struct UnsupportedCondition {};
+
+void reject_transpose_unsupported_boundary(const Exec& exec) {
+    auto fix = unit_cell(false);
+    Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real, UnsupportedCondition> mgr(a.layout, Model{{Real{1}}});
+    for (mesh::PatchId p = 0; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+    mgr.set(1, UnsupportedCondition{});
+    mgr.finalize();
+    auto z = upload<Real>({Real{0}}, exec);
+    auto g = gr::cell_gradients(z, z, z);
+    auto rx = upload<Real>({Real{0}}, exec), ry = upload<Real>({Real{0}}, exec), rz = upload<Real>({Real{0}}, exec);
+    inc::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status);
     status.check();
 }
@@ -1110,6 +1350,7 @@ int main(int argc, char** argv) {
     const std::array cases{
         test::Case{"pressure_source", test_pressure_source},
         test::Case{"transpose_viscous", test_transpose_viscous},
+        test::Case{"transpose_viscous_slip_symmetry", test_transpose_viscous_slip_symmetry},
         test::Case{"relaxation", test_relaxation},
         test::Case{"shared_matrix_equivalence", test_shared_matrix_equivalence},
         test::Case{"mixed_conversions", test_mixed_conversions},
@@ -1123,6 +1364,8 @@ int main(int argc, char** argv) {
         test::Case{"reject_transpose_bad_bulk_viscosity", reject_transpose_bad_bulk_viscosity},
         test::Case{"reject_transpose_nan_gradient", reject_transpose_nan_gradient},
         test::Case{"reject_transpose_bad_normal", reject_transpose_bad_normal},
+        test::Case{"reject_transpose_ungrouped_faces", reject_transpose_ungrouped_faces},
+        test::Case{"reject_transpose_unsupported_boundary", reject_transpose_unsupported_boundary},
         test::Case{"reject_relaxation_alpha_zero", reject_relaxation_alpha_zero},
         test::Case{"reject_relaxation_alpha_gt_one", reject_relaxation_alpha_gt_one},
         test::Case{"reject_relaxation_alpha_nan", reject_relaxation_alpha_nan},

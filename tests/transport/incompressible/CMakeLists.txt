@@ -143,3 +143,82 @@ foreach(i RANGE "${momentum_last}")
         LABELS "transport;incompressible;contract"
         SERIAL)
 endforeach()
+
+add_executable(krona_test_incompressible_pressure_coupling test_pressure_coupling.cpp)
+target_link_libraries(krona_test_incompressible_pressure_coupling PRIVATE
+    krona_test_harness
+    krona::transport_incompressible
+    krona::halo
+    krona::time_derivative
+    krona::mesh_device)
+
+foreach(case IN ITEMS
+    rhie_chow_linear_pressure
+    rhie_chow_checkerboard_damping
+    rhie_chow_relaxation_transient_and_backflow
+    continuity_source
+    discrete_continuity_nonorthogonal
+    pressure_pin_and_compatibility
+    pressure_coupling_mixed_conversions)
+    krona_add_test(
+        NAME "transport.incompressible.${case}"
+        TARGET krona_test_incompressible_pressure_coupling
+        CASE "${case}"
+        LABELS "transport;incompressible"
+        TIMEOUT 120
+        SERIAL)
+endforeach()
+
+foreach(ranks IN ITEMS 2 3 4)
+    krona_add_test(
+        NAME "transport.incompressible.pressure_coupling_mpi${ranks}"
+        TARGET krona_test_incompressible_pressure_coupling
+        CASE distributed
+        RANKS "${ranks}"
+        LABELS "transport;incompressible;mpi"
+        TIMEOUT 120
+        SERIAL)
+endforeach()
+
+set(pressure_reject_cases
+    reject_rhie_chow_bad_density
+    reject_rhie_chow_bad_d_p
+    reject_rhie_chow_bad_alpha
+    reject_rhie_chow_backflow_reject
+    reject_rhie_chow_unsupported_boundary
+    reject_continuity_bad_flux
+    reject_continuity_missing_cell_faces
+    reject_continuity_incompatible_neumann
+    reject_continuity_bad_alpha_p
+    reject_continuity_bad_d_p
+    reject_pin_nonpositive_diag
+    reject_pin_mismatched_entries
+    reject_pin_duplicate_gid)
+set(pressure_reject_messages
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "alpha_u must be finite"
+    "reverse flow at pressure outlet rejected or invalid"
+    "unsupported or invalid boundary condition"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "attach CellFaces adjacency for the compute mesh"
+    "incompatible pure-Neumann pressure-correction RHS"
+    "alpha_p must be finite"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "incompatible system slice/entry map"
+    "duplicate global cell ID")
+list(LENGTH pressure_reject_cases pressure_count)
+math(EXPR pressure_last "${pressure_count}-1")
+foreach(i RANGE "${pressure_last}")
+    list(GET pressure_reject_cases "${i}" case)
+    list(GET pressure_reject_messages "${i}" expected)
+    krona_add_expect_failure_test(
+        NAME "transport.incompressible.${case}"
+        TARGET krona_test_incompressible_pressure_coupling
+        CASE "${case}"
+        EXPECT "${expected}"
+        TIMEOUT 45
+        LABELS "transport;incompressible;contract"
+        SERIAL)
+endforeach()

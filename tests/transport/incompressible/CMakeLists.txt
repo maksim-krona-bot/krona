@@ -185,6 +185,7 @@ set(pressure_reject_cases
     reject_rhie_chow_bad_d_p
     reject_rhie_chow_bad_alpha
     reject_rhie_chow_backflow_reject
+    reject_rhie_chow_outlet_reversed_flux
     reject_rhie_chow_unsupported_boundary
     reject_continuity_bad_flux
     reject_continuity_missing_cell_faces
@@ -198,6 +199,7 @@ set(pressure_reject_messages
     "nonfinite or unrepresentable matrix/RHS contribution"
     "nonfinite or unrepresentable matrix/RHS contribution"
     "alpha_u must be finite"
+    "reverse flow at pressure outlet rejected or invalid"
     "reverse flow at pressure outlet rejected or invalid"
     "unsupported or invalid boundary condition"
     "nonfinite or unrepresentable matrix/RHS contribution"

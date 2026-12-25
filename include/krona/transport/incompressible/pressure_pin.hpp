@@ -174,6 +174,7 @@ struct PinFacesKernel {
 
     /// @brief Zeroes both off-diagonal slots (or the local column slot on an MPI cut face) when adjacent to the pin.
     /// @param face Local index in `[0, n_inner_faces)`.
+    /// @details Uses atomic stores because multi-face cell pairs can map several faces to the same CSR slot.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         using Value = typename Values::non_const_value_type;
         const std::size_t f = static_cast<std::size_t>(face);
@@ -192,7 +193,7 @@ struct PinFacesKernel {
             flags.set(AssemblyFlag::BadSystem);
             return;
         }
-        values(o_slot) = Value{0};
+        Kokkos::atomic_store(&values(o_slot), Value{0});
 
         if (face < mesh.sizes.n_internal_faces) {
             const std::size_t n_slot = static_cast<std::size_t>(neighbour_entries(f));
@@ -200,27 +201,30 @@ struct PinFacesKernel {
                 flags.set(AssemblyFlag::BadSystem);
                 return;
             }
-            values(n_slot) = Value{0};
+            Kokkos::atomic_store(&values(n_slot), Value{0});
         }
     }
 };
 
-/// @brief Sets `rhs(k) = 0` on the owned pinned cell while verifying `A(k, k) > 0` and preserving diagonal scaling.
-/// @tparam Values Readable or writable rank-one matrix coefficient view indexed by native slot.
+/// @brief Sets `rhs(k) = 0` on the owned pinned cell while preserving positive diagonal scaling.
+/// @tparam Values Writable rank-one matrix coefficient view indexed by native slot.
 /// @tparam RhsView Writable rank-one owned-cell RHS view.
 /// @tparam Diagonal Entry-map view returning `A(cell, cell)` for owned cells.
 /// @tparam PinMask Readable rank-one integral view marking the pinned cell (`!= 0`).
 /// @tparam Flags Writable device flags containing `transport::incompressible::DiagnosticGroup`.
 template<class Values, class RhsView, class Diagonal, class PinMask, class Flags>
 struct PinRowsKernel {
-    Values values;     ///< Matrix coefficients checked on the pinned diagonal.
-    RhsView rhs;       ///< Owned-cell RHS whose pinned entry is zeroed.
-    Diagonal diagonal; ///< Owned-cell to matrix diagonal entry map.
-    PinMask is_pinned; ///< Cell mask marking the pinned owned or ghost cell.
-    Flags flags;       ///< Diagnostics for the open assembly batch.
+    Values values;          ///< Matrix coefficients checked (and set to `1` on an isolated zero-diagonal cell).
+    RhsView rhs;            ///< Owned-cell RHS whose pinned entry is zeroed.
+    Diagonal diagonal;      ///< Owned-cell to matrix diagonal entry map.
+    PinMask is_pinned;      ///< Cell mask marking the pinned owned or ghost cell.
+    bool isolated_cell;     ///< True when the mesh contains a single isolated cell (`n_own == n_cells == 1, n_inner_faces == 0`).
+    Flags flags;            ///< Diagnostics for the open assembly batch.
 
-    /// @brief Checks `A(i, i) > 0` and zeros `rhs(i)` for the pinned owned cell.
+    /// @brief Checks `A(i, i)` and zeros `rhs(i)` for the pinned owned cell.
     /// @param i Owned cell index.
+    /// @details Preserves `A(i, i) > 0`; on an isolated single-cell closed mesh where `A(0, 0) == 0`,
+    /// replaces it with `1` so the pinned equation becomes `p' = 0`.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t i) const {
         if (is_pinned(i) == 0) return;
         using Value = typename Values::non_const_value_type;
@@ -231,9 +235,16 @@ struct PinRowsKernel {
             return;
         }
         const Value diag = values(diag_slot);
-        if (!Kokkos::isfinite(diag) || !(diag > Value{0})) {
+        if (!Kokkos::isfinite(diag) || diag < Value{0}) {
             flags.set(AssemblyFlag::BadSystem);
             return;
+        }
+        if (diag == Value{0}) {
+            if (!isolated_cell) {
+                flags.set(AssemblyFlag::BadSystem);
+                return;
+            }
+            values(diag_slot) = Value{1};
         }
         rhs(i) = RhsValue{0};
     }
@@ -251,9 +262,11 @@ struct PinRowsKernel {
 /// @param system Assembled SPD pressure-correction matrix slice and RHS (call compatibility check BEFORE this!).
 /// @param is_pinned Device mask from `build_pin_mask_from_halo()` or `build_pin_mask_from_gids()`.
 /// @param status Open diagnostic batch registering `transport::incompressible::DiagnosticGroup`.
-/// @details Zeroes all off-diagonal entries in row `k` and column `k` (including ghost columns on neighbor ranks),
-/// sets `rhs(k) = 0`, and preserves the existing positive diagonal `A(k, k)` to maintain scaling and strict SPD
-/// structure for CG + AMG. Assumes a single connected mesh domain and zero host downloads.
+/// @details Zeroes all off-diagonal entries in row `k` and column `k` (including ghost columns on neighbor ranks)
+/// using atomic stores so multi-face cell pairs sharing a CSR slot stay race-free, sets `rhs(k) = 0`, and preserves
+/// the existing positive diagonal `A(k, k)` to maintain scaling and strict SPD structure for CG + AMG. On an
+/// isolated single-cell closed mesh where `DiffusionOperator` assembles `0 * p' = 0`, sets `A(0, 0) = 1` so the
+/// pinned equation becomes `p' = 0`. Assumes a single connected mesh domain and zero host downloads.
 template<class Space, class System, class PinMask, class Status>
 void pin_pressure_system_async(mesh::device::MeshView<Space> mesh, System system,
                                PinMask is_pinned, Status& status) {
@@ -307,11 +320,13 @@ void pin_pressure_system_async(mesh::device::MeshView<Space> mesh, System system
                     mesh, system.values, system.entries.owner_entries,
                     system.entries.neighbour_entries, is_pinned, flags});
         }
+        const bool isolated_cell =
+            (mesh.sizes.n_own == 1 && mesh.sizes.n_cells == 1 && mesh.sizes.n_inner_faces == 0);
         Kokkos::parallel_for("incompressible/pin_pressure_rows",
             RowRange(exec, 0, owned),
             detail::PinRowsKernel<decltype(system.values), decltype(system.rhs),
                                   decltype(system.entries.diagonal), PinMask, Flags>{
-                system.values, system.rhs, system.entries.diagonal, is_pinned, flags});
+                system.values, system.rhs, system.entries.diagonal, is_pinned, isolated_cell, flags});
     });
 }
 

@@ -521,7 +521,8 @@ void test_rhie_chow_checkerboard_damping(const Exec& exec) {
     const Real rho = Real{2.0};
     bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{rho}});
     mgr.set(0, bp::VelocityInlet<Real>{{Real{0}, Real{0}, Real{0}}, Real{300}});
-    mgr.set(1, bp::PressureOutlet<Real>{Real{0}, {}});
+    // Match cell 3's pressure (-1) so the outlet does not experience pressure-driven backflow under Reject.
+    mgr.set(1, bp::PressureOutlet<Real>{Real{-1}, {}});
     for (mesh::PatchId p = 2; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
     mgr.finalize();
 
@@ -652,6 +653,25 @@ void test_rhie_chow_relaxation_transient_and_backflow(const Exec& exec) {
     const auto f_lim = to_doubles(exec, m_lim);
     const double expected_lim = (1.0 - static_cast<double>(alpha_u)) * 5.0 + static_cast<double>(alpha_u) * 7.0;
     check(std::abs(f_lim[0] - expected_lim) <= scaled_tol(1.0e-12, 10.0), "small-dt transient limit mismatch");
+
+    // Outward owner velocity (u_n = +1) reversed by Rhie-Chow (m_out = -3) succeeds under DirectionTemperature.
+    bp::Manager<Model, Exec, Real> mgr_rev(a.layout, Model{{Real{1}}});
+    mgr_rev.set(0, bp::VelocityInlet<Real>{{Real{1}, Real{0}, Real{0}}, Real{300}});
+    outlet.pressure = Real{2.0};
+    mgr_rev.set(1, outlet);
+    for (mesh::PatchId patch = 2; patch < 6; ++patch) mgr_rev.set(patch, bp::AdiabaticWall<Real>{});
+    mgr_rev.finalize();
+    auto ux_out = upload<Real>({Real{1}, Real{1}, Real{1}, Real{1}}, exec);
+    auto d_one = upload<Real>({Real{1}, Real{1}, Real{1}, Real{1}}, exec);
+    auto m_rev = zeros<Real>(n_faces, exec);
+    status.begin_async();
+    inc::compute_rhie_chow_mass_flux_async(
+        a.mesh.view(), a.geometry.view(), mgr_rev, m_rev, ux_out, z, z, p,
+        gr::cell_gradients(z, z, z), d_one, transport::UniformCoefficient<Real>{Real{1}}, status);
+    status.check();
+    // Cell 3 centroid x=3.5, outlet face x=4.0 -> h=0.5, a_b=1/0.5=2, m_out = 1 + 2*(0 - 2) = -3.
+    check(std::abs(to_doubles(exec, m_rev)[4] - (-3.0)) <= tol,
+          "DirectionTemperature outlet must accept pressure-reversed negative flux");
 }
 
 /// @brief Verifies continuity source gather with and without a nonzero `d(rho)/dt` provider.
@@ -821,23 +841,106 @@ void test_discrete_continuity_nonorthogonal(const Exec& exec) {
 
 /// @brief Verifies pure-Neumann compatibility detection, tiny-scale sensitivity, and single-cell pinning.
 void test_pressure_pin_and_compatibility(const Exec& exec) {
-    // 1. Single-cell closed box (`n_inner_faces == 0`).
+    // 1. Single-cell closed box (`n_inner_faces == 0`) assembled through DiffusionOperator (`0 * p' = 0`).
     {
         const auto fix = single_cell_box();
         Attached a(fix, exec);
-        DenseSystemView<Real> sys{upload<Real>({Real{4.5}}, exec), upload<Real>({Real{0}}, exec),
-                                  make_dense_entry_map(fix.host, exec)};
-        auto sel = inc::select_pressure_pin(mpi::CommView{MPI_COMM_WORLD}, fix.host.n_own);
+        const auto& m = fix.host;
+        bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+        for (mesh::PatchId patch = 0; patch < 6; ++patch) mgr.set(patch, bp::AdiabaticWall<Real>{});
+        mgr.finalize();
+        const auto p_bc = inc::pressure_correction_boundary_view(mgr);
+        td::DiffusionOperator<Exec, Real> diff(
+            td::DiffusionPlan<Exec, Real>(a.mesh.view(), a.connectivity.view(), a.geometry.view(),
+                                          mpi::CommView{MPI_COMM_WORLD}, exec, {false, 0.0}));
+        auto d_p = upload<Real>({Real{1}}, exec);
+        const auto gamma = inc::pressure_diffusivity(transport::UniformCoefficient<Real>{Real{1}}, d_p);
+        auto m_zero = zeros<Real>(static_cast<std::size_t>(m.n_faces), exec);
+        DenseSystemView<Real> sys{zeros<Real>(1, exec), zeros<Real>(1, exec), make_dense_entry_map(m, exec)};
+
+        AllStatus status(exec);
+        status.begin_async();
+        diff.add_system_async(sys, p_bc, status, transport::IsotropicDiffusion{gamma});
+        inc::add_continuity_source_async(a.mesh.view(), a.connectivity.view(), sys.rhs, m_zero, status);
+        const auto report = status.check();
+        const bool local_anchor = ts::has_local_diffusion_anchor(report);
+        check(!local_anchor, "single-cell closed box must be unanchored");
+        check(to_doubles(exec, sys.values)[0] == 0.0 && to_doubles(exec, sys.rhs)[0] == 0.0,
+              "DiffusionOperator must assemble 0 * p' = 0 on a closed single-cell mesh");
+
+        const auto compat = inc::check_pressure_compatibility(
+            mpi::CommView{MPI_COMM_WORLD}, exec, a.mesh.view(), sys.rhs, m_zero, local_anchor);
+        check(!compat.anchored && compat.compatible, "0 * p' = 0 must be compatible");
+
+        auto sel = inc::select_pressure_pin(mpi::CommView{MPI_COMM_WORLD}, m.n_own);
         auto mask = inc::build_pin_mask_from_gids(
-            mpi::CommView{MPI_COMM_WORLD}, fix.host.n_own,
-            std::span<const GlobalIndex>{fix.host.cell_gid}, exec, sel);
+            mpi::CommView{MPI_COMM_WORLD}, m.n_own,
+            std::span<const GlobalIndex>{m.cell_gid}, exec, sel);
         check(sel.global_cell == 42, "selected global cell ID mismatch");
+        status.begin_async();
+        inc::pin_pressure_system_async(a.mesh.view(), sys, mask, status);
+        status.check();
+        check(is_spd(1, to_doubles(exec, sys.values)) &&
+                  to_doubles(exec, sys.values)[0] == 1.0 &&
+                  to_doubles(exec, sys.rhs)[0] == 0.0,
+              "single-cell zero-diagonal pin must produce 1 * p' = 0");
+
+        // Positive diagonal on an isolated cell is still preserved.
+        DenseSystemView<Real> pos_sys{upload<Real>({Real{4.5}}, exec), upload<Real>({Real{0}}, exec),
+                                      make_dense_entry_map(m, exec)};
+        status.begin_async();
+        inc::pin_pressure_system_async(a.mesh.view(), pos_sys, mask, status);
+        status.check();
+        check(to_doubles(exec, pos_sys.values)[0] == 4.5 && to_doubles(exec, pos_sys.rhs)[0] == 0.0,
+              "single-cell pin must preserve an existing positive diagonal");
+    }
+
+    // 1b. Two cells sharing two parallel inner faces mapped to the same CSR off-diagonal slots.
+    {
+        Fixture multi;
+        auto& m = multi.host;
+        m.rank = 0;
+        m.nprocs = 1;
+        m.n_own = 2;
+        m.n_cells = 2;
+        m.n_cells_g = 2;
+        m.faces_grouped = true;
+        m.cell_gid = {100, 101};
+        m.cell_donor = {-1, -1};
+        m.cell_centroid_x = {GeometryReal{0.5}, GeometryReal{1.5}};
+        m.cell_centroid_y = {GeometryReal{0.5}, GeometryReal{0.5}};
+        m.cell_centroid_z = {GeometryReal{0.5}, GeometryReal{0.5}};
+        m.cell_volume = {GeometryReal{1}, GeometryReal{1}};
+        add_mesh_face(multi, 0, 1, GeometryReal{1}, GeometryReal{0.25}, GeometryReal{0.5},
+                      GeometryReal{1}, GeometryReal{0}, GeometryReal{0}, GeometryReal{0.5}, -1);
+        add_mesh_face(multi, 0, 1, GeometryReal{1}, GeometryReal{0.75}, GeometryReal{0.5},
+                      GeometryReal{1}, GeometryReal{0}, GeometryReal{0}, GeometryReal{0.5}, -1);
+        m.n_internal_faces = 2;
+        m.n_inner_faces = 2;
+        finish_fixture(multi);
+
+        Attached a(multi, exec);
+        // Slots: 0 = A(0,0), 1 = A(0,1) shared by both faces, 2 = A(1,0) shared by both faces, 3 = A(1,1).
+        DenseEntryMap shared_entries{
+            upload<std::size_t>({1, 1}, exec),
+            upload<std::size_t>({2, 2}, exec),
+            upload<std::size_t>({0, 3}, exec)};
+        DenseSystemView<Real> sys{
+            upload<Real>({Real{2}, Real{-2}, Real{-2}, Real{2}}, exec),
+            upload<Real>({Real{0.5}, Real{-0.5}}, exec),
+            shared_entries};
+        auto sel = inc::select_pressure_pin(mpi::CommView{MPI_COMM_WORLD}, m.n_own);
+        auto mask = inc::build_pin_mask_from_gids(
+            mpi::CommView{MPI_COMM_WORLD}, m.n_own,
+            std::span<const GlobalIndex>{m.cell_gid}, exec, sel);
         AllStatus status(exec);
         status.begin_async();
         inc::pin_pressure_system_async(a.mesh.view(), sys, mask, status);
         status.check();
-        check(to_doubles(exec, sys.values)[0] == 4.5 && to_doubles(exec, sys.rhs)[0] == 0.0,
-              "single-cell pin must preserve diagonal and zero RHS");
+        const auto vals = to_doubles(exec, sys.values);
+        const auto rhs = to_doubles(exec, sys.rhs);
+        check(is_spd(2, vals) && vals[0] == 2.0 && vals[1] == 0.0 && vals[2] == 0.0 && vals[3] == 2.0 && rhs[0] == 0.0,
+              "multi-face shared CSR slots must be symmetrically zeroed");
     }
 
     // 2. Incompatible pure-Neumann RHS via boundary leak and via nonzero d(rho)/dt.
@@ -1347,6 +1450,26 @@ void reject_rhie_chow_backflow_reject(const Exec& exec) {
     status.check();
 }
 
+void reject_rhie_chow_outlet_reversed_flux(const Exec& exec) {
+    const auto fix = chain_4cell();
+    Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    mgr.set(0, bp::VelocityInlet<Real>{{Real{1}, Real{0}, Real{0}}, Real{300}});
+    mgr.set(1, bp::PressureOutlet<Real>{Real{2}, {}});
+    for (mesh::PatchId p = 2; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+    mgr.finalize();
+    // Outward velocity u_n = +1 combined with p_o = 0 < p_out = 2 gives m_out = 1 + 2*(0 - 2) = -3.
+    auto ux = upload<Real>({Real{1}, Real{1}, Real{1}, Real{1}}, exec);
+    auto z = zeros<Real>(4, exec), d = upload<Real>({Real{1}, Real{1}, Real{1}, Real{1}}, exec);
+    auto mdot = zeros<Real>(static_cast<std::size_t>(fix.host.n_faces), exec);
+    AllStatus status(exec);
+    status.begin_async();
+    inc::compute_rhie_chow_mass_flux_async(
+        a.mesh.view(), a.geometry.view(), mgr, mdot, ux, z, z, z,
+        gr::cell_gradients(z, z, z), d, transport::UniformCoefficient<Real>{Real{1}}, status);
+    status.check();
+}
+
 struct UnsupportedCondition {};
 
 void reject_rhie_chow_unsupported_boundary(const Exec& exec) {
@@ -1412,11 +1535,11 @@ void reject_continuity_bad_d_p(const Exec& exec) {
 }
 
 void reject_pin_nonpositive_diag(const Exec& exec) {
-    const auto fix = single_cell_box();
+    const auto fix = chain_4cell();
     Attached a(fix, exec);
-    DenseSystemView<Real> sys{upload<Real>({Real{0}}, exec), upload<Real>({Real{1}}, exec),
+    DenseSystemView<Real> sys{zeros<Real>(16, exec), upload<Real>({Real{1}, Real{0}, Real{0}, Real{0}}, exec),
                               make_dense_entry_map(fix.host, exec)};
-    auto mask = upload<std::int32_t>({1}, exec);
+    auto mask = upload<std::int32_t>({1, 0, 0, 0}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
     inc::pin_pressure_system_async(a.mesh.view(), sys, mask, status);
@@ -1459,6 +1582,7 @@ int main(int argc, char** argv) {
         test::Case{"reject_rhie_chow_bad_d_p", reject_rhie_chow_bad_d_p},
         test::Case{"reject_rhie_chow_bad_alpha", reject_rhie_chow_bad_alpha},
         test::Case{"reject_rhie_chow_backflow_reject", reject_rhie_chow_backflow_reject},
+        test::Case{"reject_rhie_chow_outlet_reversed_flux", reject_rhie_chow_outlet_reversed_flux},
         test::Case{"reject_rhie_chow_unsupported_boundary", reject_rhie_chow_unsupported_boundary},
         test::Case{"reject_continuity_bad_flux", reject_continuity_bad_flux},
         test::Case{"reject_continuity_missing_cell_faces", reject_continuity_missing_cell_faces},

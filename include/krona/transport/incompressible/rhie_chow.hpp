@@ -357,6 +357,8 @@ struct RhieChowBoundaryKernel {
 
     /// @brief Evaluates the outward face mass flow rate on one boundary face.
     /// @param face Local index of a face on the active boundary patch.
+    /// @details At `PressureOutlet`, checks the backflow policy both when the owner velocity points inward
+    /// and when the Rhie-Chow pressure correction reverses an outward owner velocity to a negative mass rate.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
         const auto c = geometry.template context<Real>(face, time);
         const auto numeric = boundary::physical::sample_condition(condition, c);
@@ -432,7 +434,21 @@ struct RhieChowBoundaryKernel {
                 const auto flux = scalar::diffusion::boundary_flux(
                     c, fixed_p, d_law, numerics::gradient::GradientCorrection{grad_p}, scalar_flags);
                 const Real rc_term = flux.owner * p_o + flux.constant + d_o * c.area * normal.dot(grad_p_o);
-                store_checked(mass_flux_out, f, rho_f * (c.area * u_n + rc_term), flags);
+                const Real m_out = rho_f * (c.area * u_n + rc_term);
+                if (!Kokkos::isfinite(m_out)) {
+                    flags.set(AssemblyFlag::BadSystem);
+                    return;
+                }
+                if (m_out < Real{0}) {
+                    // Pressure correction reversed an outward velocity; validate the computed flux against backflow policy.
+                    const Real u_n_out = normal_speed_from_mass_rate(m_out, rho_f, c.area);
+                    math::Vector3<Real> backflow_velocity{};
+                    if (!try_outlet_backflow_velocity(condition, c, u_n_out, backflow_velocity)) {
+                        flags.set(AssemblyFlag::BadBackflow);
+                        return;
+                    }
+                }
+                store_checked(mass_flux_out, f, m_out, flags);
             }
         }
     }

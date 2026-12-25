@@ -73,6 +73,12 @@ public:
         return manager_->execution_space();
     }
 
+    /// @brief Returns the number of owned cells on this rank.
+    /// @return Owned cell count from the underlying boundary layout.
+    [[nodiscard]] std::size_t owned_cells() const noexcept {
+        return manager_->layout().owned_cells();
+    }
+
     /// @brief Returns the required extended field size (owned cells, ghosts, and boundary faces).
     /// @return Minimum extent for extended scalar fields.
     [[nodiscard]] std::size_t required_field_size() const noexcept {

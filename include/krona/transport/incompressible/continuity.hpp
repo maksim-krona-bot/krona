@@ -3,6 +3,7 @@
 #include <krona/boundary/patches.hpp>
 #include <krona/boundary/profiles.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
+#include <krona/boundary/geometry_view.hpp>
 #include <krona/math/vector3.hpp>
 #include <krona/mesh/device/aux_view.hpp>
 #include <krona/mesh/device/mesh_view.hpp>

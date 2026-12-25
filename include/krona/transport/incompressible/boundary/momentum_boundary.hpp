@@ -9,6 +9,7 @@
 #include <krona/math/vector3.hpp>
 #include <krona/mpi/error.hpp>
 #include <krona/transport/incompressible/boundary/detail/common.hpp>
+#include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/status.hpp>
 #include <krona/transport/scalar/detail/views.hpp>
 
@@ -21,26 +22,6 @@
 namespace krona::transport::incompressible {
 
 namespace detail {
-
-/// @brief Atomically adds an increment to a matrix or RHS entry and flags nonfinite or unrepresentable updates.
-/// @tparam View Writable rank-one Kokkos view of floating-point entries.
-/// @tparam Real Floating-point type of the incoming increment.
-/// @tparam Flags Writable device flags containing the incompressible diagnostic group.
-/// @param view Destination storage to increment.
-/// @param index Entry index in `view`.
-/// @param increment Contribution to add.
-/// @param flags Batch diagnostics flagged with `AssemblyFlag::BadSystem` on invalid conversion or sum.
-template<class View, class Real, class Flags>
-KOKKOS_INLINE_FUNCTION void atomic_add_checked(View view, std::size_t index, Real increment, Flags flags) {
-    using Value = typename View::non_const_value_type;
-    const Value value = static_cast<Value>(increment);
-    if (!Kokkos::isfinite(increment) || !Kokkos::isfinite(value)) {
-        flags.set(AssemblyFlag::BadSystem);
-        return;
-    }
-    const Value previous = Kokkos::atomic_fetch_add(&view(index), value);
-    if (!Kokkos::isfinite(previous + value)) flags.set(AssemblyFlag::BadSystem);
-}
 
 /// @brief Checks that a positive diagonal coefficient stays finite and strictly positive after conversion.
 /// @tparam Value Floating-point type stored in the target matrix slice.

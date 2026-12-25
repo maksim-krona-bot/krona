@@ -522,7 +522,7 @@ void test_transpose_viscous(const Exec& exec) {
          rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw,
+    inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, rx, ry, rz, gu, gv, gw,
                                      transport::UniformCoefficient<Real>{Real{2.5}}, status);
     status.check();
     {
@@ -543,7 +543,7 @@ void test_transpose_viscous(const Exec& exec) {
     ry = upload<Real>({Real{0}, Real{0}}, exec);
     rz = upload<Real>({Real{0}, Real{0}}, exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, {}, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
+    inc::add_transpose_viscous_async(mesh, a.connectivity.view(), {}, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
     status.check();
     {
         const auto hx = host_snapshot(exec, rx);
@@ -569,7 +569,7 @@ void test_transpose_viscous(const Exec& exec) {
     ry = upload<Real>({Real{0}, Real{0}}, exec);
     rz = upload<Real>({Real{0}, Real{0}}, exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw,
+    inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, rx, ry, rz, gu, gv, gw,
                                      transport::UniformCoefficient<Real>{Real{1.5}}, status, zeta_var);
     status.check();
     {
@@ -591,12 +591,12 @@ void test_transpose_viscous(const Exec& exec) {
     ry = upload<Real>({Real{9}, Real{10}}, exec);
     rz = upload<Real>({Real{11}, Real{12}}, exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu_bad, gu_bad, gu_bad,
+    inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, rx, ry, rz, gu_bad, gu_bad, gu_bad,
                                      transport::UniformCoefficient<Real>{Real{-1}}, status,
                                      transport::UniformCoefficient<Real>{Real{-2}}, Real{0},
                                      inc::NoTransposeViscous{});
     inc::add_transpose_viscous_async<Real, inc::NoTransposeViscous>(
-        mesh, aux_geom, mgr, rx, ry, rz, gu_bad, gu_bad, gu_bad,
+        mesh, {}, aux_geom, mgr, rx, ry, rz, gu_bad, gu_bad, gu_bad,
         transport::UniformCoefficient<Real>{Real{-1}}, status);
     status.check();
     check(host_snapshot(exec, rx)(0) == Real{7} &&
@@ -638,7 +638,7 @@ void test_transpose_viscous_slip_symmetry(const Exec& exec) {
         const transport::UniformCoefficient<Real> one_rho{Real{1}};
 
         status.begin_async();
-        inc::add_transpose_viscous_async(a.mesh.view(), a.geometry.view(), mgr, rx, ry, rz, gu, gv, gw, mu_face, status);
+        inc::add_transpose_viscous_async(a.mesh.view(), {}, a.geometry.view(), mgr, rx, ry, rz, gu, gv, gw, mu_face, status);
         status.check();
         check(std::abs(host_snapshot(exec, rx)(0)) <= scaled_tol(1e-13, 1.0), "axis-aligned slip explicit fx == 0");
         check(std::abs(host_snapshot(exec, ry)(0)) <= scaled_tol(1e-13, 1.0), "axis-aligned slip explicit fy == 0");
@@ -678,7 +678,7 @@ void test_transpose_viscous_slip_symmetry(const Exec& exec) {
         auto rx = upload<Real>({Real{0}}, exec), ry = upload<Real>({Real{0}}, exec), rz = upload<Real>({Real{0}}, exec);
 
         status.begin_async();
-        inc::add_transpose_viscous_async(a.mesh.view(), a.geometry.view(), mgr, rx, ry, rz, gu, gv, gw, mu_face, status);
+        inc::add_transpose_viscous_async(a.mesh.view(), {}, a.geometry.view(), mgr, rx, ry, rz, gu, gv, gw, mu_face, status);
         status.check();
         check(std::abs(host_snapshot(exec, rx)(0)) <= scaled_tol(1e-13, 2.0), "symmetry explicit fx == 0");
         check(std::abs(host_snapshot(exec, ry)(0) - 0.8) <= scaled_tol(1e-13, 2.0), "symmetry normal remainder preserved");
@@ -714,7 +714,7 @@ void test_transpose_viscous_slip_symmetry(const Exec& exec) {
         const transport::UniformCoefficient<Real> one_rho{Real{1}};
 
         status.begin_async();
-        inc::add_transpose_viscous_async(a.mesh.view(), a.geometry.view(), mgr, rx_e, ry_e, rz_e, gu, gv, gw, mu_face, status);
+        inc::add_transpose_viscous_async(a.mesh.view(), {}, a.geometry.view(), mgr, rx_e, ry_e, rz_e, gu, gv, gw, mu_face, status);
         inc::add_momentum_boundary_async(bc_scratch, mgr, status, mu_face, prev_u,
                                          inc::flux_normal_speed(zero_flux, one_rho), bp::ZeroVelocityIncrement{}, Real{0});
         status.check();
@@ -904,7 +904,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
     diff_op.add_inner_residual_async(u_ky, r_y, status, {}, diff_law, gr::GradientCorrection{gv});
     diff_op.add_inner_residual_async(u_kz, r_z, status, {}, diff_law, gr::GradientCorrection{gw});
     inc::add_pressure_source_async(src_op, r_x, r_y, r_z, grad_p, status);
-    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, r_x, r_y, r_z, gu, gv, gw, mu_face, status);
+    inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, r_x, r_y, r_z, gu, gv, gw, mu_face, status);
     inc::merge_momentum_boundary_diagonal_async(shared_mat, bc_diag, u_kx, u_ky, u_kz, r_x, r_y, r_z, status);
     status.check();
 
@@ -964,7 +964,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
         inc::add_momentum_boundary_async(b_target, mgr, status, mu_face, prev_u,
                                          inc::flux_normal_speed(flux, rho_face), zero_corr, Real{0});
         src_op.add_async(b_c, status, inc::pressure_gradient_source<Real>(c, grad_p));
-        inc::add_transpose_viscous_async(mesh, aux_geom, mgr, bx, by, bz, gu, gv, gw, mu_face, status);
+        inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, bx, by, bz, gu, gv, gw, mu_face, status);
         status.check();
 
         const auto hA_c = host_snapshot(exec, A_c);
@@ -1035,7 +1035,7 @@ void test_mixed_conversions(const Exec& exec) {
     AllStatus status(exec);
     status.begin_async();
     inc::add_pressure_source_async(source_op, rx, ry, rz, grad_p, status);
-    inc::add_transpose_viscous_async<double>(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu, status);
+    inc::add_transpose_viscous_async<double>(mesh, a.connectivity.view(), aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu, status);
     inc::merge_momentum_boundary_diagonal_async<double>(mat, bc_diag, ux, uy, uz, rx, ry, rz, status);
     inc::apply_momentum_relaxation_async<double>(mat, mesh.geometry.cell_volume, d_out, 0.5, status);
     status.check();
@@ -1069,7 +1069,7 @@ void test_mixed_conversions(const Exec& exec) {
         auto tgw = gr::cell_gradients(gwx, gwy, gwz);
         auto trx = upload<double>({0.0}, exec), try_ = upload<double>({0.0}, exec), trz = upload<double>({0.0}, exec);
         status.begin_async();
-        inc::add_transpose_viscous_async<double>(ta.mesh.view(), ta.geometry.view(), tmgr, trx, try_, trz,
+        inc::add_transpose_viscous_async<double>(ta.mesh.view(), {}, ta.geometry.view(), tmgr, trx, try_, trz,
                                                  tgu, tgv, tgw, mu_face, status);
         status.check();
 
@@ -1123,7 +1123,7 @@ void test_mixed_conversions(const Exec& exec) {
         auto pgw = gr::cell_gradients(z2, z2, z2);
         auto prx = upload<double>({0.0, 0.0}, exec), pry = upload<double>({0.0, 0.0}, exec), prz = upload<double>({0.0, 0.0}, exec);
         status.begin_async();
-        inc::add_transpose_viscous_async<double>(pa.mesh.view(), pa.geometry.view(), pmgr, prx, pry, prz,
+        inc::add_transpose_viscous_async<double>(pa.mesh.view(), pa.connectivity.view(), pa.geometry.view(), pmgr, prx, pry, prz,
                                                  pgu, pgv, pgw, mu_face, status);
         status.check();
         const double sd = 1.0 / std::sqrt(2.0);
@@ -1170,7 +1170,7 @@ void test_distributed(const Exec& exec) {
     ts::SourceOperator<Exec, Real> source_op(mesh, exec);
     AllStatus status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(mesh, aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
+    inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
     inc::add_pressure_source_async(source_op, rx, ry, rz, grad_p, status);
     status.check();
 
@@ -1274,7 +1274,7 @@ void reject_transpose_bad_viscosity(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), a.connectivity.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{-0.1}}, status);
     status.check();
 }
@@ -1291,7 +1291,7 @@ void reject_transpose_bad_bulk_viscosity(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), a.connectivity.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status,
                                      transport::UniformCoefficient<Real>{Real{-0.2}});
     status.check();
@@ -1309,7 +1309,7 @@ void reject_transpose_nan_gradient(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz,
+    inc::add_transpose_viscous_async(a.mesh.view(), a.connectivity.view(), {}, mgr, rx, ry, rz,
                                      gr::cell_gradients(bad, z, z), gr::cell_gradients(z, z, z), gr::cell_gradients(z, z, z),
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status);
     status.check();
@@ -1328,7 +1328,7 @@ void reject_transpose_bad_normal(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), a.connectivity.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status);
     status.check();
 }
@@ -1347,8 +1347,26 @@ void reject_transpose_ungrouped_faces(const Exec& exec) {
     auto rz = upload<Real>({Real{0}, Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(ungrouped, {}, mgr, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(ungrouped, a.connectivity.view(), {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status);
+    status.check();
+}
+
+/// @brief Verifies that inner-face assembly requires cell-to-face rows.
+void reject_transpose_missing_cell_faces(const Exec& exec) {
+    const auto fix = two_cell_box();
+    Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    set_all_walls(mgr, fix.host.patches.size());
+    auto z = upload<Real>({Real{0}, Real{0}}, exec);
+    auto g = gr::cell_gradients(z, z, z);
+    auto rx = upload<Real>({Real{0}, Real{0}}, exec);
+    auto ry = upload<Real>({Real{0}, Real{0}}, exec);
+    auto rz = upload<Real>({Real{0}, Real{0}}, exec);
+    inc::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, {}, mgr, rx, ry, rz, g, g, g,
+                                    transport::UniformCoefficient<Real>{Real{1}}, status);
     status.check();
 }
 
@@ -1366,7 +1384,7 @@ void reject_transpose_unsupported_boundary(const Exec& exec) {
     auto rx = upload<Real>({Real{0}}, exec), ry = upload<Real>({Real{0}}, exec), rz = upload<Real>({Real{0}}, exec);
     inc::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    inc::add_transpose_viscous_async(a.mesh.view(), {}, mgr, rx, ry, rz, g, g, g,
+    inc::add_transpose_viscous_async(a.mesh.view(), {}, {}, mgr, rx, ry, rz, g, g, g,
                                      transport::UniformCoefficient<Real>{Real{1.0}}, status);
     status.check();
 }
@@ -1449,6 +1467,7 @@ int main(int argc, char** argv) {
         test::Case{"reject_transpose_nan_gradient", reject_transpose_nan_gradient},
         test::Case{"reject_transpose_bad_normal", reject_transpose_bad_normal},
         test::Case{"reject_transpose_ungrouped_faces", reject_transpose_ungrouped_faces},
+        test::Case{"reject_transpose_missing_cell_faces", reject_transpose_missing_cell_faces},
         test::Case{"reject_transpose_unsupported_boundary", reject_transpose_unsupported_boundary},
         test::Case{"reject_relaxation_alpha_zero", reject_relaxation_alpha_zero},
         test::Case{"reject_relaxation_alpha_gt_one", reject_relaxation_alpha_gt_one},

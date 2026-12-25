@@ -116,8 +116,8 @@ KOKKOS_INLINE_FUNCTION bool evaluate_remainder_force(
     return true;
 }
 
-/// @brief Accumulates `A_f * tau_rem * n_f` on interior and MPI-interface faces `[0, n_inner_faces)`.
-/// @tparam Space Memory space of the borrowed mesh and geometry views.
+/// @brief Gathers inner-face viscous forces into one owned momentum row.
+/// @tparam Space Memory space of the borrowed mesh, adjacency, and geometry views.
 /// @tparam Real Floating-point arithmetic type used for face interpolation and stress evaluation.
 /// @tparam RhsX Writable rank-one owned-cell RHS/residual view for x-momentum.
 /// @tparam RhsY Writable rank-one owned-cell RHS/residual view for y-momentum.
@@ -131,8 +131,8 @@ KOKKOS_INLINE_FUNCTION bool evaluate_remainder_force(
 template<class Space, class Real, class RhsX, class RhsY, class RhsZ,
          class GradU, class GradV, class GradW, class Viscosity, class BulkViscosity, class Flags>
 struct TransposeViscousInnerKernel {
-    scalar::diffusion::StencilData<Space> stencil; ///< Borrowed mesh geometry and optional cached metrics.
-    LocalIndex n_own;                              ///< Number of owned cells updated on this rank.
+    scalar::diffusion::StencilData<Space> stencil; ///< Borrowed mesh, cell-to-face rows, and face metrics.
+    LocalIndex n_inner_faces;                      ///< End of the interior and MPI-interface face range.
     LocalIndex n_cells;                            ///< Number of real cells (owned plus MPI ghosts).
     RhsX rhs_x;                                    ///< Owned-cell RHS or residual for x-momentum.
     RhsY rhs_y;                                    ///< Owned-cell RHS or residual for y-momentum.
@@ -145,39 +145,66 @@ struct TransposeViscousInnerKernel {
     Flags flags;                                   ///< Diagnostics for the open assembly batch.
     Real time;                                     ///< Physical evaluation time passed to providers.
 
-    /// @brief Adds `+A_f * tau_rem * n_f` to owner and `-A_f * tau_rem * n_f` to an owned neighbour.
-    /// @param face Local index in `[0, n_inner_faces)`.
-    KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
-        const auto metrics = stencil.template interior<Real, false>(face, time);
-        const auto& c = metrics.context;
-        if (c.owner < 0 || c.owner >= n_own || c.neighbour < 0 || c.neighbour >= n_cells ||
-            !Kokkos::isfinite(c.owner_weight) || !(c.owner_weight >= Real{0} && c.owner_weight <= Real{1})) {
-            flags.set(AssemblyFlag::BadSystem);
-            return;
-        }
-        const std::size_t o = static_cast<std::size_t>(c.owner);
-        const std::size_t n = static_cast<std::size_t>(c.neighbour);
-        const Real w_o = c.owner_weight;
-        const Real w_n = Real{1} - w_o;
-        const auto gu = read_gradient3<Real>(grad_u(o)) * w_o + read_gradient3<Real>(grad_u(n)) * w_n;
-        const auto gv = read_gradient3<Real>(grad_v(o)) * w_o + read_gradient3<Real>(grad_v(n)) * w_n;
-        const auto gw = read_gradient3<Real>(grad_w(o)) * w_o + read_gradient3<Real>(grad_w(n)) * w_n;
+    /// @brief Adds the signed sum of incident inner-face forces to this owned row.
+    /// @param cell Local index of an owned cell.
+    KOKKOS_INLINE_FUNCTION void operator()(LocalIndex cell) const {
+        using SumReal = std::common_type_t<Real, AccumulationReal,
+            typename RhsX::non_const_value_type, typename RhsY::non_const_value_type,
+            typename RhsZ::non_const_value_type>;
+        const std::size_t i = static_cast<std::size_t>(cell);
+        const auto gu_cell = read_gradient3<Real>(grad_u(i));
+        const auto gv_cell = read_gradient3<Real>(grad_v(i));
+        const auto gw_cell = read_gradient3<Real>(grad_w(i));
+        math::Vector3<SumReal> sum{};
+        bool touched = false;
 
-        const std::size_t f = static_cast<std::size_t>(face);
-        const math::Vector3<GeometryReal> stored_normal{
-            stencil.normal_x(f), stencil.normal_y(f), stencil.normal_z(f)};
-        math::Vector3<Real> force{};
-        if (!evaluate_remainder_force(c, stored_normal, gu, gv, gw, viscosity, bulk_viscosity, false, flags, force))
-            return;
+        for (auto k = stencil.offsets(i); k < stencil.offsets(i + 1); ++k) {
+            const auto face = stencil.faces(k);
+            if (face < 0 || face >= n_inner_faces) continue;
 
-        atomic_add_checked(rhs_x, o, force.x, flags);
-        atomic_add_checked(rhs_y, o, force.y, flags);
-        atomic_add_checked(rhs_z, o, force.z, flags);
-        if (c.neighbour < n_own) {
-            atomic_add_checked(rhs_x, n, -force.x, flags);
-            atomic_add_checked(rhs_y, n, -force.y, flags);
-            atomic_add_checked(rhs_z, n, -force.z, flags);
+            const std::size_t f = static_cast<std::size_t>(face);
+            const auto owner = stencil.face_owner(f);
+            const auto neighbour = stencil.face_neigh(f);
+            const bool on_owner = owner == cell;
+            const auto adjacent = on_owner ? neighbour : owner;
+            if (adjacent < 0 || adjacent >= n_cells || (!on_owner && neighbour != cell)) {
+                flags.set(AssemblyFlag::BadSystem);
+                continue;
+            }
+
+            const auto metrics = stencil.template interior<Real, false>(face, time);
+            const auto& c = metrics.context;
+            const Real w_o = c.owner_weight;
+            if (!(w_o >= Real{0} && w_o <= Real{1})) {
+                flags.set(AssemblyFlag::BadSystem);
+                continue;
+            }
+            const Real w_n = Real{1} - w_o;
+            const std::size_t j = static_cast<std::size_t>(adjacent);
+            const auto gu_adj = read_gradient3<Real>(grad_u(j));
+            const auto gv_adj = read_gradient3<Real>(grad_v(j));
+            const auto gw_adj = read_gradient3<Real>(grad_w(j));
+
+            // Both cells evaluate the face in owner-to-neighbour order.
+            const auto gu = (on_owner ? gu_cell : gu_adj) * w_o + (on_owner ? gu_adj : gu_cell) * w_n;
+            const auto gv = (on_owner ? gv_cell : gv_adj) * w_o + (on_owner ? gv_adj : gv_cell) * w_n;
+            const auto gw = (on_owner ? gw_cell : gw_adj) * w_o + (on_owner ? gw_adj : gw_cell) * w_n;
+            const math::Vector3<GeometryReal> stored_normal{
+                stencil.normal_x(f), stencil.normal_y(f), stencil.normal_z(f)};
+            math::Vector3<Real> force{};
+            if (!evaluate_remainder_force(c, stored_normal, gu, gv, gw, viscosity, bulk_viscosity,
+                                          false, flags, force))
+                continue;
+
+            const auto contribution = math::cast<SumReal>(force);
+            sum += on_owner ? contribution : -contribution;
+            touched = true;
         }
+
+        if (!touched) return;
+        add_checked(rhs_x, i, sum.x, flags);
+        add_checked(rhs_y, i, sum.y, flags);
+        add_checked(rhs_z, i, sum.z, flags);
     }
 };
 
@@ -261,7 +288,7 @@ struct TransposeViscousBoundaryKernel {
 /// @brief Adds the explicit transpose/dilatation viscous term `div(tau_rem)` to the momentum RHS/residual.
 /// @tparam Real Floating-point type used for face interpolation, stress evaluation, and flux scaling.
 /// @tparam Policy `TransposeViscous` to assemble, or `NoTransposeViscous` to skip at compile time.
-/// @tparam Space Kokkos memory space of the borrowed mesh and optional geometry cache.
+/// @tparam Space Kokkos memory space of the borrowed mesh, adjacency, and optional geometry cache.
 /// @tparam Boundary Instantiation of `boundary::physical::Manager` matching `mesh`.
 /// @tparam RhsX Writable rank-one owned-cell RHS or residual view for x-momentum.
 /// @tparam RhsY Writable rank-one owned-cell RHS or residual view for y-momentum.
@@ -273,6 +300,7 @@ struct TransposeViscousBoundaryKernel {
 /// @tparam Status Diagnostic status registering `transport::incompressible::DiagnosticGroup`.
 /// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0` (defaults to zero).
 /// @param mesh Borrowed device mesh with `faces_grouped == true`, `FaceCells`, `CellGeometry`, and `FaceGeometry`.
+/// @param connectivity Cell-to-face rows (`CellFaces`) for the same owned cells, required when inner faces exist.
 /// @param aux_geometry Optional cached diffusion metrics (`{}` computes weights on demand).
 /// @param boundary Finalized physical boundary manager borrowing the same compute mesh.
 /// @param rhs_x Initialized owned-cell RHS or residual view for x-momentum (incremented).
@@ -288,9 +316,11 @@ struct TransposeViscousBoundaryKernel {
 /// @param policy Zero-overhead policy tag (`TransposeViscous{}` or `NoTransposeViscous{}`).
 /// @details Computes `tau_rem * n = tau * n - mu * (grad(u) * n)` using `numerics::viscous::NewtonianStress`,
 /// matching `mu * grad(u)^T + (zeta - 2/3 * mu) * div(u) * I`. Following the `r = b - A * u` convention,
-/// each interior/interface face adds `+A_f * tau_rem * n_f` to its owner and `-A_f * tau_rem * n_f` to an
-/// owned neighbour. On `SlipWall` and `Symmetry` patches, only the normal component `n * (dot(t, n) / |n|^2)`
+/// each owned cell gathers the signed forces from its incident interior/interface faces and adds the sum to its row.
+/// A face contributes `+A_f * tau_rem * n_f` on the owner side and its negative on the neighbour side.
+/// On `SlipWall` and `Symmetry` patches, only the normal component `n * (dot(t, n) / |n|^2)`
 /// is retained so zero tangential shear stress is added, matching `transport::viscous::detail::wall_traction()`.
+/// Keep the borrowed inputs and outputs alive until the queued work completes.
 /// Under `NoTransposeViscous`, the function returns immediately with no validation or kernel launch.
 template<class Real = ComputeReal, class Policy = TransposeViscous,
          class Space, class Boundary, class RhsX, class RhsY, class RhsZ,
@@ -298,6 +328,7 @@ template<class Real = ComputeReal, class Policy = TransposeViscous,
          class Viscosity, class Status,
          class BulkViscosity = transport::UniformCoefficient<Real>>
 void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
+                                 mesh::device::AuxConnectivityView<Space> connectivity,
                                  mesh::device::AuxGeometryView<Space> aux_geometry,
                                  const Boundary& boundary,
                                  RhsX rhs_x, RhsY rhs_y, RhsZ rhs_z,
@@ -337,6 +368,12 @@ void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
 
             const auto owned = static_cast<std::size_t>(mesh.sizes.n_own);
             const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
+            if (mesh.sizes.n_inner_faces > 0) {
+                mpi::require(connectivity.has_cell_faces() && connectivity.n_faces == mesh.sizes.n_faces &&
+                                 connectivity.n_cells_own == mesh.sizes.n_own &&
+                                 connectivity.cell_faces_offsets.extent(0) == owned + 1,
+                             "Incompressible transpose viscous: attach CellFaces adjacency for the compute mesh");
+            }
             scalar::detail::validate_output<Exec>(rhs_x, owned);
             scalar::detail::validate_output<Exec>(rhs_y, owned);
             scalar::detail::validate_output<Exec>(rhs_z, owned);
@@ -354,13 +391,13 @@ void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
             if (mesh.sizes.n_faces == 0) return;
 
             const auto flags = status.template device_flags<DiagnosticGroup>(exec);
-            const scalar::diffusion::StencilData<Space> stencil(mesh, {}, aux_geometry);
+            const scalar::diffusion::StencilData<Space> stencil(mesh, connectivity, aux_geometry);
             if (mesh.sizes.n_inner_faces > 0) {
                 Kokkos::parallel_for("incompressible/transpose_viscous_inner",
-                    Range(exec, 0, mesh.sizes.n_inner_faces),
+                    Range(exec, 0, mesh.sizes.n_own),
                     detail::TransposeViscousInnerKernel<Space, Real, RhsX, RhsY, RhsZ, GradU, GradV, GradW,
                                                         Viscosity, BulkViscosity, Flags>{
-                        stencil, mesh.sizes.n_own, mesh.sizes.n_cells,
+                        stencil, mesh.sizes.n_inner_faces, mesh.sizes.n_cells,
                         rhs_x, rhs_y, rhs_z, grad_u, grad_v, grad_w,
                         viscosity, bulk_viscosity, flags, time});
             }

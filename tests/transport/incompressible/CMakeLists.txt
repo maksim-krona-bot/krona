@@ -103,6 +103,7 @@ set(momentum_reject_cases
     reject_transpose_nan_gradient
     reject_transpose_bad_normal
     reject_transpose_ungrouped_faces
+    reject_transpose_missing_cell_faces
     reject_transpose_unsupported_boundary
     reject_relaxation_alpha_zero
     reject_relaxation_alpha_gt_one
@@ -120,6 +121,7 @@ set(momentum_reject_messages
     "nonfinite or unrepresentable matrix/RHS contribution"
     "nonfinite or unrepresentable matrix/RHS contribution"
     "faces must be grouped"
+    "attach CellFaces adjacency for the compute mesh"
     "unsupported or invalid boundary condition"
     "alpha_u must be finite"
     "alpha_u must be finite"

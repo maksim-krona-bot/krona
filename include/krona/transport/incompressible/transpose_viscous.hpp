@@ -69,6 +69,7 @@ void validate_transpose_boundary(mesh::device::MeshView<Space> mesh, const Bound
 /// @tparam BulkViscosity Device-callable returning bulk viscosity `zeta >= 0`.
 /// @tparam Flags Writable device flags containing `transport::incompressible::DiagnosticGroup`.
 /// @param c Face context supplying outward unit normal, area, and evaluation time.
+/// @param stored_normal Outward unit normal in its original `GeometryReal` storage precision for unit-length validation.
 /// @param gu Interpolated or owner-cell gradient of u-velocity.
 /// @param gv Interpolated or owner-cell gradient of v-velocity.
 /// @param gw Interpolated or owner-cell gradient of w-velocity.
@@ -81,6 +82,7 @@ void validate_transpose_boundary(mesh::device::MeshView<Space> mesh, const Bound
 template<class Real, class Viscosity, class BulkViscosity, class Flags>
 KOKKOS_INLINE_FUNCTION bool evaluate_remainder_force(
     const scalar::diffusion::InteriorFaceContext<Real>& c,
+    math::Vector3<GeometryReal> stored_normal,
     math::Vector3<Real> gu, math::Vector3<Real> gv, math::Vector3<Real> gw,
     const Viscosity& viscosity, const BulkViscosity& bulk_viscosity,
     bool free_slip, Flags flags, math::Vector3<Real>& force_out) {
@@ -94,7 +96,8 @@ KOKKOS_INLINE_FUNCTION bool evaluate_remainder_force(
     const Real mu = static_cast<Real>(viscosity(c));
     const Real bulk = static_cast<Real>(bulk_viscosity(c));
     const auto grad = numerics::viscous::velocity_gradient<Real>(gu, gv, gw);
-    const auto tau_n = numerics::viscous::NewtonianStress{}.traction(grad, n, mu, bulk);
+    // Keep the normal in GeometryReal so mixed-precision calls use the stored-normal unit tolerance.
+    const auto tau_n = numerics::viscous::NewtonianStress{}.traction(grad, stored_normal, mu, bulk);
     if (!tau_n.valid()) {
         flags.set(tau_n.status == numerics::viscous::Status::InvalidCoefficient
                       ? AssemblyFlag::BadViscosity
@@ -160,8 +163,12 @@ struct TransposeViscousInnerKernel {
         const auto gv = read_gradient3<Real>(grad_v(o)) * w_o + read_gradient3<Real>(grad_v(n)) * w_n;
         const auto gw = read_gradient3<Real>(grad_w(o)) * w_o + read_gradient3<Real>(grad_w(n)) * w_n;
 
+        const std::size_t f = static_cast<std::size_t>(face);
+        const math::Vector3<GeometryReal> stored_normal{
+            stencil.normal_x(f), stencil.normal_y(f), stencil.normal_z(f)};
         math::Vector3<Real> force{};
-        if (!evaluate_remainder_force(c, gu, gv, gw, viscosity, bulk_viscosity, false, flags, force)) return;
+        if (!evaluate_remainder_force(c, stored_normal, gu, gv, gw, viscosity, bulk_viscosity, false, flags, force))
+            return;
 
         atomic_add_checked(rhs_x, o, force.x, flags);
         atomic_add_checked(rhs_y, o, force.y, flags);
@@ -219,9 +226,9 @@ struct TransposeViscousBoundaryKernel {
                 return;
             }
             const std::size_t o = static_cast<std::size_t>(owner);
-            const math::Vector3<Real> n{static_cast<Real>(stencil.normal_x(f)),
-                                        static_cast<Real>(stencil.normal_y(f)),
-                                        static_cast<Real>(stencil.normal_z(f))};
+            const math::Vector3<GeometryReal> stored_normal{
+                stencil.normal_x(f), stencil.normal_y(f), stencil.normal_z(f)};
+            const math::Vector3<Real> n = math::cast<Real>(stored_normal);
             const math::Vector3<Real> fc{static_cast<Real>(stencil.face_x(f)),
                                          static_cast<Real>(stencil.face_y(f)),
                                          static_cast<Real>(stencil.face_z(f))};
@@ -239,7 +246,8 @@ struct TransposeViscousBoundaryKernel {
             // Slip walls and symmetry planes transmit zero tangential viscous shear stress.
             constexpr bool free_slip = is_slip_or_symmetry<Numeric, CondReal>;
             math::Vector3<Real> force{};
-            if (!evaluate_remainder_force(c, gu, gv, gw, viscosity, bulk_viscosity, free_slip, flags, force)) return;
+            if (!evaluate_remainder_force(c, stored_normal, gu, gv, gw, viscosity, bulk_viscosity, free_slip, flags, force))
+                return;
 
             atomic_add_checked(rhs_x, o, force.x, flags);
             atomic_add_checked(rhs_y, o, force.y, flags);

@@ -1049,6 +1049,90 @@ void test_mixed_conversions(const Exec& exec) {
     check(std::abs(host_snapshot(exec, mat_vals)(1) - 15.0) <= tol, "mixed eff diag 1");
     check(std::abs(host_snapshot(exec, d_out)(0) - 1.5 / 11.0) <= tol, "mixed d_0");
     check(std::abs(host_snapshot(exec, d_out)(1) - 2.5 / 15.0) <= tol, "mixed d_1");
+
+    // 45-degree tilted boundary face and tilted interior face evaluated in double against GeometryReal normals
+    // (in FP32 builds, GeometryReal is float, exercising NewtonianStress::traction()'s stored-normal tolerance).
+    {
+        auto tilted = unit_cell(true);
+        Attached ta(tilted, exec);
+        bp::Manager<Model, Exec, Real> tmgr(ta.layout, Model{{Real{1}}});
+        for (mesh::PatchId p = 0; p < 6; ++p) tmgr.set(p, bp::AdiabaticWall<Real>{});
+        tmgr.set(1, bp::SlipWall<Real>{});
+        tmgr.finalize();
+        auto mu_t = upload<double>({0.0, 1.3, 0.0, 0.0, 0.0, 0.0}, exec);
+        transport::FaceCoefficient<decltype(mu_t)> mu_face{mu_t};
+        auto gux = upload<double>({0.5}, exec), guy = upload<double>({-0.3}, exec), guz = upload<double>({0.2}, exec);
+        auto gvx = upload<double>({-0.5}, exec), gvy = upload<double>({0.2}, exec), gvz = upload<double>({-0.4}, exec);
+        auto gwx = upload<double>({0.1}, exec), gwy = upload<double>({-0.25}, exec), gwz = upload<double>({-0.7}, exec);
+        auto tgu = gr::cell_gradients(gux, guy, guz);
+        auto tgv = gr::cell_gradients(gvx, gvy, gvz);
+        auto tgw = gr::cell_gradients(gwx, gwy, gwz);
+        auto trx = upload<double>({0.0}, exec), try_ = upload<double>({0.0}, exec), trz = upload<double>({0.0}, exec);
+        status.begin_async();
+        inc::add_transpose_viscous_async<double>(ta.mesh.view(), ta.geometry.view(), tmgr, trx, try_, trz,
+                                                 tgu, tgv, tgw, mu_face, status);
+        status.check();
+
+        const double s = 1.0 / std::sqrt(2.0);
+        const math::Vector3<double> n{s, s, 0.0}, t{-s, s, 0.0};
+        const math::Vector3<double> f_exp{host_snapshot(exec, trx)(0), host_snapshot(exec, try_)(0), host_snapshot(exec, trz)(0)};
+        const double div_u = 0.5 + 0.2 - 0.7;
+        const double expected_n = 1.4 * 1.3 * (0.5 * s * s + (-0.3 - 0.5) * s * s + 0.2 * s * s - (2.0 / 3.0) * div_u);
+        const double ttol = scaled_tol<GeometryReal, double>(1e-12, 3.0);
+        check(std::abs(f_exp.dot(t)) <= ttol, "mixed tilted slip tangential xy == 0");
+        check(std::abs(f_exp.z) <= ttol, "mixed tilted slip tangential z == 0");
+        check(std::abs(f_exp.dot(n) - expected_n) <= ttol, "mixed tilted slip normal matches");
+    }
+    {
+        // Also cover the inner-face path with a 45-degree tilted normal stored in GeometryReal.
+        auto tilted_pair = two_cell_box(false);
+        const GeometryReal s = static_cast<GeometryReal>(1.0 / std::sqrt(2.0));
+        // Rotate cell centroids and inner face normal by 45 degrees about z.
+        tilted_pair.host.cell_centroid_x = {0, s};
+        tilted_pair.host.cell_centroid_y = {0, s};
+        tilted_pair.host.face_centroid_x[0] = GeometryReal{0.5} * s;
+        tilted_pair.host.face_centroid_y[0] = GeometryReal{0.5} * s;
+        tilted_pair.host.face_normal_x[0] = s;
+        tilted_pair.host.face_normal_y[0] = s;
+        tilted_pair.host.face_normal_z[0] = 0;
+        tilted_pair.geometry.face_normal_dist[0] = GeometryReal{1};
+        tilted_pair.geometry.face_area_over_normal_dist[0] = GeometryReal{1};
+        tilted_pair.geometry.face_interp_weight[0] = GeometryReal{0.5};
+        tilted_pair.geometry.face_non_ortho_x[0] = 0;
+        tilted_pair.geometry.face_non_ortho_y[0] = 0;
+        tilted_pair.geometry.face_non_ortho_z[0] = 0;
+        // Keep outer face centroids at distance +0.5 along each outward normal from their owner centroid.
+        for (std::size_t f = static_cast<std::size_t>(tilted_pair.host.n_inner_faces);
+             f < static_cast<std::size_t>(tilted_pair.host.n_faces); ++f) {
+            const auto o = static_cast<std::size_t>(tilted_pair.host.face_owner[f]);
+            tilted_pair.host.face_centroid_x[f] = tilted_pair.host.cell_centroid_x[o] + GeometryReal{0.5} * tilted_pair.host.face_normal_x[f];
+            tilted_pair.host.face_centroid_y[f] = tilted_pair.host.cell_centroid_y[o] + GeometryReal{0.5} * tilted_pair.host.face_normal_y[f];
+            tilted_pair.host.face_centroid_z[f] = tilted_pair.host.cell_centroid_z[o] + GeometryReal{0.5} * tilted_pair.host.face_normal_z[f];
+        }
+        // Disable unrelated outer faces via FaceCoefficient = 0 so only inner face 0 contributes.
+        Attached pa(tilted_pair, exec);
+        bp::Manager<Model, Exec, Real> pmgr(pa.layout, Model{{Real{1}}});
+        set_all_walls(pmgr, tilted_pair.host.patches.size());
+        std::vector<double> mu_vec(static_cast<std::size_t>(tilted_pair.host.n_faces), 0.0);
+        mu_vec[0] = 1.0;
+        auto mu_t = upload<double>(mu_vec, exec);
+        transport::FaceCoefficient<decltype(mu_t)> mu_face{mu_t};
+        auto z2 = upload<double>({0.0, 0.0}, exec), o2 = upload<double>({1.0, 1.0}, exec);
+        auto pgu = gr::cell_gradients(z2, o2, z2);
+        auto pgv = gr::cell_gradients(o2, z2, z2);
+        auto pgw = gr::cell_gradients(z2, z2, z2);
+        auto prx = upload<double>({0.0, 0.0}, exec), pry = upload<double>({0.0, 0.0}, exec), prz = upload<double>({0.0, 0.0}, exec);
+        status.begin_async();
+        inc::add_transpose_viscous_async<double>(pa.mesh.view(), pa.geometry.view(), pmgr, prx, pry, prz,
+                                                 pgu, pgv, pgw, mu_face, status);
+        status.check();
+        const double sd = 1.0 / std::sqrt(2.0);
+        const double ttol = scaled_tol<GeometryReal, double>(1e-12, 2.0);
+        check(std::abs(host_snapshot(exec, prx)(0) - sd) <= ttol, "mixed tilted inner owner x");
+        check(std::abs(host_snapshot(exec, pry)(0) - sd) <= ttol, "mixed tilted inner owner y");
+        check(std::abs(host_snapshot(exec, prx)(1) + sd) <= ttol, "mixed tilted inner neigh x");
+        check(std::abs(host_snapshot(exec, pry)(1) + sd) <= ttol, "mixed tilted inner neigh y");
+    }
 }
 
 /// @brief MPI test checking interface-face conservation and owned-only updates across 2-4 ranks.

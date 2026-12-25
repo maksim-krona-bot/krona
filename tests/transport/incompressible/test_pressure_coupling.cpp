@@ -507,10 +507,49 @@ void test_rhie_chow_linear_pressure(const Exec& exec) {
             if ((!tilted_outlet && patch == 4) || (tilted_outlet && patch == 3))
                 check(flux[k] == 0.0, "Symmetry patch must produce zero mass flux");
         }
+
+        // Stationary cell (u = 0) with linear pressure under BackflowMode::Reject must clamp roundoff to 0.
+        auto z_cells = zeros<Real>(n_cells, exec);
+        auto mdot_zero = zeros<Real>(n_faces, exec);
+        status.begin_async();
+        inc::compute_rhie_chow_mass_flux_async(
+            a.mesh.view(), a.geometry.view(), mgr, mdot_zero, z_cells, z_cells, z_cells, p,
+            gr::cell_gradients(gpx, gpy, gpz), d, transport::UniformCoefficient<Real>{rho}, status);
+        status.check();
+        check(to_doubles(exec, mdot_zero)[out_f] == 0.0,
+              "stationary outlet with linear pressure must zero cancellation noise without triggering Reject");
     };
 
     run_mesh(chain_4cell(), false);
     run_mesh(nonortho_three_cell(), true);
+
+    // Explicit non-dyadic 1D stationary cell case reproducing FP64 negative cancellation noise (~-8.33e-17).
+    {
+        const auto fix = single_cell_box();
+        Attached a(fix, exec);
+        const Real rho = Real{1.0};
+        const Real p0 = Real{0.1};
+        const Vec gp{Real{0.3}, Real{0.0}, Real{0.0}};
+        bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{rho}});
+        mgr.set(0, bp::AdiabaticWall<Real>{});
+        mgr.set(1, bp::PressureOutlet<Real>{eval_linear(p0, gp, GeometryReal{1.0}, GeometryReal{0.5}, GeometryReal{0.5}), {}});
+        for (mesh::PatchId patch = 2; patch < 6; ++patch) mgr.set(patch, bp::AdiabaticWall<Real>{});
+        mgr.finalize();
+
+        auto p = upload<Real>({eval_linear(p0, gp, GeometryReal{0.5}, GeometryReal{0.5}, GeometryReal{0.5})}, exec);
+        auto d = upload<Real>({Real{1.0}}, exec);
+        auto z = zeros<Real>(1, exec);
+        auto gx = upload<Real>({gp.x}, exec);
+        auto mdot = zeros<Real>(static_cast<std::size_t>(fix.host.n_faces), exec);
+        AllStatus status(exec);
+        status.begin_async();
+        inc::compute_rhie_chow_mass_flux_async(
+            a.mesh.view(), a.geometry.view(), mgr, mdot, z, z, z, p,
+            gr::cell_gradients(gx, z, z), d, transport::UniformCoefficient<Real>{rho}, status);
+        status.check();
+        check(to_doubles(exec, mdot)[1] == 0.0,
+              "single-cell stationary linear pressure must zero negative roundoff noise under Reject");
+    }
 }
 
 /// @brief Verifies Rhie-Chow damps odd-even checkerboard pressure modes even when cell gradients vanish.

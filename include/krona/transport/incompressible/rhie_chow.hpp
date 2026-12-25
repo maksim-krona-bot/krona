@@ -434,12 +434,26 @@ struct RhieChowBoundaryKernel {
                 const auto flux = scalar::diffusion::boundary_flux(
                     c, fixed_p, d_law, numerics::gradient::GradientCorrection{grad_p}, scalar_flags);
                 const Real rc_term = flux.owner * p_o + flux.constant + d_o * c.area * normal.dot(grad_p_o);
-                const Real m_out = rho_f * (c.area * u_n + rc_term);
+                Real m_out = rho_f * (c.area * u_n + rc_term);
                 if (!Kokkos::isfinite(m_out)) {
                     flags.set(AssemblyFlag::BadSystem);
                     return;
                 }
-                if (m_out < Real{0}) {
+                const Real u_mag = Kokkos::abs(u_o.x) + Kokkos::abs(u_o.y) + Kokkos::abs(u_o.z) +
+                                   Kokkos::abs(delta.x) + Kokkos::abs(delta.y) + Kokkos::abs(delta.z);
+                const Real gp_mag = Kokkos::abs(grad_p_o.x) + Kokkos::abs(grad_p_o.y) + Kokkos::abs(grad_p_o.z);
+                const Real t_mag = Kokkos::abs(c.tx) + Kokkos::abs(c.ty) + Kokkos::abs(c.tz);
+                const Real scale = rho_f * (c.area * u_mag +
+                                            flux.owner * (Kokkos::abs(p_o) + Kokkos::abs(p_out) + gp_mag * t_mag) +
+                                            Kokkos::abs(flux.constant) +
+                                            d_o * c.area * gp_mag);
+                const Real eps = Kokkos::max(Kokkos::epsilon_v<Real>,
+                                             static_cast<Real>(Kokkos::epsilon_v<GeometryReal>));
+                const Real roundoff = Real{64} * eps * scale;
+                // Zero out pure cancellation noise so linear pressure at u_n = 0 does not trigger false backflow.
+                if (Kokkos::isfinite(roundoff) && Kokkos::abs(m_out) <= roundoff) {
+                    m_out = Real{0};
+                } else if (m_out < Real{0}) {
                     // Pressure correction reversed an outward velocity; validate the computed flux against backflow policy.
                     const Real u_n_out = normal_speed_from_mass_rate(m_out, rho_f, c.area);
                     math::Vector3<Real> backflow_velocity{};

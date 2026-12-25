@@ -550,6 +550,32 @@ void test_rhie_chow_linear_pressure(const Exec& exec) {
         check(to_doubles(exec, mdot)[1] == 0.0,
               "single-cell stationary linear pressure must zero negative roundoff noise under Reject");
     }
+
+    // Equal pressure shift on outlet (p_o = p_out = 101325) must not clamp physical outflow (+0.02) to zero.
+    for (const Real p_shift : {Real{0.0}, Real{101325.0}}) {
+        const auto fix = single_cell_box();
+        Attached a(fix, exec);
+        const Real rho = Real{1.0};
+        bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{rho}});
+        mgr.set(0, bp::AdiabaticWall<Real>{});
+        mgr.set(1, bp::PressureOutlet<Real>{p_shift, {}});
+        for (mesh::PatchId patch = 2; patch < 6; ++patch) mgr.set(patch, bp::AdiabaticWall<Real>{});
+        mgr.finalize();
+
+        auto ux = upload<Real>({Real{0.02}}, exec);
+        auto p = upload<Real>({p_shift}, exec);
+        auto d = upload<Real>({Real{0.01}}, exec);
+        auto z = zeros<Real>(1, exec);
+        auto mdot = zeros<Real>(static_cast<std::size_t>(fix.host.n_faces), exec);
+        AllStatus status(exec);
+        status.begin_async();
+        inc::compute_rhie_chow_mass_flux_async(
+            a.mesh.view(), a.geometry.view(), mgr, mdot, ux, z, z, p,
+            gr::cell_gradients(z, z, z), d, transport::UniformCoefficient<Real>{rho}, status);
+        status.check();
+        check(std::abs(to_doubles(exec, mdot)[1] - 0.02) <= scaled_tol(1.0e-12, 0.02),
+              "uniform pressure shift must preserve physical outlet mass flux");
+    }
 }
 
 /// @brief Verifies Rhie-Chow damps odd-even checkerboard pressure modes even when cell gradients vanish.
@@ -1509,6 +1535,28 @@ void reject_rhie_chow_outlet_reversed_flux(const Exec& exec) {
     status.check();
 }
 
+void reject_rhie_chow_outlet_reversed_flux_shifted(const Exec& exec) {
+    const auto fix = single_cell_box();
+    Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    mgr.set(0, bp::AdiabaticWall<Real>{});
+    mgr.set(1, bp::PressureOutlet<Real>{Real{101327}, {}});
+    for (mesh::PatchId p = 2; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+    mgr.finalize();
+    // Uniform pressure shift (+101325) leaves m_out = 1 + 2*(101325 - 101327) = -3; Reject must still trigger.
+    auto ux = upload<Real>({Real{1}}, exec);
+    auto p = upload<Real>({Real{101325}}, exec);
+    auto d = upload<Real>({Real{1}}, exec);
+    auto z = zeros<Real>(1, exec);
+    auto mdot = zeros<Real>(static_cast<std::size_t>(fix.host.n_faces), exec);
+    AllStatus status(exec);
+    status.begin_async();
+    inc::compute_rhie_chow_mass_flux_async(
+        a.mesh.view(), a.geometry.view(), mgr, mdot, ux, z, z, p,
+        gr::cell_gradients(z, z, z), d, transport::UniformCoefficient<Real>{Real{1}}, status);
+    status.check();
+}
+
 struct UnsupportedCondition {};
 
 void reject_rhie_chow_unsupported_boundary(const Exec& exec) {
@@ -1622,6 +1670,7 @@ int main(int argc, char** argv) {
         test::Case{"reject_rhie_chow_bad_alpha", reject_rhie_chow_bad_alpha},
         test::Case{"reject_rhie_chow_backflow_reject", reject_rhie_chow_backflow_reject},
         test::Case{"reject_rhie_chow_outlet_reversed_flux", reject_rhie_chow_outlet_reversed_flux},
+        test::Case{"reject_rhie_chow_outlet_reversed_flux_shifted", reject_rhie_chow_outlet_reversed_flux_shifted},
         test::Case{"reject_rhie_chow_unsupported_boundary", reject_rhie_chow_unsupported_boundary},
         test::Case{"reject_continuity_bad_flux", reject_continuity_bad_flux},
         test::Case{"reject_continuity_missing_cell_faces", reject_continuity_missing_cell_faces},

@@ -429,11 +429,13 @@ struct RhieChowBoundaryKernel {
                     store_checked(mass_flux_out, f, rho_f * c.area * backflow_velocity.dot(normal), flags);
                     return;
                 }
-                const auto fixed_p = boundary::scalar::FixedValue<Real>{p_out};
+                const Real pressure_jump = p_out - p_o;
+                const auto fixed_p = boundary::scalar::FixedValue<Real>{pressure_jump};
                 const auto d_law = transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{d_o}};
                 const auto flux = scalar::diffusion::boundary_flux(
                     c, fixed_p, d_law, numerics::gradient::GradientCorrection{grad_p}, scalar_flags);
-                const Real rc_term = flux.owner * p_o + flux.constant + d_o * c.area * normal.dot(grad_p_o);
+                // Shift pressures by p_o so the owner term vanishes and roundoff scaling stays gauge-invariant.
+                const Real rc_term = flux.constant + d_o * c.area * normal.dot(grad_p_o);
                 Real m_out = rho_f * (c.area * u_n + rc_term);
                 if (!Kokkos::isfinite(m_out)) {
                     flags.set(AssemblyFlag::BadSystem);
@@ -444,7 +446,7 @@ struct RhieChowBoundaryKernel {
                 const Real gp_mag = Kokkos::abs(grad_p_o.x) + Kokkos::abs(grad_p_o.y) + Kokkos::abs(grad_p_o.z);
                 const Real t_mag = Kokkos::abs(c.tx) + Kokkos::abs(c.ty) + Kokkos::abs(c.tz);
                 const Real scale = rho_f * (c.area * u_mag +
-                                            flux.owner * (Kokkos::abs(p_o) + Kokkos::abs(p_out) + gp_mag * t_mag) +
+                                            flux.owner * (Kokkos::abs(pressure_jump) + gp_mag * t_mag) +
                                             Kokkos::abs(flux.constant) +
                                             d_o * c.area * gp_mag);
                 const Real eps = Kokkos::max(Kokkos::epsilon_v<Real>,

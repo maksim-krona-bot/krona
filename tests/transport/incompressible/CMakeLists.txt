@@ -64,3 +64,76 @@ foreach(i RANGE "${last}")
         LABELS "transport;incompressible;contract"
         SERIAL)
 endforeach()
+
+add_executable(krona_test_incompressible_momentum test_momentum_helpers.cpp)
+target_link_libraries(krona_test_incompressible_momentum PRIVATE
+    krona_test_harness
+    krona::transport_incompressible
+    krona::transport_transient
+    krona::mesh_device)
+
+foreach(case IN ITEMS pressure_source transpose_viscous relaxation shared_matrix_equivalence mixed_conversions)
+    krona_add_test(
+        NAME "transport.incompressible.${case}"
+        TARGET krona_test_incompressible_momentum
+        CASE "${case}"
+        LABELS "transport;incompressible"
+        TIMEOUT 120
+        SERIAL)
+endforeach()
+
+foreach(ranks IN ITEMS 2 3 4)
+    krona_add_test(
+        NAME "transport.incompressible.momentum_mpi${ranks}"
+        TARGET krona_test_incompressible_momentum
+        CASE distributed
+        RANKS "${ranks}"
+        LABELS "transport;incompressible;mpi"
+        TIMEOUT 120
+        SERIAL)
+endforeach()
+
+set(momentum_reject_cases
+    reject_pressure_source_bad_component
+    reject_pressure_source_nan_gradient
+    reject_pressure_source_short_gradient
+    reject_pressure_source_mismatched_rhs
+    reject_transpose_bad_viscosity
+    reject_transpose_bad_bulk_viscosity
+    reject_transpose_nan_gradient
+    reject_transpose_bad_normal
+    reject_relaxation_alpha_zero
+    reject_relaxation_alpha_gt_one
+    reject_relaxation_alpha_nan
+    reject_relaxation_nonpositive_diag
+    reject_relaxation_negative_bc_diag
+    reject_relaxation_fp32_overflow)
+set(momentum_reject_messages
+    "component index must be 0, 1, or 2"
+    "source density must be finite"
+    "gradient extent is too short"
+    "RHS component extents must match"
+    "viscosity must be finite and nonnegative"
+    "viscosity must be finite and nonnegative"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "alpha_u must be finite"
+    "alpha_u must be finite"
+    "alpha_u must be finite"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "nonfinite or unrepresentable matrix/RHS contribution"
+    "nonfinite or unrepresentable matrix/RHS contribution")
+list(LENGTH momentum_reject_cases momentum_count)
+math(EXPR momentum_last "${momentum_count}-1")
+foreach(i RANGE "${momentum_last}")
+    list(GET momentum_reject_cases "${i}" case)
+    list(GET momentum_reject_messages "${i}" expected)
+    krona_add_expect_failure_test(
+        NAME "transport.incompressible.${case}"
+        TARGET krona_test_incompressible_momentum
+        CASE "${case}"
+        EXPECT "${expected}"
+        TIMEOUT 45
+        LABELS "transport;incompressible;contract"
+        SERIAL)
+endforeach()

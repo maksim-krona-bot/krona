@@ -820,6 +820,20 @@ target_link_libraries(krona_transport_compressible_config
     PUBLIC krona::gradient krona::mpi
     PRIVATE krona::warnings krona::toml_config)
 
+    #================================
+    #=== INCOMPRESSIBLE TRANSPORT ===
+    #================================
+krona_interface(transport_incompressible
+    krona::transport_scalar_diffusion
+    krona::transport_scalar_convection
+    krona::transport_properties
+    krona::viscous
+    krona::boundary_physical
+    krona::gradient
+    krona::fields
+    krona::diagnostics
+    krona::mpi)
+
 #==================================================================
 #==== SOLVERS =====================================================
 #==================================================================

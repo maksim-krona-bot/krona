@@ -111,20 +111,26 @@ KOKKOS_INLINE_FUNCTION Real boundary_increment(const R& reconstruction, const Co
 
 /// @brief Samples the scalar carried into the mesh by a boundary face.
 /// @tparam Real Arithmetic type of the sampled value.
-/// @tparam Inflow Callable supplying the scalar for an inward flow.
+/// @tparam Inflow Callable accepting `(context, condition, mass_rate)` or `(context, condition)`.
 /// @tparam Context Boundary face context accepted by the policy.
 /// @tparam Condition Scalar condition assigned to the face.
 /// @tparam Flags Device view holding the batch's error flags.
 /// @param inflow Provider of the incoming scalar value.
-/// @param c Face and time at which to sample it.
+/// @param c Face or quadrature-point context and time at which to sample it.
 /// @param condition Condition from the face's boundary patch.
+/// @param mass_rate Signed mass flow rate at `c` (full face rate at the centroid, or quadrature-weighted rate).
 /// @param flags Batch to mark if the policy returns a nonfinite value.
 /// @return Prescribed inflow scalar value, or zero if the sample was nonfinite.
 template<class Real, class Inflow, class Context, class Condition, class Flags>
 KOKKOS_INLINE_FUNCTION Real inflow_value(const Inflow& inflow, const Context& c, const Condition& condition,
-                                         Flags flags) {
+                                         Real mass_rate, Flags flags) {
     static_assert(!std::is_arithmetic_v<Inflow>, "Pass time after reconstruction and inflow policies");
-    const Real value = static_cast<Real>(inflow(c, condition));
+    const Real value = [&] {
+        if constexpr (requires { inflow(c, condition, mass_rate); })
+            return static_cast<Real>(inflow(c, condition, mass_rate));
+        else
+            return static_cast<Real>(inflow(c, condition));
+    }();
     if (!Kokkos::isfinite(value)) {
         flags.set(BadInflow);
         return Real{0};

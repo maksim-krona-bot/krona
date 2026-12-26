@@ -610,7 +610,7 @@ void convection_inflow(const Exec& exec) {
     mf_h(5) = Real(0.4);  // outflow (inflow callback not invoked)
     Kokkos::deep_copy(exec, mflux, mf_h);
 
-    const auto speed = inc::flux_normal_speed(tc::FaceMassFlux{mflux}, ConstantFaceScalar{rho});
+    const auto speed = inc::flux_normal_speed(tc::FaceMassFlux{mf_h}, ConstantFaceScalar{rho});
     const auto cell_speed = inc::cell_normal_speed(ConstantVelocityReader{Vec{Real{3}, Real{-4}, Real{5}}});
     boundary::FaceContext<Real> sample_ctx{};
     sample_ctx.nx = Real{1};

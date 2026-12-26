@@ -860,16 +860,27 @@ void test_discrete_continuity_nonorthogonal(const Exec& exec) {
 
         // Verify boundary slots filled cleanly (outlet = 0, Neumann = p'_O + dot(frozen_grad, t)).
         const auto pp = to_doubles(exec, p_prime_ext);
-        const auto geom = p_bc.geometry_view();
+        const auto h_fgx = to_doubles(exec, fgx);
+        const auto h_fgy = to_doubles(exec, fgy);
+        const auto h_fgz = to_doubles(exec, fgz);
         for (LocalIndex f = m.n_inner_faces; f < m.n_faces; ++f) {
-            const auto c = geom.template context<Real>(f, Real{0});
-            const auto o = static_cast<std::size_t>(c.owner);
             const auto k = static_cast<std::size_t>(f);
+            const auto o = static_cast<std::size_t>(m.face_owner[k]);
+            const auto ext_idx = static_cast<std::size_t>(m.n_cells + (f - m.n_inner_faces));
             if (!pure_neumann && m.face_patch[k] == 4) {
-                check(std::abs(pp[c.extended_index]) <= tol, "outlet p' boundary slot must be 0");
+                check(std::abs(pp[ext_idx]) <= tol, "outlet p' boundary slot must be 0");
             } else {
-                const double g_dot_t = static_cast<double>(frozen_corr(c));
-                check(std::abs(pp[c.extended_index] - (pp[o] + g_dot_t)) <= tol,
+                const double dx = static_cast<double>(m.face_centroid_x[k] - m.cell_centroid_x[o]);
+                const double dy = static_cast<double>(m.face_centroid_y[k] - m.cell_centroid_y[o]);
+                const double dz = static_cast<double>(m.face_centroid_z[k] - m.cell_centroid_z[o]);
+                const double nx = static_cast<double>(m.face_normal_x[k]);
+                const double ny = static_cast<double>(m.face_normal_y[k]);
+                const double nz = static_cast<double>(m.face_normal_z[k]);
+                const double dn = dx * nx + dy * ny + dz * nz;
+                const double g_dot_t = h_fgx[o] * (dx - dn * nx) +
+                                       h_fgy[o] * (dy - dn * ny) +
+                                       h_fgz[o] * (dz - dn * nz);
+                check(std::abs(pp[ext_idx] - (pp[o] + g_dot_t)) <= tol,
                       "Neumann p' boundary slot must include tangential correction");
             }
         }

@@ -27,9 +27,9 @@ These are never negotiable. Details are in the sections below.
 
 - `include/krona/`: public headers, template operators, Kokkos device kernels, grouped by domain (`mpi`, `mesh`, `fields`, `halo`, `linalg`, `numerics`, `boundary`, `transport`, `solvers`, ...).
 - `src/`: non-header implementations (MPI wrapper, mesh host/partitioning/I/O, config parsers, linalg backends).
-- `apps/`: executables (`mesh_generator`, `mesh_partitioner`, `scalar_transport`, `flow_solver`).
+- `apps/`: executables (`mesh_generator`, `mesh_partitioner`, `scalar_transport`, `compressible_solver`).
 - `tests/`: unit, contract, numerical, and multi-rank MPI CTest suites.
-- `examples/`: end-to-end mesh generation (`.toml`) and transport (`flow/`, `scalar/`) cases.
+- `examples/`: end-to-end mesh generation (`.toml`) and transport (`compressible/`, `scalar/`) cases.
 - `docs/`: one plain-English document per module, plus `BUILD.md` and `SETUP.md`.
 - `scripts/`: mesh conversion utilities.
 
@@ -164,7 +164,7 @@ cmake --build build/serial-fp64 --parallel 3
 
 - Run the full suite with `ctest --test-dir <build-dir> --output-on-failure`: always on `SERIAL` (CPU-only build when there is no GPU), and on `CUDA` when explicitly requested and a GPU is available.
 - Zero failing tests. `Skipped` is acceptable only when CTest preconditions skip a test (disabled optional backend, missing hardware).
-- Before and after changing a solver, transport, numerics, or performance-critical module, run the relevant cases from `examples/mesh/generation/` and `examples/transport/` (`flow/` or `scalar/`) to check residual convergence, output correctness, and runtime (on GPU if available, otherwise on `SERIAL`, up to 4 ranks).
+- Before and after changing a solver, transport, numerics, or performance-critical module, run the relevant cases from `examples/mesh/generation/` and `examples/transport/` (`compressible/` or `scalar/`) to check residual convergence, output correctness, and runtime (on GPU if available, otherwise on `SERIAL`, up to 4 ranks).
 - Check zero warnings in non-test targets, for example with `-DKRONA_WARNINGS_AS_ERRORS=ON` and `BUILD_TESTING=OFF`, or by inspecting the build output.
 
 ### Continuous Integration

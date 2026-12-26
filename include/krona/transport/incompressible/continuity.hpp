@@ -675,7 +675,7 @@ void fill_pressure_boundary_async(const PressureView& pressure_view, FieldView f
                                   std::type_identity_t<detail::scalar_boundary_real_t<PressureView>> time = 0,
                                   Law law = {}) {
     using Exec = typename std::remove_cvref_t<Status>::execution_space;
-    using Space = typename PressureView::memory_space;
+    using Space = typename std::remove_cvref_t<decltype(pressure_view.geometry_view())>::memory_space;
     using Real = detail::scalar_boundary_real_t<PressureView>;
     using Range = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>;
     using Flags = diagnostics::DeviceFlags<DiagnosticGroup>;

@@ -605,9 +605,10 @@ void test_transpose_viscous(const Exec& exec) {
           "NoTransposeViscous skips completely");
 }
 
+struct ScratchEntries { inc::IdentityDiagonal<Space> diagonal; };
+
 /// @brief Verifies zero tangential viscous force on axis-aligned and tilted slip/symmetry walls.
 void test_transpose_viscous_slip_symmetry(const Exec& exec) {
-    struct ScratchEntries { inc::IdentityDiagonal<Space> diagonal; };
     inc::AssemblyStatus<Exec> status(exec);
 
     // 1. Axis-aligned SlipWall at yp (face 3, n=(0,1,0), area=1, mu=1) with dv/dx = -0.5.
@@ -883,7 +884,6 @@ void test_shared_matrix_equivalence(const Exec& exec) {
     auto d_out = upload<Real>(std::vector<Real>(n, 0), exec, "test/d_out");
 
     const ts::MatrixView<decltype(A_shared), DenseEntryMap> shared_mat{A_shared, entries};
-    struct ScratchEntries { inc::IdentityDiagonal<Space> diagonal; };
     const inc::MomentumSystemView<decltype(bc_diag), decltype(r_x), decltype(r_y), decltype(r_z), ScratchEntries>
         bc_scratch{bc_diag, r_x, r_y, r_z, {inc::IdentityDiagonal<Space>{n}}};
 

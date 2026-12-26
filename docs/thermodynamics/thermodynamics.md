@@ -214,7 +214,7 @@ Always convert between conservative energy and `e` using the same reference (`e 
 | `transport::euler::RusanovWallPressure` | `Thermodynamics<IdealGas<Parameter>, Domain>`. |
 | `transport::viscous` linearization | Uses `try_acoustic_from_pT` when available (else `from_pT`) and `rhoe_derivatives` via `flow::primitive_from_conservative_jacobian`. |
 | `flow` state Jacobians | `rhoe_derivatives(rho, e)`. See [FLOW](../flow/flow.md). |
-| `solvers::flow::Solver` | Calorically perfect EOS with `validate()`, `try_acoustic_from_pT()`, `try_acoustic_from_rhoe()`, `rhoe_derivatives()`, and constant `cv()`. |
+| `solvers::compressible::Solver` | Calorically perfect EOS with `validate()`, `try_acoustic_from_pT()`, `try_acoustic_from_rhoe()`, `rhoe_derivatives()`, and constant `cv()`. |
 | Transport properties | `cp()` is not part of `AcousticEOS`; pass heat capacity to the transport-property model explicitly. |
 
 The current compressible Euler and physical-boundary paths assume finite positive pressure, temperature, density, and sound speed. When adding a custom EOS, test conversion round trips, `h = e + p / rho`, sound speed, and any derivatives over its valid domain, and verify every consumer you pair with it supports its energy reference.

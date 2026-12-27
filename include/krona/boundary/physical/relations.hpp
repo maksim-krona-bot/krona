@@ -5,6 +5,8 @@
 #include <krona/numerics/gradient/correction.hpp>
 #include <krona/math/matrix3.hpp>
 
+#include <cstddef>
+
 namespace krona::boundary::physical {
 
 /// @brief 3 by 3 matrix acting on Cartesian velocity components.
@@ -92,7 +94,40 @@ struct VectorCorrection {
     template<class Real>
     KOKKOS_INLINE_FUNCTION Vector<Real> operator()(const FaceContext<Real>& c) const
     { return {static_cast<Real>(x(c)),static_cast<Real>(y(c)),static_cast<Real>(z(c))}; }
+
+    /// @brief Validates each component of a Cartesian vector correction.
+    /// @tparam Exec Execution space that will read the gradients.
+    /// @param count Minimum number of cells required.
+    template<class Exec>
+    void validate(std::size_t count) const {
+        const auto validate_component = [count](const auto& component) {
+            if constexpr (requires { component.gradients.template validate<Exec>(count); })
+                component.gradients.template validate<Exec>(count);
+            else if constexpr (requires { component.template validate<Exec>(count); })
+                component.template validate<Exec>(count);
+        };
+        validate_component(x);
+        validate_component(y);
+        validate_component(z);
+    }
 };
+
+/// @brief Adapts three cell-gradient readers into a tangential velocity increment provider.
+/// @tparam GradX Cell-gradient reader for x-velocity.
+/// @tparam GradY Cell-gradient reader for y-velocity.
+/// @tparam GradZ Cell-gradient reader for z-velocity.
+/// @param x Gradient reader for x-velocity.
+/// @param y Gradient reader for y-velocity.
+/// @param z Gradient reader for z-velocity.
+/// @return Explicit tangential velocity increment vector provider.
+template<class GradX, class GradY, class GradZ>
+[[nodiscard]] auto make_velocity_correction(GradX x, GradY y, GradZ z) {
+    return VectorCorrection{
+        numerics::gradient::GradientCorrection<GradX>{x},
+        numerics::gradient::GradientCorrection<GradY>{y},
+        numerics::gradient::GradientCorrection<GradZ>{z}};
+}
+
 /// @brief Groups the corrections that extrapolate primitive variables toward the face.
 /// @tparam P Scalar pressure correction.
 /// @tparam U Cartesian velocity correction.

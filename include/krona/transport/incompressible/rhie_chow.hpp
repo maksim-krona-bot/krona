@@ -15,6 +15,7 @@
 #include <krona/transport/diffusion/isotropic.hpp>
 #include <krona/transport/incompressible/boundary/detail/common.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
+#include <krona/transport/incompressible/detail/mass_flux.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
 #include <krona/transport/scalar/detail/views.hpp>
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
@@ -118,28 +119,6 @@ transient_lag(numerics::time::Derivative<Real, History> derivative,
 }
 
 namespace detail {
-
-/// @brief Interpolates a 3D cell velocity vector across an interior face using owner weight `w_o`.
-/// @tparam Real Floating-point arithmetic type.
-/// @tparam Ux Readable rank-one x-velocity view.
-/// @tparam Uy Readable rank-one y-velocity view.
-/// @tparam Uz Readable rank-one z-velocity view.
-/// @param u_x Cell x-velocity view.
-/// @param u_y Cell y-velocity view.
-/// @param u_z Cell z-velocity view.
-/// @param o Local owner cell index.
-/// @param n Local neighbour cell index (owned or MPI ghost).
-/// @param w_o Geometric owner interpolation weight in `[0, 1]`.
-/// @return Interpolated face velocity vector `w_o * u_o + (1 - w_o) * u_n`.
-template<class Real, class Ux, class Uy, class Uz>
-KOKKOS_INLINE_FUNCTION math::Vector3<Real> interpolate_velocity(
-    const Ux& u_x, const Uy& u_y, const Uz& u_z,
-    std::size_t o, std::size_t n, Real w_o) {
-    const Real w_n = Real{1} - w_o;
-    const math::Vector3<Real> u_o{static_cast<Real>(u_x(o)), static_cast<Real>(u_y(o)), static_cast<Real>(u_z(o))};
-    const math::Vector3<Real> u_n{static_cast<Real>(u_x(n)), static_cast<Real>(u_y(n)), static_cast<Real>(u_z(n))};
-    return u_o * w_o + u_n * w_n;
-}
 
 /// @brief Validates optional Rhie-Chow relaxation lag inputs on the host.
 /// @tparam Exec Kokkos execution space that will read the lagged views.
@@ -382,23 +361,8 @@ struct RhieChowBoundaryKernel {
             const std::size_t f = static_cast<std::size_t>(face);
             const auto normal = boundary::physical::normal(c);
 
-            if constexpr (is_no_slip_wall<Numeric, CondReal> ||
-                          std::is_same_v<Numeric, boundary::physical::VelocityInlet<CondReal>>) {
-                const auto u_face = math::cast<Real>(numeric.velocity);
-                if (!math::isfinite(u_face)) {
-                    flags.set(AssemblyFlag::BadBoundary);
-                    return;
-                }
-                store_checked(mass_flux_out, f, rho_f * c.area * u_face.dot(normal), flags);
-            } else if constexpr (std::is_same_v<Numeric, boundary::physical::SlipWall<CondReal>>) {
-                const auto u_wall = math::cast<Real>(numeric.velocity);
-                if (!math::isfinite(u_wall)) {
-                    flags.set(AssemblyFlag::BadBoundary);
-                    return;
-                }
-                store_checked(mass_flux_out, f, rho_f * c.area * u_wall.dot(normal), flags);
-            } else if constexpr (std::is_same_v<Numeric, boundary::physical::Symmetry>) {
-                store_checked(mass_flux_out, f, Real{0}, flags);
+            if constexpr (is_neumann_pressure_condition<Numeric, CondReal>) {
+                store_prescribed_boundary_mass_flux(mass_flux_out, f, numeric, c, rho_f, flags);
             } else if constexpr (std::is_same_v<Numeric, boundary::physical::PressureOutlet<CondReal>>) {
                 const std::size_t o = static_cast<std::size_t>(c.owner);
                 const Real d_o = static_cast<Real>(d_p(o));

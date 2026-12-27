@@ -356,9 +356,7 @@ class Manager {
     /// @tparam Z Correction policy for the z velocity component.
     /// @param c Vector correction whose three components are checked.
     template<class X, class Y, class Z> void validate_correction(const VectorCorrection<X, Y, Z>& c) const {
-        validate_correction(c.x);
-        validate_correction(c.y);
-        validate_correction(c.z);
+        c.template validate<Exec>(layout_->owned_cells());
     }
 
     /// @brief Ensures the manager is finalized, a flux law is supplied when needed, and corrections are valid.

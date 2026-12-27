@@ -33,12 +33,9 @@
 #include <krona/transport/transient/operator.hpp>
 
 #include <array>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
-#include <type_traits>
 
 namespace krona::solvers::incompressible {
 
@@ -77,7 +74,6 @@ class SimpleSolver {
     using ConstStorageView = Kokkos::View<const Storage*, Space>;
     using MaskView = Kokkos::View<std::int32_t*, Space>;
     using AllStatus = diagnostics::Status<Exec,
-                                          detail::SolverDiagnosticGroup,
                                           ts::DiagnosticGroup,
                                           tt::DiagnosticGroup,
                                           inc::DiagnosticGroup>;
@@ -161,6 +157,7 @@ public:
     /// @tparam Boundary Finalized `boundary::physical::Manager` with `boundary_real_t<Boundary> == Real`.
     /// @param boundary Physical boundary manager matching the solver mesh and execution instance.
     /// @param time Physical evaluation time passed to boundary providers.
+    /// @details The caller must synchronize velocity ghosts before this call.
     template<class Boundary>
     void initialize_mass_flux(const Boundary& boundary, Real time = Real{0});
 
@@ -314,10 +311,6 @@ private:
     /// @param flux Face mass flow rate view covering `[n_inner_faces, n_faces)`.
     /// @return Global signed sum across `comm_`.
     [[nodiscard]] double global_boundary_sum(ConstStorageView flux) const;
-
-    /// @brief Returns the active `VelocityGradientCorrection` or `ZeroVelocityIncrement`.
-    /// @return Correction object matching `options_.nonorthogonal_correction`.
-    [[nodiscard]] auto make_velocity_correction() const;
 
     /// @brief Refreshes `p` ghosts, boundary slots, and `grad(p)` (with ghosts).
     /// @tparam Boundary Finalized physical boundary manager.

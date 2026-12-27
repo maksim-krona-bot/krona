@@ -8,29 +8,32 @@
 
 namespace krona::mesh::device {
 
-/// @brief Default FVM preset; select a different mask for other methods.
+/// @brief Options controlling which base mesh groups `MeshStorage` attaches.
 struct MeshOptions {
-    MeshData data = MeshData::FiniteVolume;
+    MeshData data = MeshData::FiniteVolume; ///< Bitmask of base mesh groups to attach (defaults to finite-volume preset).
 };
 
-/// @brief Makes selected host mesh arrays available to kernels.
-/// Borrows the arrays in Kokkos::HostSpace and owns copies in other memory spaces.
-/// Finish kernels that use these arrays before destroying storage or reallocating borrowed arrays.
-/// @tparam Exec Kokkos execution space for transfers. Exec::memory_space determines
-/// where the arrays live. Defaults to the KRONA backend selected in CMake.
+/// @brief Makes selected host mesh arrays available to Kokkos kernels.
+/// @tparam Exec Kokkos execution space used for allocations and uploads. `Exec::memory_space`
+/// decides whether arrays are borrowed or copied. Defaults to `execution::ExecutionSpace`.
+/// @details Borrows host vectors directly in `Kokkos::HostSpace` and owns copies in all other
+/// memory spaces. Keep this object alive (and borrowed host vectors stable) until every kernel
+/// and halo user finishes.
 template <class Exec = execution::ExecutionSpace>
 class MeshStorage {
 public:
-    using memory_space = typename Exec::memory_space;
-    using buffer_type = detail::MeshArrays<memory_space, true>;
-    using view_type = MeshView<memory_space>;
-    static constexpr bool borrows_host = detail::ArrayTransfer<Exec>::borrows_host;
+    using memory_space = typename Exec::memory_space;                               ///< Memory space where attached arrays reside.
+    using buffer_type = detail::MeshArrays<memory_space, true>;                     ///< Managed buffer bundle (empty on `Kokkos::HostSpace`).
+    using view_type = MeshView<memory_space>;                                       ///< Non-owning read-only descriptor returned by `view()`.
+    static constexpr bool borrows_host = detail::ArrayTransfer<Exec>::borrows_host; ///< True when views alias `host::MeshPart` vectors directly.
 
-    /// @brief Attaches the selected mesh arrays and waits for any uploads to finish.
-    /// @param mesh Validated host mesh with the selected groups. If the arrays are
-    /// borrowed, keep them alive at stable addresses while the view is in use.
-    /// @param options Groups to attach. The default is MeshData::FiniteVolume.
-    /// @param exec Execution-space instance used for the allocations and copies.
+    /// @brief Attaches the selected mesh arrays and completes any device uploads before returning.
+    /// @param mesh Validated host mesh containing every requested group. When borrowing host
+    /// memory, its vectors must remain alive at stable addresses while views are in use.
+    /// @param options Base mesh groups to attach. Defaults to `MeshData::FiniteVolume`.
+    /// @param exec Execution-space instance used for device allocations and upload copies.
+    /// @details Failures pass through `mpi::guarded`, and queued copies are drained during
+    /// unwinding before managed buffers are destroyed.
     explicit MeshStorage(const host::MeshPart& mesh, MeshOptions options = {}, Exec exec = {}) {
         mpi::guarded([&] {
             const auto selected = options.data;
@@ -113,7 +116,7 @@ public:
         });
     }
 
-    // A temporary host::MeshPart would leave CPU views dangling immediately.
+    // Reject temporary host meshes (which would dangle on HostSpace) and forbid copy/move.
     MeshStorage(host::MeshPart&&, MeshOptions = {}, Exec = {}) = delete;
     MeshStorage(const host::MeshPart&&, MeshOptions = {}, Exec = {}) = delete;
     MeshStorage(const MeshStorage&) = delete;
@@ -121,24 +124,27 @@ public:
     MeshStorage(MeshStorage&&) = delete;
     MeshStorage& operator=(MeshStorage&&) = delete;
 
-    /// @brief Copies descriptors only; their backing arrays must remain alive.
+    /// @brief Returns a non-owning read-only descriptor for the attached mesh arrays.
+    /// @return Copy of the descriptor; this storage object and any borrowed vectors must stay alive.
     [[nodiscard]] view_type view() const& noexcept { return view_; }
     view_type view() const&& = delete;
 
-    /// @brief Host MPI metadata, available when Halo was selected; no device pointers.
+    /// @brief Returns host MPI halo metadata when `MeshData::Halo` was selected.
+    /// @return Host-only peer ranks and CSR offsets; do not capture in GPU kernels.
     [[nodiscard]] host::HaloPlanView halo_plan() const& noexcept { return halo_plan_; }
     host::HaloPlanView halo_plan() const&& = delete;
 
 private:
-    // Managed views stay empty on CPU: there is no second host mesh allocation.
-    buffer_type buffers_;
-    view_type view_;
-    // Empty on CPU. On GPU the small host plan is owned independently of host::MeshPart.
-    std::vector<int> halo_peers_;
-    std::vector<std::size_t> halo_send_offsets_, halo_recv_offsets_;
-    host::HaloPlanView halo_plan_;
+    // Owned buffers stay empty on HostSpace, where view_ aliases host::MeshPart vectors directly.
+    buffer_type buffers_;                                            ///< Managed device buffers holding copied base mesh arrays.
+    view_type view_;                                                 ///< Read-only descriptor exposed to kernels via `view()`.
+    // Host halo metadata stays empty on HostSpace; device storage keeps an independent copy.
+    std::vector<int> halo_peers_;                                    ///< Owned copy of peer MPI ranks when not borrowing host memory.
+    std::vector<std::size_t> halo_send_offsets_, halo_recv_offsets_; ///< Owned copies of peer send/receive CSR offsets on device storage.
+    host::HaloPlanView halo_plan_;                                   ///< Host-only span view exposed via `halo_plan()`.
 
-    /// @brief Borrows CPU metadata or retains independent host metadata for GPU storage.
+    /// @brief Borrows CPU halo metadata directly or copies it into owned host vectors for device storage.
+    /// @param mesh Host mesh providing peer ranks and send/receive CSR offsets.
     void attach_halo_plan(const host::MeshPart& mesh) {
         if constexpr (borrows_host) {
             halo_plan_ = {mesh.nb_ranks, mesh.send_offsets, mesh.recv_offsets};
@@ -150,8 +156,13 @@ private:
         }
     }
 
-    /// @brief Borrows or copies one selected array.
-    /// @tparam T Element type of the source array.
+    /// @brief Borrows or uploads one selected host vector through `detail::ArrayTransfer`.
+    /// @tparam T Element type of the host vector and destination views.
+    /// @param view Read-only unmanaged view updated to reference the attached array.
+    /// @param buffer Managed device buffer populated outside `Kokkos::HostSpace`.
+    /// @param source Host source vector to borrow or copy.
+    /// @param label Allocation label passed to Kokkos for device buffers.
+    /// @param exec Execution-space instance used for allocation and upload.
     template <class T>
     static void attach(detail::MeshArray<T, memory_space, false>& view,
                        detail::MeshArray<T, memory_space, true>& buffer, const std::vector<T>& source,
@@ -159,14 +170,19 @@ private:
         detail::ArrayTransfer<Exec>::attach(view, buffer, source, label, exec);
     }
 
-    /// @brief Checks whether a mask contains every requested group.
+    /// @brief Checks whether a base mesh bitmask contains every requested flag.
+    /// @param mask Available mesh groups.
+    /// @param flags Required mesh groups.
+    /// @return True when all bits in `flags` are set in `mask`.
     [[nodiscard]] static bool has(MeshData mask, MeshData flags) noexcept {
         const std::uint64_t bits = static_cast<std::uint64_t>(flags);
         return (static_cast<std::uint64_t>(mask) & bits) == bits;
     }
 
-    /// @brief Checks counts and array lengths before borrowing or copying host vectors.
-    /// The checks on the contents of the resulting views are in validation.hpp.
+    /// @brief Checks Kokkos readiness, flag validity, counts, and host vector shapes before attaching.
+    /// @param m Host mesh part being attached.
+    /// @param selected Base mesh groups requested in `MeshOptions::data`.
+    /// @details Content-level checks on the resulting device views live in `validation.hpp`.
     static void validate(const host::MeshPart& m, MeshData selected) {
         execution::require_kokkos();
         mpi::require((static_cast<std::uint64_t>(selected) & ~static_cast<std::uint64_t>(MeshData::All)) == 0,

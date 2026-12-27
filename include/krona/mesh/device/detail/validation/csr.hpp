@@ -6,24 +6,30 @@
 
 namespace krona::mesh::device::validation {
 
-/// @brief Describes how IDs are ordered within a row.
-/// Nondecreasing allows repeats. Strict requires each ID to be greater than the previous one.
-enum class RowOrder { Unordered, Nondecreasing, Strict };
+/// @brief Specifies the required ordering of local IDs within each CSR row.
+enum class RowOrder {
+    Unordered,     ///< Entries may appear in any order.
+    Nondecreasing, ///< Entries must be sorted nondecreasingly; repeats are allowed.
+    Strict         ///< Entries must be strictly increasing (sorted and unique).
+};
 
-/// @brief Checks the offsets and local IDs of a compressed adjacency table (CSR).
-/// @tparam Order Whether IDs can appear in any order, must be sorted, or must also be unique.
-/// @tparam RejectSelf Reject an ID equal to the row index, for example a cell listed as its own neighbour.
-/// @tparam UniqueUnordered Check for duplicates by scanning earlier entries, even in an unsorted row.
-/// @tparam Offsets Kokkos view containing the start of every row and one final offset.
-/// @tparam Values Kokkos view containing the local IDs for all rows.
-/// Run over rows + 1 after checking the view shapes. For example, offsets {0, 2, 3}
-/// describe rows [0, 2) and [2, 3) in the values array.
+/// @brief Checks offsets, bounds, ordering, and uniqueness for a compressed adjacency table (CSR).
+/// @tparam Order Required ordering of IDs within each row (`RowOrder`).
+/// @tparam RejectSelf When true, rejects any entry equal to its own row index.
+/// @tparam UniqueUnordered When true, checks for duplicates by scanning earlier entries in the row.
+/// @tparam Offsets Rank-one Kokkos view holding `rows + 1` row offsets.
+/// @tparam Values Rank-one Kokkos view holding flattened local IDs for all rows.
+/// @details Run over `[0, rows + 1)` after checking view shapes. For example, offsets `{0, 2, 3}`
+/// describe rows `[0, 2)` and `[2, 3)` in `values`.
 template <RowOrder Order, bool RejectSelf, bool UniqueUnordered, class Offsets, class Values>
 struct ValidateCsr {
-    Offsets offsets;
-    Values values;
-    std::size_t rows, upper_bound;
+    Offsets offsets;               ///< CSR row offsets (`extent == rows + 1`).
+    Values values;                 ///< Flattened local IDs indexed by `offsets`.
+    std::size_t rows, upper_bound; ///< Number of CSR rows and exclusive upper bound for valid IDs.
 
+    /// @brief Validates one CSR row, or the final sentinel offset when `row == rows`.
+    /// @param row Row index in `[0, rows]`.
+    /// @param bad Reduction counter incremented by `1` if this row or sentinel is invalid.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t row, std::size_t& bad) const {
         // The extra iteration checks the final offset, including when there are no rows.
         if (row == rows) {

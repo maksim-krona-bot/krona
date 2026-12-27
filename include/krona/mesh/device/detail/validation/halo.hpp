@@ -4,12 +4,16 @@
 
 namespace krona::mesh::device::validation {
 
-/// @brief Counts local cell IDs outside [first, end).
-/// @tparam Map Kokkos view containing the send or receive IDs.
+/// @brief Counts local cell IDs outside the half-open range `[first, end)`.
+/// @tparam Map Rank-one Kokkos view containing halo send or receive cell IDs.
 template <class Map>
 struct ValidateIndices {
-    Map map;
-    LocalIndex first, end;
+    Map map;               ///< Halo cell-index map to inspect.
+    LocalIndex first, end; ///< Inclusive lower bound and exclusive upper bound for valid IDs.
+
+    /// @brief Checks that entry `i` lies inside `[first, end)`.
+    /// @param i Position in `map`.
+    /// @param bad Reduction counter incremented by `1` when `map(i)` is out of range.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t i, std::size_t& bad) const {
         const auto id = map(i);
         if (id < first || id >= end)
@@ -17,14 +21,14 @@ struct ValidateIndices {
     }
 };
 
-/// @brief Checks that the host halo plan describes the local send and receive maps.
+/// @brief Checks that host halo peer metadata matches the local send and receive map lengths.
 /// @tparam Space Kokkos memory space of the mesh view.
-/// @tparam Plan Host object with nb_ranks, send_offsets and recv_offsets, such as host::HaloPlanView.
-/// @param mesh Mesh view with MeshData::Halo attached.
-/// @param plan Peer ranks and offsets into the two cell maps.
-/// @param rank This rank in the communicator used for the halo exchange.
+/// @tparam Plan Host object exposing `nb_ranks`, `send_offsets`, and `recv_offsets` (for example `host::HaloPlanView`).
+/// @param mesh Mesh view with `MeshData::Halo` attached.
+/// @param plan Peer ranks and CSR offsets into the two halo cell maps.
+/// @param rank This process rank in the communicator used for halo exchange.
 /// @param comm_size Number of ranks in that communicator.
-/// @return Whether peer ranks and offsets are valid for this rank. Only map lengths are read.
+/// @return True when peer ranks are strictly sorted, valid, non-self, and offsets match map lengths.
 template <class Space, class Plan>
 [[nodiscard]] bool valid_halo_plan(MeshView<Space> mesh, const Plan& plan, int rank, int comm_size) {
     if (!mesh.has(MeshData::Halo) || rank < 0 || rank >= comm_size)
@@ -51,15 +55,15 @@ template <class Space, class Plan>
     return true;
 }
 
-/// @brief Checks that each ghost cell appears at most once in the receive map.
+/// @brief Checks that each ghost cell appears at most once in the halo receive map.
 /// @tparam Exec Kokkos execution space used to run the check.
-/// @tparam Space Kokkos memory space of the mesh view. Exec must be able to access it.
-/// @param exec Instance used to initialize the counters and run the check. Finish writes
-/// to the receive map on any other instance first.
-/// @param mesh Mesh view with MeshData::Halo attached.
-/// @return Number of receive entries outside the ghost range or beyond the first entry
-/// for their destination. Returns one if counts, availability or the receive descriptor are invalid.
-/// Uses one temporary counter per ghost and waits for the result before returning.
+/// @tparam Space Kokkos memory space of the mesh view; must be accessible from `Exec`.
+/// @param exec Instance used to zero temporary counters and run the reduction. Finish writes to
+/// the receive map on any other instance before calling.
+/// @param mesh Mesh view with `MeshData::Halo` attached.
+/// @return Count of receive entries outside `[n_own, n_cells)` or duplicating an earlier destination;
+/// returns `1` if sizes, halo availability, or the receive descriptor are invalid.
+/// @details Allocates one temporary counter per ghost cell and waits for the reduction before returning.
 template <class Exec, class Space>
 [[nodiscard]] std::size_t duplicate_halo_receives(const Exec& exec, MeshView<Space> mesh) {
     static_assert(Kokkos::SpaceAccessibility<Exec, Space>::accessible);

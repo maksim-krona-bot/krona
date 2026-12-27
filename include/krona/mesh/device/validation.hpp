@@ -10,18 +10,18 @@
 
 namespace krona::mesh::device::validation {
 
-/// @brief Counts failures by category on this rank.
-/// Each entity or CSR row is counted once per check, even if several conditions fail.
-/// The shapes counter records missing groups, invalid sizes or descriptors, and bad tolerances.
+/// @brief Local validation failure counters grouped by check category.
+/// @details Each entity or CSR row is counted at most once per check, even when several conditions fail.
 struct Result {
-    std::size_t shapes = 0, cells = 0, faces = 0, nodes = 0;
-    std::size_t cell_nodes = 0, face_nodes = 0;
-    std::size_t cell_faces = 0, cell_cells_face = 0, cell_cells_node = 0;
-    std::size_t node_cells = 0, node_faces = 0;
-    std::size_t halo_send = 0, halo_recv = 0;
-    std::size_t cell_incidence = 0, face_incidence = 0, node_incidence = 0;
+    std::size_t shapes = 0, cells = 0, faces = 0, nodes = 0;                ///< Descriptor/size/tolerance errors, plus failed cell, face, and node checks.
+    std::size_t cell_nodes = 0, face_nodes = 0;                             ///< Failed base cell-to-node and face-to-node CSR rows.
+    std::size_t cell_faces = 0, cell_cells_face = 0, cell_cells_node = 0;   ///< Failed auxiliary cell-to-face, face-neighbour, and vertex-neighbour CSR rows.
+    std::size_t node_cells = 0, node_faces = 0;                             ///< Failed auxiliary node-to-cell and node-to-face CSR rows.
+    std::size_t halo_send = 0, halo_recv = 0;                               ///< Out-of-range entries in halo send and receive cell maps.
+    std::size_t cell_incidence = 0, face_incidence = 0, node_incidence = 0; ///< Cross-table incidence mismatches for cells, faces, and owned-used nodes.
 
     /// @brief Reports whether every validation counter is zero.
+    /// @return True when no check reported a failure on this rank.
     [[nodiscard]] bool ok() const noexcept {
         return shapes == 0 && cells == 0 && faces == 0 && nodes == 0 && cell_nodes == 0 && face_nodes == 0 &&
                cell_faces == 0 && cell_cells_face == 0 && cell_cells_node == 0 && node_cells == 0 &&
@@ -30,30 +30,27 @@ struct Result {
     }
 };
 
-/// @brief Checks the selected arrays on this rank and waits for the error counts (so the call is NOT async).
-/// @tparam Data Base mesh groups to check, for example MeshData::FiniteVolume.
-/// @tparam Connectivity Auxiliary adjacency groups to check, for example AuxConnType::CellFaces.
-/// @tparam Geometry Auxiliary metric groups to check, for example AuxGeomType::WallDistance.
-/// @tparam Compare Also check that related mesh data agree. For example, if
-/// both CellFaces and FaceCells are selected, check that each face listed
-/// for a cell actually touches that cell.
-/// @tparam Exec Kokkos execution space used to run the checks.
-/// @tparam Space Kokkos memory space where the views' arrays live. Exec must be able to access it.
-/// @param exec Execution-space instance on which to run the checks. Finish any writes
-/// to the input arrays submitted to a different instance before calling.
-/// @param mesh Base mesh view. Keep its backing arrays alive for the call.
-/// @param conn Connectivity view for the same mesh. Leave empty when Connectivity is None.
-/// @param geom Geometry view for the same mesh. Leave empty when Geometry is None.
-/// @param tolerance Thresholds for face normal and metric comparisons.
-/// @return Local counts of failures. If shapes is nonzero, no kernels were launched.
+/// @brief Validates selected base and auxiliary mesh views on this rank and returns failure counts.
+/// @tparam Data Base mesh groups to check, for example `MeshData::FiniteVolume`.
+/// @tparam Connectivity Auxiliary adjacency groups to check, for example `AuxConnType::CellFaces`.
+/// @tparam Geometry Auxiliary metric groups to check, for example `AuxGeomType::WallDistance`.
+/// @tparam Compare When true, cross-checks related geometry and adjacency tables that agree by contract.
+/// @tparam Exec Kokkos execution space used to run the reduction kernels.
+/// @tparam Space Kokkos memory space of the input views; must be accessible from `Exec`.
+/// @param exec Execution-space instance running the checks. Finish writes submitted on other instances first.
+/// @param mesh Base mesh view; backing arrays must remain alive for the call.
+/// @param conn Auxiliary connectivity view for the same mesh (leave empty when `Connectivity` is `None`).
+/// @param geom Auxiliary geometry view for the same mesh (leave empty when `Geometry` is `None`).
+/// @param tolerance Thresholds for unit-normal length and metric comparisons.
+/// @return Local failure counts. If `shapes` is nonzero, no device kernels were launched.
+/// @details This call waits for all Kokkos reductions before returning (synchronous) and performs no
+/// MPI communication. Cross-table incidence checks run only after all earlier checks pass. Halo peer
+/// metadata, duplicate receive destinations, and element-specific topology have separate checks.
 ///
-/// Example for a mesh attached with the default MeshOptions:
+/// Example for a mesh attached with the default `MeshOptions`:
 /// @code
 /// const auto result = validation::validate<MeshData::FiniteVolume>(exec, storage.view());
 /// @endcode
-///
-/// This call performs no MPI communication. Halo peer metadata, repeated receive
-/// destinations and element-specific topology have separate checks.
 template <MeshData Data = MeshData::All, AuxConnType Connectivity = AuxConnType::None,
           AuxGeomType Geometry = AuxGeomType::None, bool Compare = false, class Exec, class Space>
 [[nodiscard]] Result validate(const Exec& exec, MeshView<Space> mesh, AuxConnectivityView<Space> conn = {},

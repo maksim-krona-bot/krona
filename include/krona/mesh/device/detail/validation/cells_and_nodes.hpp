@@ -5,16 +5,19 @@
 
 namespace krona::mesh::device::validation {
 
-/// @brief Checks one cell's selected geometry, including cells in the MPI halo.
-/// @tparam Data Base mesh groups. CellGeometry checks the centre and positive volume.
-/// @tparam Geometry Auxiliary geometry groups to check, including wall distance and second moments.
+/// @brief Checks selected geometry and auxiliary metrics for each cell, including MPI ghosts.
+/// @tparam Data Base mesh groups; `CellGeometry` checks finite centroids and positive volume.
+/// @tparam Geometry Auxiliary metric groups to check (`WallDistance`, `CellSecondMoments`).
 /// @tparam Space Kokkos memory space of the mesh and geometry views.
-/// Run over all local cells after checking that the selected arrays have the expected sizes.
+/// @details Run over `[0, n_cells)` after host shape validation succeeds.
 template <MeshData Data, AuxGeomType Geometry, class Space>
 struct ValidateCells {
-    MeshView<Space> mesh;
-    AuxGeometryView<Space> geometry;
+    MeshView<Space> mesh;             ///< Base mesh view supplying cell centroids and volumes.
+    AuxGeometryView<Space> geometry;  ///< Auxiliary geometry view supplying wall distances and second moments.
 
+    /// @brief Validates cell `c` across all selected cell-based data groups.
+    /// @param c Local cell index in `[0, n_cells)`.
+    /// @param bad Reduction counter incremented by `1` if any selected check fails for cell `c`.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t c, std::size_t& bad) const {
         bool valid = true;
         if constexpr (has(Data, MeshData::CellGeometry)) {
@@ -40,12 +43,16 @@ struct ValidateCells {
     }
 };
 
-/// @brief Checks that all three coordinates of a node are finite.
-/// @tparam Data Base mesh groups. This check runs when NodeCoordinates is selected.
+/// @brief Checks that all three Cartesian coordinates of each node are finite.
+/// @tparam Data Base mesh groups; checks run when `NodeCoordinates` is selected.
 /// @tparam Space Kokkos memory space of the mesh view.
 template <MeshData Data, class Space>
 struct ValidateNodes {
-    MeshView<Space> mesh;
+    MeshView<Space> mesh; ///< Base mesh view supplying node coordinate arrays.
+
+    /// @brief Validates coordinates for node `n`.
+    /// @param n Local node index in `[0, n_nodes)`.
+    /// @param bad Reduction counter incremented by `1` if any coordinate of node `n` is nonfinite.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t n, std::size_t& bad) const {
         if constexpr (has(Data, MeshData::NodeCoordinates))
             if (!detail::finite3(mesh.geometry.node_x(n), mesh.geometry.node_y(n), mesh.geometry.node_z(n)))

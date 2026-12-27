@@ -7,10 +7,15 @@ namespace krona::mesh::device::validation {
 
 namespace detail {
 
-/// @brief Looks for a local ID in one already checked adjacency row.
-/// @tparam Offsets Kokkos view storing row starts and the final offset.
-/// @tparam Values Kokkos view storing the local IDs.
-/// @tparam Id Type of the ID being looked up, usually LocalIndex.
+/// @brief Searches a validated CSR row for a specific local ID.
+/// @tparam Offsets Rank-one Kokkos view storing row starts and the final offset.
+/// @tparam Values Rank-one Kokkos view storing flattened local IDs.
+/// @tparam Id Type of the target ID, typically `LocalIndex`.
+/// @param offsets CSR row-offset view.
+/// @param values CSR flattened-value view.
+/// @param row Row index to search.
+/// @param id Local ID to look for inside row `row`.
+/// @return True when `id` appears at least once in row `row`.
 template <class Offsets, class Values, class Id>
 KOKKOS_INLINE_FUNCTION bool contains(Offsets offsets, Values values, std::size_t row, Id id) {
     for (std::size_t j = offsets(row); j < offsets(row + 1); ++j)
@@ -21,15 +26,19 @@ KOKKOS_INLINE_FUNCTION bool contains(Offsets offsets, Values values, std::size_t
 
 } // namespace detail
 
-/// @brief Checks that the selected tables agree on the faces, nodes and neighbours of a cell.
-/// @tparam Data Base mesh groups describing cell nodes or the cells on a face.
-/// @tparam Connectivity Auxiliary adjacency groups to compare with those base arrays.
+/// @brief Checks that selected tables agree on the faces, nodes, and neighbours of each owned cell.
+/// @tparam Data Base mesh groups supplying `CellNodes` or `FaceCells`.
+/// @tparam Connectivity Auxiliary adjacency groups cross-checked against the base arrays.
 /// @tparam Space Kokkos memory space of the mesh and connectivity views.
-/// Run over owned cells after validating the selected CSR tables and indices.
+/// @details Run over `[0, n_own)` after validating the selected CSR tables and index bounds.
 template <MeshData Data, AuxConnType Connectivity, class Space>
 struct ValidateCellIncidence {
-    MeshView<Space> mesh;
-    AuxConnectivityView<Space> conn;
+    MeshView<Space> mesh;            ///< Base mesh view supplying cell-node and face-cell connectivity.
+    AuxConnectivityView<Space> conn; ///< Auxiliary connectivity view supplying cell/node CSR tables.
+
+    /// @brief Checks cross-table incidence consistency for owned cell `cell`.
+    /// @param cell Owned cell index in `[0, n_own)`.
+    /// @param bad Reduction counter incremented by `1` if any incidence check fails.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell, std::size_t& bad) const {
         const auto& a = mesh.connectivity;
         bool valid = true;
@@ -117,15 +126,19 @@ struct ValidateCellIncidence {
     }
 };
 
-/// @brief Checks that the selected tables agree on which cells and nodes belong to a face.
-/// @tparam Data Base mesh groups giving the cells and nodes on a face and the nodes of each cell.
-/// @tparam Connectivity Auxiliary cell-to-face and node-to-face groups to compare, if selected.
+/// @brief Checks that selected tables agree on the cells and nodes belonging to each face.
+/// @tparam Data Base mesh groups supplying `FaceCells`, `FaceNodes`, or `CellNodes`.
+/// @tparam Connectivity Auxiliary `CellFaces` and `NodeFaces` groups to cross-check.
 /// @tparam Space Kokkos memory space of the mesh and connectivity views.
-/// Run over all local faces after validating the selected CSR tables and indices.
+/// @details Run over `[0, n_faces)` after validating the selected CSR tables and index bounds.
 template <MeshData Data, AuxConnType Connectivity, class Space>
 struct ValidateFaceIncidence {
-    MeshView<Space> mesh;
-    AuxConnectivityView<Space> conn;
+    MeshView<Space> mesh;            ///< Base mesh view supplying face-cell, face-node, and cell-node tables.
+    AuxConnectivityView<Space> conn; ///< Auxiliary connectivity view supplying cell-to-face and node-to-face tables.
+
+    /// @brief Checks cross-table incidence consistency for local face `face`.
+    /// @param face Local face index in `[0, n_faces)`.
+    /// @param bad Reduction counter incremented by `1` if any incidence check fails.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t face, std::size_t& bad) const {
         const auto& a = mesh.connectivity;
         bool valid = true;
@@ -170,15 +183,19 @@ struct ValidateFaceIncidence {
     }
 };
 
-/// @brief Checks that the cells and faces listed for a node actually use it.
-/// @tparam Data Base mesh groups giving the nodes of each cell or face.
-/// @tparam Connectivity Auxiliary node-to-cell and node-to-face groups to check.
+/// @brief Checks that the cells and faces listed for each owned-used node actually reference it.
+/// @tparam Data Base mesh groups supplying `CellNodes` or `FaceNodes`.
+/// @tparam Connectivity Auxiliary `NodeCells` and `NodeFaces` groups to check.
 /// @tparam Space Kokkos memory space of the mesh and connectivity views.
-/// Run over nodes used by owned cells after validating the selected CSR tables and indices.
+/// @details Run over `[0, n_nodes_own)` after validating the selected CSR tables and index bounds.
 template <MeshData Data, AuxConnType Connectivity, class Space>
 struct ValidateNodeIncidence {
-    MeshView<Space> mesh;
-    AuxConnectivityView<Space> conn;
+    MeshView<Space> mesh;            ///< Base mesh view supplying cell-node and face-node tables.
+    AuxConnectivityView<Space> conn; ///< Auxiliary connectivity view supplying node-to-cell and node-to-face tables.
+
+    /// @brief Checks cross-table incidence consistency for owned-used node `node`.
+    /// @param node Owned-used node index in `[0, n_nodes_own)`.
+    /// @param bad Reduction counter incremented by `1` if any incidence check fails.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t node, std::size_t& bad) const {
         const auto& a = mesh.connectivity;
         bool valid = true;

@@ -5,18 +5,21 @@
 
 namespace krona::mesh::device::validation {
 
-/// @brief Checks one face's cell links, geometry and auxiliary metrics.
-/// @tparam Data Base mesh groups to read, such as FaceCells and FaceGeometry.
-/// @tparam Geometry Auxiliary metric groups to read, such as FaceNormalDistance.
-/// @tparam Compare Also compare related values when the selected groups supply them.
+/// @brief Checks cell links, base geometry, and auxiliary metrics for each local face.
+/// @tparam Data Base mesh groups to read, such as `FaceCells`, `CellGeometry`, and `FaceGeometry`.
+/// @tparam Geometry Auxiliary metric groups to read, such as `FaceNormalDistance`.
+/// @tparam Compare When true, cross-checks reciprocals, `area / dn`, and metrics rebuilt from centroids.
 /// @tparam Space Kokkos memory space of the mesh and geometry views.
-/// Run over all local faces after checking that the selected arrays have the expected sizes.
+/// @details Run over `[0, n_faces)` after host shape validation succeeds.
 template <MeshData Data, AuxGeomType Geometry, bool Compare, class Space>
 struct ValidateFaces {
-    MeshView<Space> mesh;
-    AuxGeometryView<Space> geometry;
-    Tolerance tolerance;
+    MeshView<Space> mesh;            ///< Base mesh view supplying face links, centroids, normals, and areas.
+    AuxGeometryView<Space> geometry; ///< Auxiliary geometry view supplying cached face metrics.
+    Tolerance tolerance;             ///< Relative and normal-length tolerances for metric checks.
 
+    /// @brief Validates face `f` across all selected face-based data groups.
+    /// @param f Local face index in `[0, n_faces)`.
+    /// @param bad Reduction counter incremented by `1` if any selected check fails for face `f`.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t f, std::size_t& bad) const {
         const auto& s = mesh.sizes;
 

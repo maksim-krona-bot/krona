@@ -7,28 +7,30 @@
 
 namespace krona::mesh::device {
 
-/// @brief Makes precomputed adjacency tables available to kernels.
-/// Borrows the host arrays in Kokkos::HostSpace and owns copies in other memory spaces.
-/// @tparam Exec Kokkos execution space for transfers. Exec::memory_space determines
-/// where the arrays live. Defaults to the KRONA backend selected in CMake.
+/// @brief Makes precomputed adjacency tables available to Kokkos kernels.
+/// @tparam Exec Kokkos execution space used for allocations and uploads. `Exec::memory_space`
+/// decides whether arrays are borrowed or copied. Defaults to `execution::ExecutionSpace`.
+/// @details Borrows host vectors directly in `Kokkos::HostSpace` and owns copies in all other
+/// memory spaces.
 template <class Exec = execution::ExecutionSpace>
 class AuxConnectivityStorage {
 public:
-    using memory_space = typename Exec::memory_space;
-    using buffer_type = detail::AuxConnectivityArrays<memory_space, true>;
-    using view_type = AuxConnectivityView<memory_space>;
-    static constexpr bool borrows_host = detail::ArrayTransfer<Exec>::borrows_host;
+    using memory_space = typename Exec::memory_space;                               ///< Memory space where attached arrays reside.
+    using buffer_type = detail::AuxConnectivityArrays<memory_space, true>;          ///< Managed buffer bundle (empty on `Kokkos::HostSpace`).
+    using view_type = AuxConnectivityView<memory_space>;                            ///< Non-owning read-only descriptor returned by `view()`.
+    static constexpr bool borrows_host = detail::ArrayTransfer<Exec>::borrows_host; ///< True when views alias `host::MeshAuxConnectivity` directly.
 
-    /// @brief Attaches all groups marked ready in the source cache.
-    /// @param source Precomputed host connectivity. Borrowed arrays must outlive their users.
-    /// @param exec Execution-space instance used for transfers, which finish before return.
+    /// @brief Attaches every connectivity group marked ready in the source cache.
+    /// @param source Precomputed host connectivity cache. Borrowed vectors must outlive their users.
+    /// @param exec Execution-space instance used for uploads, which finish before return.
     explicit AuxConnectivityStorage(const host::MeshAuxConnectivity& source, Exec exec = {})
         : AuxConnectivityStorage(source, source.active_mask, exec) {}
 
-    /// @brief Attaches a subset of the precomputed connectivity.
-    /// @param source Precomputed host connectivity. Borrowed arrays must outlive their users.
-    /// @param requested Groups to attach. Each must be present in source.active_mask.
-    /// @param exec Execution-space instance used for transfers, which finish before return.
+    /// @brief Attaches a selected subset of precomputed connectivity groups.
+    /// @param source Precomputed host connectivity cache. Borrowed vectors must outlive their users.
+    /// @param requested Connectivity groups to attach; each must be present in `source.active_mask`.
+    /// @param exec Execution-space instance used for uploads, which finish before return.
+    /// @details Failures pass through `mpi::guarded`, and queued copies are drained before unwinding.
     AuxConnectivityStorage(const host::MeshAuxConnectivity& source, AuxConnType requested, Exec exec = {}) {
         mpi::guarded([&] {
             validate(source, requested);
@@ -84,7 +86,7 @@ public:
         });
     }
 
-    // Temporary host caches would leave CPU views dangling.
+    // Reject temporary host caches (which would dangle on HostSpace) and forbid copy/move.
     AuxConnectivityStorage(host::MeshAuxConnectivity&&, Exec = {}) = delete;
     AuxConnectivityStorage(const host::MeshAuxConnectivity&&, Exec = {}) = delete;
     AuxConnectivityStorage(host::MeshAuxConnectivity&&, AuxConnType, Exec = {}) = delete;
@@ -94,22 +96,28 @@ public:
     AuxConnectivityStorage(AuxConnectivityStorage&&) = delete;
     AuxConnectivityStorage& operator=(AuxConnectivityStorage&&) = delete;
 
-    /// @brief Borrows ready read-only descriptors; backing storage must remain alive.
+    /// @brief Returns a non-owning read-only descriptor for the attached connectivity arrays.
+    /// @return Copy of the descriptor; this storage object and any borrowed vectors must stay alive.
     [[nodiscard]] view_type view() const& noexcept { return view_; }
     view_type view() const&& = delete;
 
 private:
-    // These managed descriptors remain empty on HostSpace.
-    buffer_type buffers_;
-    view_type view_;
+    // Owned buffers stay empty on HostSpace, where view_ aliases source vectors directly.
+    buffer_type buffers_; ///< Managed device buffers holding copied connectivity arrays.
+    view_type view_;      ///< Read-only descriptor exposed to kernels via `view()`.
 
-    /// @brief Checks whether a mask contains every requested group.
+    /// @brief Checks whether a connectivity bitmask contains every requested flag.
+    /// @param mask Available connectivity flags.
+    /// @param flags Required connectivity flags.
+    /// @return True when all bits in `flags` are set in `mask`.
     [[nodiscard]] static bool has(AuxConnType mask, AuxConnType flags) noexcept {
         const std::uint64_t bits = static_cast<std::uint64_t>(flags);
         return (static_cast<std::uint64_t>(mask) & bits) == bits;
     }
 
-    /// @brief Checks readiness, counts and selected array shapes before attachment.
+    /// @brief Checks Kokkos readiness, flag validity, counts, and selected CSR shapes before attaching.
+    /// @param source Host connectivity cache being attached.
+    /// @param requested Subset of groups requested by the caller.
     static void validate(const host::MeshAuxConnectivity& source, AuxConnType requested) {
         execution::require_kokkos();
         mpi::require(
@@ -139,28 +147,30 @@ private:
     }
 };
 
-/// @brief Makes precomputed face metrics and cell wall distances available to kernels.
-/// Borrows the host arrays in Kokkos::HostSpace and owns copies in other memory spaces.
-/// @tparam Exec Kokkos execution space for transfers. Exec::memory_space determines
-/// where the arrays live. Defaults to the KRONA backend selected in CMake.
+/// @brief Makes precomputed face metrics, wall distances, and cell moments available to Kokkos kernels.
+/// @tparam Exec Kokkos execution space used for allocations and uploads. `Exec::memory_space`
+/// decides whether arrays are borrowed or copied. Defaults to `execution::ExecutionSpace`.
+/// @details Borrows host vectors directly in `Kokkos::HostSpace` and owns copies in all other
+/// memory spaces.
 template <class Exec = execution::ExecutionSpace>
 class AuxGeometryStorage {
 public:
-    using memory_space = typename Exec::memory_space;
-    using buffer_type = detail::AuxGeometryArrays<memory_space, true>;
-    using view_type = AuxGeometryView<memory_space>;
-    static constexpr bool borrows_host = detail::ArrayTransfer<Exec>::borrows_host;
+    using memory_space = typename Exec::memory_space;                               ///< Memory space where attached arrays reside.
+    using buffer_type = detail::AuxGeometryArrays<memory_space, true>;              ///< Managed buffer bundle (empty on `Kokkos::HostSpace`).
+    using view_type = AuxGeometryView<memory_space>;                                ///< Non-owning read-only descriptor returned by `view()`.
+    static constexpr bool borrows_host = detail::ArrayTransfer<Exec>::borrows_host; ///< True when views alias `host::MeshAuxGeometry` directly.
 
-    /// @brief Attaches all groups marked ready in the source cache.
-    /// @param source Precomputed host geometry. Borrowed arrays must outlive their users.
-    /// @param exec Execution-space instance used for transfers, which finish before return.
+    /// @brief Attaches every geometry group marked ready in the source cache.
+    /// @param source Precomputed host geometry cache. Borrowed vectors must outlive their users.
+    /// @param exec Execution-space instance used for uploads, which finish before return.
     explicit AuxGeometryStorage(const host::MeshAuxGeometry& source, Exec exec = {})
         : AuxGeometryStorage(source, source.active_mask, exec) {}
 
-    /// @brief Attaches a subset of the precomputed geometry.
-    /// @param source Precomputed host geometry. Borrowed arrays must outlive their users.
-    /// @param requested Groups to attach. Each must be present in source.active_mask.
-    /// @param exec Execution-space instance used for transfers, which finish before return.
+    /// @brief Attaches a selected subset of precomputed geometry groups.
+    /// @param source Precomputed host geometry cache. Borrowed vectors must outlive their users.
+    /// @param requested Geometry groups to attach; each must be present in `source.active_mask`.
+    /// @param exec Execution-space instance used for uploads, which finish before return.
+    /// @details Failures pass through `mpi::guarded`, and queued copies are drained before unwinding.
     AuxGeometryStorage(const host::MeshAuxGeometry& source, AuxGeomType requested, Exec exec = {}) {
         mpi::guarded([&] {
             validate(source, requested);
@@ -240,7 +250,7 @@ public:
         });
     }
 
-    // Temporary host caches would leave CPU views dangling.
+    // Reject temporary host caches (which would dangle on HostSpace) and forbid copy/move.
     AuxGeometryStorage(host::MeshAuxGeometry&&, Exec = {}) = delete;
     AuxGeometryStorage(const host::MeshAuxGeometry&&, Exec = {}) = delete;
     AuxGeometryStorage(host::MeshAuxGeometry&&, AuxGeomType, Exec = {}) = delete;
@@ -250,22 +260,28 @@ public:
     AuxGeometryStorage(AuxGeometryStorage&&) = delete;
     AuxGeometryStorage& operator=(AuxGeometryStorage&&) = delete;
 
-    /// @brief Borrows ready read-only descriptors; backing storage must remain alive.
+    /// @brief Returns a non-owning read-only descriptor for the attached geometry arrays.
+    /// @return Copy of the descriptor; this storage object and any borrowed vectors must stay alive.
     [[nodiscard]] view_type view() const& noexcept { return view_; }
     view_type view() const&& = delete;
 
 private:
-    // These managed descriptors remain empty on HostSpace.
-    buffer_type buffers_;
-    view_type view_;
+    // Owned buffers stay empty on HostSpace, where view_ aliases source vectors directly.
+    buffer_type buffers_; ///< Managed device buffers holding copied geometry arrays.
+    view_type view_;      ///< Read-only descriptor exposed to kernels via `view()`.
 
-    /// @brief Checks whether a mask contains every requested group.
+    /// @brief Checks whether a geometry bitmask contains every requested flag.
+    /// @param mask Available geometry flags.
+    /// @param flags Required geometry flags.
+    /// @return True when all bits in `flags` are set in `mask`.
     [[nodiscard]] static bool has(AuxGeomType mask, AuxGeomType flags) noexcept {
         const std::uint64_t bits = static_cast<std::uint64_t>(flags);
         return (static_cast<std::uint64_t>(mask) & bits) == bits;
     }
 
-    /// @brief Checks readiness, counts and selected array shapes before attachment.
+    /// @brief Checks Kokkos readiness, flag validity, counts, and selected array sizes before attaching.
+    /// @param source Host geometry cache being attached.
+    /// @param requested Subset of groups requested by the caller.
     static void validate(const host::MeshAuxGeometry& source, AuxGeomType requested) {
         execution::require_kokkos();
         mpi::require(

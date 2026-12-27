@@ -7,27 +7,38 @@ namespace krona::mesh::device::validation {
 
 namespace detail {
 
-/// @brief Checks the array length and whether a nonempty view has a data pointer.
-/// @tparam View Type of the Kokkos array view being checked.
+/// @brief Checks that a rank-one view has the expected length and a non-null pointer when nonempty.
+/// @tparam View Kokkos rank-one view type being checked.
+/// @param v View descriptor to validate.
+/// @param count Expected number of entries in `v`.
+/// @return True when `v.extent(0) == count` and either `count == 0` or `v.data() != nullptr`.
 template <class View>
 bool shape(View v, std::size_t count) {
     return v.extent(0) == count && (count == 0 || v.data() != nullptr);
 }
 
-/// @brief Checks that a CSR table has one offset per row plus a final offset.
-/// @tparam Offsets Kokkos view containing the row offsets.
-/// @tparam Values Kokkos view containing the local IDs in those rows.
+/// @brief Checks that a CSR table has `rows + 1` offsets and a valid value pointer when nonempty.
+/// @tparam Offsets Kokkos rank-one view holding CSR row offsets.
+/// @tparam Values Kokkos rank-one view holding flattened CSR entries.
+/// @param offsets Row-offset view to check.
+/// @param values Flattened-entry view to check.
+/// @param rows Number of CSR rows represented by the table.
+/// @return True when `rows` does not overflow `rows + 1`, `offsets` matches `rows + 1`, and `values` is valid.
 template <class Offsets, class Values>
 bool csr_shape(Offsets offsets, Values values, std::size_t rows) {
     return rows != std::numeric_limits<std::size_t>::max() && shape(offsets, rows + 1) &&
            (values.extent(0) == 0 || values.data() != nullptr);
 }
 
-/// @brief Checks on the host that selected arrays are present and have the expected sizes.
+/// @brief Validates on the host that all selected groups are present with matching counts and shapes.
 /// @tparam Data Base mesh groups to check.
 /// @tparam Connectivity Auxiliary adjacency groups to check.
 /// @tparam Geometry Auxiliary metric groups to check.
 /// @tparam Space Kokkos memory space of all three views.
+/// @param mesh Base mesh view to check.
+/// @param conn Auxiliary connectivity view to check.
+/// @param geom Auxiliary geometry view to check.
+/// @return Number of failed descriptor, availability, count, or shape checks (`0` means safe to launch kernels).
 template <MeshData Data, AuxConnType Connectivity, AuxGeomType Geometry, class Space>
 std::size_t check_shapes(MeshView<Space> mesh, AuxConnectivityView<Space> conn, AuxGeometryView<Space> geom) {
     static_assert((static_cast<std::uint64_t>(Data) & ~static_cast<std::uint64_t>(MeshData::All)) == 0);

@@ -4,7 +4,7 @@
 #include <krona/transport/diffusion/isotropic.hpp>
 #include <krona/transport/scalar/diffusion/stencil_data.hpp>
 #include <krona/transport/scalar/status.hpp>
-#include <krona/transport/scalar/diffusion/detail/correction.hpp>
+#include <krona/transport/detail/correction.hpp>
 
 #include <type_traits>
 
@@ -56,7 +56,7 @@ KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const InteriorMetrics<Re
         flags.set(scalar::detail::BadDiffusion); return {};
     }
     Real constant = 0;
-    if constexpr (detail::corrected<Correction>) {
+    if constexpr (transport::detail::corrected<Correction>) {
         if (!(c.owner_weight >= Real{0} && c.owner_weight <= Real{1})) {
             flags.set(scalar::detail::BadCorrection);
             return {};
@@ -91,7 +91,7 @@ KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const InteriorMetrics<Re
 template<class Real, class Space, class Law, class Correction, class Flags>
 KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const StencilData<Space>& data, LocalIndex face,
                                                         const Law& law, const Correction& correction, Flags flags, Real time) {
-    const auto metrics = data.template interior<Real, detail::corrected<Correction>>(face, time);
+    const auto metrics = data.template interior<Real, transport::detail::corrected<Correction>>(face, time);
     return interior_flux(metrics, law, correction, flags);
 }
 

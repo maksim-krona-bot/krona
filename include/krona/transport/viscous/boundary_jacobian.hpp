@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/transport/detail/flux_difference.hpp>
+#include <krona/transport/compressible/detail/flux_difference.hpp>
 #include <krona/transport/viscous/detail/boundary_face.hpp>
 #include <krona/transport/viscous/detail/linearization.hpp>
 
@@ -66,10 +66,10 @@ struct FiniteDifferenceBoundary {
             return {result.value, result.valid()};
         };
 
-        const auto point = transport::detail::primitive_array(input.owner);
+        const auto point = compressible::detail::primitive_array(input.owner);
         const auto base = detail::outward_flux(input.face.data);
         if (!base.valid()) return {};
-        const auto reference = transport::detail::flux_array(base.value);
+        const auto reference = compressible::detail::flux_array(base.value);
         const R speed = model.thermodynamic(input.owner).sound_speed;
         if (!detail::positive(speed)) return {};
 
@@ -78,7 +78,7 @@ struct FiniteDifferenceBoundary {
         for (std::size_t column = 0; column < 5; ++column) {
             R scale = Kokkos::abs(point[column]);
             if (column > 0 && column < 4) scale = Kokkos::max(scale, speed);
-            if (!transport::detail::differentiate_flux_column(flux, point, reference, column,
+            if (!compressible::detail::differentiate_flux_column(flux, point, reference, column,
                                                                relative_step * scale, primitive)) return {};
         }
 

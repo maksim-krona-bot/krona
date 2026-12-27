@@ -4,7 +4,7 @@
 #include <krona/numerics/riemann/detail/validation.hpp>
 #include <krona/transport/euler/boundary.hpp>
 #include <krona/transport/euler/state.hpp>
-#include <krona/transport/detail/flux_difference.hpp>
+#include <krona/transport/compressible/detail/flux_difference.hpp>
 #include <Kokkos_MathematicalFunctions.hpp>
 
 namespace krona::transport::euler {
@@ -69,17 +69,17 @@ struct FiniteDifferenceBoundary {
         };
 
         // Perturb the trace while holding its reconstruction increment fixed.
-        const auto point = transport::detail::primitive_array(states.trace);
+        const auto point = compressible::detail::primitive_array(states.trace);
         const auto base = flux(point);
         if (!base.valid()) return {};
         
-        const auto reference = transport::detail::flux_array(base.flux);
+        const auto reference = compressible::detail::flux_array(base.flux);
         const R relative_step = Kokkos::cbrt(Kokkos::epsilon_v<R>);
         math::Matrix5<R> trace_jacobian;
         for (std::size_t column = 0; column < 5; ++column) {
             R scale = Kokkos::abs(point[column]);
             if (column > 0 && column < 4) scale = Kokkos::max(scale, states.cell.sound_speed);
-            if (!transport::detail::differentiate_flux_column(flux, point, reference, column, relative_step * scale, trace_jacobian))
+            if (!compressible::detail::differentiate_flux_column(flux, point, reference, column, relative_step * scale, trace_jacobian))
                 return {};
         }
 

@@ -223,7 +223,7 @@ void extrapolate_inlet_pressure_async(
         mpi::require(boundary.execution_space() == exec,
                      "Incompressible pressure boundary: boundary execution instance mismatch");
         mpi::require(std::isfinite(time), "Incompressible pressure boundary: time must be finite");
-        scalar::detail::validate_output<Exec>(pressure, boundary.required_field_size());
+        transport::detail::validate_output<Exec>(pressure, boundary.required_field_size());
         const auto owned = boundary.layout().owned_cells();
         detail::validate_gradients<Exec>(grad_p, owned);
 

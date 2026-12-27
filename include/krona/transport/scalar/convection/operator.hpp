@@ -1,5 +1,7 @@
 #pragma once
 
+#include <krona/transport/assembly/validation.hpp>
+
 #include <krona/boundary/scalar/manager.hpp>
 #include <krona/transport/scalar/convection/detail/kernels.hpp>
 #include <krona/transport/scalar/convection/detail/validation.hpp>
@@ -167,7 +169,7 @@ public:
                             Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
-            detail::validate_residual<Exec>(field, output, cell_count(), owned_rows());
+            assembly::validate_residual<Exec>(field, output, cell_count(), owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_residual(field, output, flags, all_inner_faces(), flux, reconstruction, time);
             submit_boundary_residual(field, output, boundary, flags, flux, reconstruction, inflow, time);
@@ -191,10 +193,10 @@ public:
     void add_inner_residual_async(Field field, Output output, Status& status, FaceRange faces,
                                   Flux flux, Reconstruction reconstruction = {}, Real time = 0) const {
         mpi::guarded([&] {
-            faces = detail::checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
+            faces = checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             detail::validate_time(time);
             detail::validate_providers(plan_, flux, reconstruction, false);
-            detail::validate_residual<Exec>(field, output, cell_count(), owned_rows());
+            assembly::validate_residual<Exec>(field, output, cell_count(), owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end)
                 return;
@@ -225,7 +227,7 @@ public:
                                      Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
-            detail::validate_residual<Exec>(field, output, owned_rows(), owned_rows());
+            assembly::validate_residual<Exec>(field, output, owned_rows(), owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_residual(field, output, boundary, flags, flux, reconstruction, inflow, time);
         });
@@ -250,7 +252,7 @@ public:
                               Reconstruction reconstruction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
-            scalar::detail::validate_output<Exec>(output, owned_rows());
+            transport::detail::validate_output<Exec>(output, owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_correction(output, flags, all_inner_faces(), flux, reconstruction, time);
             submit_boundary_correction(output, boundary, flags, flux, reconstruction, time);
@@ -272,10 +274,10 @@ public:
     void add_inner_correction_async(Output output, Status& status, FaceRange faces, Flux flux,
                                     Reconstruction reconstruction, Real time = 0) const {
         mpi::guarded([&] {
-            faces = detail::checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
+            faces = checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             detail::validate_time(time);
             detail::validate_providers(plan_, flux, reconstruction, false);
-            scalar::detail::validate_output<Exec>(output, owned_rows());
+            transport::detail::validate_output<Exec>(output, owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end)
                 return;
@@ -300,7 +302,7 @@ public:
                                        Flux flux, Reconstruction reconstruction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time);
-            scalar::detail::validate_output<Exec>(output, owned_rows());
+            transport::detail::validate_output<Exec>(output, owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_correction(output, boundary, flags, flux, reconstruction, time);
         });
@@ -336,7 +338,7 @@ private:
                           Reconstruction reconstruction, const Inflow& inflow, Real time) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time, AddRhs);
-            detail::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
+            assembly::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_system<AddRhs>(target, flags, all_inner_faces(), flux, reconstruction, time);
             submit_boundary_system<AddRhs>(target, boundary, flags, flux, reconstruction, inflow, time);
@@ -360,10 +362,10 @@ private:
                                 Reconstruction reconstruction, Real time) const {
         mpi::guarded([&] {
             const auto sizes = plan_.mesh_view().sizes;
-            faces = detail::checked_inner_range(faces, sizes.n_inner_faces);
+            faces = checked_inner_range(faces, sizes.n_inner_faces);
             detail::validate_time(time);
             detail::validate_providers(plan_, flux, reconstruction, false, AddRhs);
-            detail::validate_system<Exec, AddRhs>(target, sizes);
+            assembly::validate_system<Exec, AddRhs>(target, sizes);
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end)
                 return;
@@ -392,7 +394,7 @@ private:
                                    Reconstruction reconstruction, const Inflow& inflow, Real time) const {
         mpi::guarded([&] {
             validate_inputs(boundary, flux, reconstruction, time, AddRhs);
-            detail::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
+            assembly::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_system<AddRhs>(target, boundary, flags, flux, reconstruction, inflow, time);
         });

@@ -1,13 +1,12 @@
 #pragma once
 
 #include <krona/fields/pack.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/component_pack.hpp>
 
-#include <array>
 #include <type_traits>
 #include <utility>
 
-namespace krona::transport::scalar::detail {
+namespace krona::transport::balance::detail {
 
 /// @brief Integrates one source sample into several component views in a single cell pass.
 /// @tparam Real Arithmetic type for source densities and cell volumes.
@@ -93,23 +92,14 @@ struct AddComponentSources {
 template<class Real, auto InvalidSource, class Exec, class Volumes, class... Components, class Source, class Flags>
 void add_component_sources(const Exec& exec, Volumes volumes, std::size_t owned,
                            fields::ComponentPack<Components...> output, Source source, Flags flags) {
-    using Pack = decltype(output);
     using Range = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
-    static_assert(Kokkos::SpaceAccessibility<Exec, typename Pack::memory_space>::accessible);
     static_assert((std::is_floating_point_v<typename Components::value_type> && ...));
-    static_assert((!std::is_const_v<typename Components::value_type> && ...));
-    mpi::require(output.size() >= owned, "Transport source: undersized component pack");
+    transport::detail::validate_component_storage<Exec, true>(output, owned);
     if (owned == 0) return;
-    const auto pointers = [&]<std::size_t... C>(std::index_sequence<C...>) {
-        return std::array<const void*, sizeof...(C)>{output.template component<C>().data()...};
-    }(std::index_sequence_for<Components...>{});
-    for (std::size_t a = 0; a < pointers.size(); ++a)
-        for (std::size_t b = a + 1; b < pointers.size(); ++b)
-            mpi::require(pointers[a] != pointers[b], "Transport source: duplicate residual components");
     mpi::guarded([&] {
         Kokkos::parallel_for("transport/add_component_sources", Range(exec, 0, owned),
-            AddComponentSources<Real, InvalidSource, Volumes, Pack, Source, Flags>{volumes, output, source, flags});
+            AddComponentSources<Real, InvalidSource, Volumes, decltype(output), Source, Flags>{volumes, output, source, flags});
     });
 }
 
-} // namespace krona::transport::scalar::detail
+} // namespace krona::transport::balance::detail

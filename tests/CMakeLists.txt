@@ -28,6 +28,7 @@ add_subdirectory(boundary/scalar)
 add_subdirectory(boundary/physical)
 
 add_subdirectory(transport/properties)
+add_subdirectory(transport/balance)
 add_subdirectory(transport/scalar)
 add_subdirectory(transport/euler)
 add_subdirectory(transport/viscous)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <krona/transport/transient/history.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 
 #include <utility>
 
@@ -24,24 +25,7 @@ struct PhysicalDiagonal {
     }
 };
 
-/// @brief Adds a contribution to storage owned by this work item.
-/// An invalid contribution or sum sets BadSystem and leaves this entry as it was.
-/// @tparam Value Scalar type of the destination.
-/// @tparam Real Arithmetic type of the contribution.
-/// @tparam Flags Writable view of the batch diagnostics.
-/// @param destination Matrix coefficient, RHS component or residual component to increment.
-/// @param increment Contribution before conversion to destination precision.
-/// @param flags Flags for the open batch.
-template<class Value, class Real, class Flags>
-KOKKOS_INLINE_FUNCTION void add_checked(Value& destination, Real increment, Flags flags) {
-    const auto value = static_cast<Value>(increment);
-    const Value result = destination + value;
-    if (!Kokkos::isfinite(increment) || !Kokkos::isfinite(value) || !Kokkos::isfinite(result)) {
-        flags.set(Diagnostic::BadSystem);
-        return;
-    }
-    destination = result;
-}
+using transport::detail::add_checked;
 
 /// @brief Adds a positive coefficient times identity to one diagonal entry or block.
 /// @tparam Real Arithmetic type of the coefficient.

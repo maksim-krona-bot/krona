@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/checked_add.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>
@@ -44,14 +44,14 @@ struct AddRows {
             const bool owner = data.face_owner(f) == cell;
             const auto entry = owner ? target.entries.owner_entries(f) : target.entries.neighbour_entries(f);
             // The shared conductance adds to the diagonal and subtracts from the opposite cell entry.
-            scalar::detail::add_checked(target.values, entry, -a, flags);
+            transport::detail::add_checked(target.values, entry, -a, flags);
             diagonal += a;
-            if constexpr (AddRhs && corrected<Correction>)
+            if constexpr (AddRhs && transport::detail::corrected<Correction>)
                 explicit_rhs += owner ? -flux.constant : flux.constant;
         }
-        scalar::detail::add_checked(target.values, target.entries.diagonal(i), diagonal, flags);
-        if constexpr (AddRhs && corrected<Correction>)
-            scalar::detail::add_checked(target.rhs, i, explicit_rhs, flags);
+        transport::detail::add_checked(target.values, target.entries.diagonal(i), diagonal, flags);
+        if constexpr (AddRhs && transport::detail::corrected<Correction>)
+            transport::detail::add_checked(target.rhs, i, explicit_rhs, flags);
     }
 };
 
@@ -84,9 +84,9 @@ struct AddBoundary {
             flags.set(scalar::detail::BadSystem); return;
         }
         const std::size_t i = static_cast<std::size_t>(c.owner);
-        scalar::detail::atomic_add_checked(target.values, target.entries.diagonal(i), flux.owner, flags);
+        transport::detail::atomic_add_checked(target.values, target.entries.diagonal(i), flux.owner, flags);
         if constexpr (AddRhs)
-            scalar::detail::atomic_add_checked(target.rhs, i, -flux.constant, flags);
+            transport::detail::atomic_add_checked(target.rhs, i, -flux.constant, flags);
     }
 };
 

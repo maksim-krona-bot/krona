@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/checked_add.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 #include <krona/boundary/geometry_view.hpp>
 #include <krona/transport/scalar/convection/detail/integration.hpp>
 #include <krona/transport/scalar/convection/detail/stencil_data.hpp>
@@ -52,7 +52,7 @@ struct ResidualRows {
             });
         }
 
-        scalar::detail::add_checked(output, i, residual, flags);
+        transport::detail::add_checked(output, i, residual, flags);
     }
 };
 
@@ -92,7 +92,7 @@ struct ResidualBoundary {
             const Real value = m > Real{0}
                 ? static_cast<Real>(field(i)) + boundary_increment<Real>(reconstruction, sample, flags, point)
                 : inflow_value<Real>(inflow, sample, condition, m, flags);
-            scalar::detail::atomic_add_checked(output, i, -m * value, flags);
+            transport::detail::atomic_add_checked(output, i, -m * value, flags);
         });
     }
 };

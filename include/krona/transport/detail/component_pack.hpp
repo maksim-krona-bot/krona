@@ -1,6 +1,5 @@
 #pragma once
 
-#include <krona/flow/primitive.hpp>
 #include <krona/mpi/error.hpp>
 
 #include <Kokkos_Core.hpp>
@@ -10,19 +9,6 @@
 #include <utility>
 
 namespace krona::transport::detail {
-
-/// @brief Reads the p,u,v,w,T layout shared by compressible operators.
-/// @tparam R Target floating-point type for the returned state.
-/// @tparam Pack Readable five-component pack supporting operator()(cell, component).
-/// @param values Pack containing primitive variables in (p, u, v, w, T) order.
-/// @param cell Local cell or extended-field index.
-/// @return flow::Primitive<R, true> loaded from values at cell.
-template<class R, class Pack>
-KOKKOS_INLINE_FUNCTION flow::Primitive<R, true> read_primitive(const Pack& values, std::size_t cell) {
-    return {static_cast<R>(values(cell, 0)),
-        {static_cast<R>(values(cell, 1)), static_cast<R>(values(cell, 2)), static_cast<R>(values(cell, 3))},
-        static_cast<R>(values(cell, 4))};
-}
 
 /// @brief Collects the base data pointers of each component view in a pack.
 /// @tparam Pack Pack exposing component<C>().data().
@@ -45,24 +31,16 @@ void validate_components(const Pack& pack, std::size_t count, std::index_sequenc
     mpi::require(count == 0 || valid, "Transport: invalid component storage");
 }
 
-/// @brief Checks field access on the selected device and validates visible storage descriptors.
-/// @tparam Exec Execution space that will access the pack.
-/// @tparam Components Expected number of components in Pack.
-/// @tparam Write True to enforce writability and distinct component pointers.
-/// @tparam Pack Field pack type to validate.
-/// @param pack Pack whose size, accessibility and component pointers are checked.
-/// @param count Minimum required entry count.
-template<class Exec, int Components, bool Write, class Pack>
-void validate_pack(const Pack& pack, std::size_t count) {
-    static_assert(Pack::components == Components);
+/// @brief Checks a pack whose components may be accessed independently in their original types.
+/// @tparam Exec Execution space used to access the components.
+/// @tparam Write True for distinct writable destinations.
+/// @tparam Pack Borrowed field pack with compile-time component access.
+/// @param pack Component descriptors to validate.
+/// @param count Number of local entries used from every component.
+template<class Exec, bool Write, class Pack>
+void validate_component_storage(const Pack& pack, std::size_t count) {
     static_assert(Kokkos::SpaceAccessibility<Exec, typename Pack::memory_space>::accessible);
-    static_assert(std::is_floating_point_v<std::remove_const_t<typename Pack::value_type>>);
-    if constexpr (Write) {
-        static_assert(!std::is_const_v<typename Pack::value_type>);
-        if constexpr (requires { Pack::writable; })
-            static_assert(Pack::writable, "Transport: residual access requires a homogeneous writable pack");
-    }
-
+    if constexpr (Write) static_assert(!std::is_const_v<typename Pack::value_type>);
     mpi::require(pack.size() >= count, "Transport: undersized component pack");
     if constexpr (requires { pack.template component<0>(); }) {
         constexpr auto indices = std::make_index_sequence<Pack::components>{};
@@ -74,6 +52,26 @@ void validate_pack(const Pack& pack, std::size_t count) {
                     mpi::require(count == 0 || pointers[a] != pointers[b], "Transport: duplicate residual components");
         }
     }
+}
+
+/// @brief Checks field access on the selected device and validates visible storage descriptors.
+/// @tparam Exec Execution space that will access the pack.
+/// @tparam Components Expected number of components in Pack.
+/// @tparam Write True to enforce writability and distinct component pointers.
+/// @tparam Pack Field pack type to validate.
+/// @param pack Pack whose size, accessibility and component pointers are checked.
+/// @param count Minimum required entry count.
+template<class Exec, std::size_t Components, bool Write, class Pack>
+void validate_pack(const Pack& pack, std::size_t count) {
+    static_assert(Pack::components == Components);
+    static_assert(std::is_floating_point_v<std::remove_const_t<typename Pack::value_type>>);
+    if constexpr (Write) {
+        static_assert(!std::is_const_v<typename Pack::value_type>);
+        if constexpr (requires { Pack::writable; })
+            static_assert(Pack::writable, "Transport: residual access requires a homogeneous writable pack");
+    }
+
+    validate_component_storage<Exec, Write>(pack, count);
     if constexpr (Write && requires { pack.views[0].pointer; }) {
         for (std::size_t a = 0; a < Components; ++a)
             for (std::size_t b = a + 1; b < Components; ++b)

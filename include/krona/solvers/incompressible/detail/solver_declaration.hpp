@@ -25,10 +25,10 @@
 #include <krona/transport/incompressible/relaxation.hpp>
 #include <krona/transport/incompressible/rhie_chow.hpp>
 #include <krona/transport/incompressible/transpose_viscous.hpp>
-#include <krona/transport/scalar/assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
-#include <krona/transport/scalar/source/operator.hpp>
+#include <krona/transport/balance/source.hpp>
 #include <krona/transport/transient/mass.hpp>
 #include <krona/transport/transient/operator.hpp>
 
@@ -74,7 +74,7 @@ class SimpleSolver {
     using ConstStorageView = Kokkos::View<const Storage*, Space>;
     using MaskView = Kokkos::View<std::int32_t*, Space>;
     using AllStatus = diagnostics::Status<Exec,
-                                          ts::DiagnosticGroup,
+                                          ts::DiagnosticGroup, transport::balance::DiagnosticGroup,
                                           tt::DiagnosticGroup,
                                           inc::DiagnosticGroup>;
 
@@ -226,7 +226,7 @@ private:
     std::size_t faces_ = 0;                                             ///< Local face count (`n_faces`).
     std::size_t extended_cells_ = 0;                                    ///< Extended size including boundary-face slots.
 
-    ts::SourceOperator<Exec, Real> sources_;                            ///< Integrates `-V_P * grad(p)_P` over owned cells.
+    transport::balance::SourceOperator<Exec, Real> sources_;                            ///< Integrates `-V_P * grad(p)_P` over owned cells.
     tt::TransientOperator<Exec, Real, 1> temporal1_;                    ///< Adds the shared implicit time diagonal to `mom_matrix_`.
     tt::TransientOperator<Exec, Real, 3> temporal3_;                    ///< Adds the 3-component transient residual to `mom_r_`.
     linalg::FaceAssemblyPlan<Exec> assembly_;                           ///< Shared CSR graph and face/row entry maps.

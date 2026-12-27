@@ -106,7 +106,7 @@ struct NativeSystem {
     {
         const auto values = Kokkos::subview(blocks, Kokkos::ALL(), 1, 1);
         const auto rhs = Kokkos::subview(right, std::pair<std::size_t, std::size_t>{0, owned}, 1);
-        return ts::SystemView{values, rhs, entries};
+        return transport::assembly::SystemView{values, rhs, entries};
     }
 
     // Clear only the selected equation; preserve sentinels in every other storage component.
@@ -523,7 +523,7 @@ void split_ranges(const Exec& exec)
             split.reset(exec);
             status.begin_async();
             op.add_residual_async(field, split.view().rhs, boundary, status, flux, reconstruction, inflow, time);
-            const auto matrix = ts::MatrixView{split.view().values, split.view().entries};
+            const auto matrix = transport::assembly::MatrixView{split.view().values, split.view().entries};
             if (use_split) {
                 op.add_inner_jacobian_async(matrix, status, {}, flux, time);
                 op.add_boundary_jacobian_async(matrix, boundary, status, flux, time);

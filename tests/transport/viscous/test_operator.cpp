@@ -79,7 +79,7 @@ void check_rows(const Exec& exec, krona::mpi::CommView comm, int start, int owne
     const Blocks blocks("blocks", entries.diagonal.extent(0) + entries.owner_entries.extent(0) +
         entries.neighbour_entries.extent(0));
     Kokkos::deep_copy(exec, blocks, A{0});
-    const transport::BlockAssemblyView target{blocks, entries};
+    const transport::assembly::BlockView target{blocks, entries};
 
     // A shear jump and temperature jump give equal and opposite intercell contributions.
     vt::AssemblyStatus status(exec);

@@ -4,7 +4,7 @@
 #include <krona/flow/flux.hpp>
 #include <krona/flow/state_jacobian.hpp>
 #include <krona/numerics/riemann/roe.hpp>
-#include <krona/transport/block_assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/euler/wall_jacobian.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/face_assembly.hpp>
@@ -165,7 +165,7 @@ void inner_blocks(const Exec& exec, Grid& grid)
     const eu::Thermodynamics law{gas()};
     const eu::EulerOperator op{grid.plan, law};
     eu::AssemblyStatus<Exec> status(exec);
-    const auto target = krona::transport::make_block_assembly_view(matrix, assembly, exec);
+    const auto target = krona::transport::assembly::make_block_view(matrix, assembly, exec);
     Kokkos::deep_copy(exec, target.blocks, krona::SolverReal{0});
     status.begin_async();
     const auto inner = eu::FrozenRusanov{gas()};
@@ -284,7 +284,7 @@ void boundary_blocks(const Exec& exec, Grid& grid, Flux flux, Linearization line
     fill(0);
     const la::FaceAssemblyPlan assembly(grid.host, comm, exec);
     la::BsrMatrix matrix(assembly.pattern(), 5);
-    const auto target = krona::transport::make_block_assembly_view(matrix, assembly, exec);
+    const auto target = krona::transport::assembly::make_block_view(matrix, assembly, exec);
     Kokkos::deep_copy(exec, target.blocks, krona::SolverReal{0});
     status.begin_async();
     op.add_jacobian_async(target, reconstruction, boundary, status, ZeroInner{}, closure, time, {}, linearization);

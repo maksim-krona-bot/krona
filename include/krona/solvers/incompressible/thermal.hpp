@@ -8,7 +8,6 @@
 
 #include <cmath>
 #include <cstddef>
-#include <type_traits>
 
 namespace krona::solvers::incompressible {
 
@@ -99,7 +98,7 @@ public:
     /// @param source Volumetric heat-source density provider (defaults to zero).
     /// @return Evaluation time and linear iteration counts from `solvers::scalar::Solver`.
     template<class FlowSolver, class Boundary, class Conductivity,
-             class Source = transport::scalar::UniformSource<Real>>
+             class Source = transport::balance::UniformSource<Real>>
     [[nodiscard]] solvers::scalar::StepResult<Real> solve_steady(
         const FlowSolver& flow_solver, const Boundary& boundary,
         const Conductivity& conductivity, const Source& source = {}) {
@@ -118,7 +117,7 @@ public:
     /// @param source Volumetric heat-source density provider (defaults to zero).
     /// @return Accepted time and linear iteration counts from `solvers::scalar::Solver`.
     template<class FlowSolver, class Boundary, class Conductivity,
-             class Source = transport::scalar::UniformSource<Real>>
+             class Source = transport::balance::UniformSource<Real>>
     [[nodiscard]] solvers::scalar::StepResult<Real> advance(
         const FlowSolver& flow_solver, const Boundary& boundary,
         const Conductivity& conductivity, const Source& source = {}) {

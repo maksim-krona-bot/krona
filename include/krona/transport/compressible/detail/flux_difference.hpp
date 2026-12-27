@@ -4,7 +4,7 @@
 #include <krona/flow/flux.hpp>
 #include <krona/math/matrix5.hpp>
 
-namespace krona::transport::detail {
+namespace krona::transport::compressible::detail {
 
 /// @brief Packs a thermal primitive state into (p, u, v, w, T) array order.
 /// @tparam R Scalar type of the state components.
@@ -76,4 +76,4 @@ KOKKOS_INLINE_FUNCTION bool differentiate_flux_column(const Sample& flux, const 
     }
     return false;
 }
-} // namespace krona::transport::detail
+} // namespace krona::transport::compressible::detail

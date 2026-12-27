@@ -1,6 +1,7 @@
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
 
 #include <harness/runner.hpp>
+#include <transport/mesh_fixture.hpp>
 #include <harness/snapshot.hpp>
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
@@ -26,7 +27,9 @@ using Space = typename Exec::memory_space;
 using test::check;
 using test::host_snapshot;
 
-#include "fixture.hpp"
+using test::transport_mesh::Fixture;
+using test::transport_mesh::bar;
+using test::transport_mesh::skew_grid;
 
 static_assert(!td::needs_geometric_weight<transport::UniformCoefficient<ComputeReal>>);
 static_assert(!td::needs_geometric_weight<transport::FaceCoefficient<Kokkos::View<ComputeReal*, Space>>>);

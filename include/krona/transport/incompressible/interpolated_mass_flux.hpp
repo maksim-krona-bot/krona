@@ -169,10 +169,10 @@ void compute_interpolated_mass_flux_async(
         detail::validate_face_mesh(mesh, "Incompressible mass flux");
         detail::validate_boundary_mesh(mesh, boundary, "Incompressible mass flux");
         const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
-        scalar::detail::validate_view<Exec>(u_x, cells);
-        scalar::detail::validate_view<Exec>(u_y, cells);
-        scalar::detail::validate_view<Exec>(u_z, cells);
-        scalar::detail::validate_output<Exec>(mass_flux, static_cast<std::size_t>(mesh.sizes.n_faces));
+        transport::detail::validate_view<Exec>(u_x, cells);
+        transport::detail::validate_view<Exec>(u_y, cells);
+        transport::detail::validate_view<Exec>(u_z, cells);
+        transport::detail::validate_output<Exec>(mass_flux, static_cast<std::size_t>(mesh.sizes.n_faces));
         const auto provider = [&] {
             if constexpr (std::is_arithmetic_v<Density>) {
                 const Real rho = static_cast<Real>(density);

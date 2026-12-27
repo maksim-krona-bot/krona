@@ -1,10 +1,10 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/flux_residual.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
-#include <krona/transport/scalar/status.hpp>
+#include <krona/transport/balance/detail/flux_residual.hpp>
+#include <krona/transport/detail/views.hpp>
+#include <krona/transport/balance/status.hpp>
 
-namespace krona::transport::scalar {
+namespace krona::transport::balance {
 
 /// @brief Adds the negative net outward flux and optional negative volume times rate to each owned row.
 /// @tparam Real Arithmetic type for the cell rate and volume.
@@ -35,8 +35,8 @@ void add_flux_residual_async(mesh::device::MeshView<Space> mesh,
         transport::detail::validate_face_connectivity(mesh, label);
         transport::detail::validate_cell_faces(mesh, connectivity, mesh.sizes.n_own > 0, label);
         const auto owned = static_cast<std::size_t>(mesh.sizes.n_own);
-        detail::validate_output<Exec>(output, owned);
-        detail::validate_view<Exec>(flux, static_cast<std::size_t>(mesh.sizes.n_faces));
+        transport::detail::validate_output<Exec>(output, owned);
+        transport::detail::validate_view<Exec>(flux, static_cast<std::size_t>(mesh.sizes.n_faces));
         mpi::require(output.extent(0) == owned, "Transport flux residual: expected one output per owned cell");
         if (owned == 0) return;
         mpi::require(static_cast<const void*>(output.data()) != static_cast<const void*>(flux.data()),
@@ -44,8 +44,8 @@ void add_flux_residual_async(mesh::device::MeshView<Space> mesh,
         if constexpr (!std::is_same_v<Rate, NoCellRate>) {
             mpi::require(mesh.has(mesh::device::MeshData::CellGeometry),
                          "Transport flux residual: a volumetric rate requires cell geometry");
-            detail::validate_view<Exec>(mesh.geometry.cell_volume, owned);
-            if constexpr (Kokkos::is_view<Rate>::value) detail::validate_view<Exec>(rate, owned);
+            transport::detail::validate_view<Exec>(mesh.geometry.cell_volume, owned);
+            transport::detail::validate_provider<Exec>(rate, owned);
         }
         const auto& exec = status.execution_space_instance();
         const auto flags = status.template device_flags<Group>(exec);
@@ -55,4 +55,4 @@ void add_flux_residual_async(mesh::device::MeshView<Space> mesh,
     });
 }
 
-} // namespace krona::transport::scalar
+} // namespace krona::transport::balance

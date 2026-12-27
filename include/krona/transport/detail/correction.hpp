@@ -1,13 +1,14 @@
 #pragma once
 
 #include <krona/numerics/gradient/correction.hpp>
+#include <krona/mpi/error.hpp>
 
 #include <type_traits>
 
-namespace krona::transport::scalar::diffusion::detail {
+namespace krona::transport::detail {
 
 /// @brief True when `C` is a gradient correction policy rather than `NoCorrection`.
-/// @tparam C Correction policy type passed to diffusion.
+/// @tparam C Correction policy type used by a transport operator.
 template<class C>
 inline constexpr bool corrected = !std::is_same_v<std::remove_cvref_t<C>, numerics::gradient::NoCorrection>;
 
@@ -26,7 +27,7 @@ void validate_gradients(const Gradients& gradients, std::size_t count) {
         if constexpr (requires { typename Gradients::memory_space; })
             static_assert(Kokkos::SpaceAccessibility<Exec, typename Gradients::memory_space>::accessible);
         if constexpr (requires { gradients.size(); })
-            mpi::require(gradients.size() >= count, "Scalar diffusion: gradient extent is too short");
+            mpi::require(gradients.size() >= count, "Transport: gradient extent is too short");
     }
 }
 
@@ -45,4 +46,4 @@ void validate_correction_data(const Correction& correction, std::size_t count) {
     }
 }
 
-} // namespace krona::transport::scalar::diffusion::detail
+} // namespace krona::transport::detail

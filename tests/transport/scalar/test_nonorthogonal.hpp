@@ -109,7 +109,7 @@ void corrected_case(const Exec& exec,bool mixed=false,bool skew=true)
 
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern()),base(a.assembly.pattern());
     linalg::Vector<double,Exec> rhs(matrix.distribution()),base_rhs(base.distribution()),x(matrix.distribution()),y(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec),baseline=ts::make_system_view(base,base_rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec),baseline=transport::assembly::make_system_view(base,base_rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);
     Kokkos::deep_copy(exec,baseline.values,0.0);Kokkos::deep_copy(exec,baseline.rhs,0.0);
     status.begin_async();diffusion.add_system_async(target,boundary,status,law,correction);
@@ -128,7 +128,7 @@ void corrected_case(const Exec& exec,bool mixed=false,bool skew=true)
     const auto delta=copy_view(extra,exec);const auto bb=copy_view(base_rhs.read(exec),exec);base_rhs.commit();
     check(base.revision()==revision,"correction-only call touched matrix revision");
     for(LocalIndex i=0;i<f.host.n_own;++i)test::near(bb(i,0)+delta(i),b(i,0),tolerance,"correction-only RHS disagrees with complete assembly");
-    const auto balance=diffusion.balance(phi,boundary,law,ts::UniformSource<Real>{0},correction);
+    const auto balance=diffusion.balance(phi,boundary,law,transport::balance::UniformSource<Real>{0},correction);
     test::near(balance.defect,0.0,tolerance*comm.size(),"corrected affine boundary balance");
 
     // The same increment provider must also work with the scalar boundary manager.
@@ -192,7 +192,7 @@ void corrected_weights(const Exec& exec)
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::BsrMatrix<double,Exec> blocks(a.assembly.pattern(),3);
     linalg::Vector<double,Exec> rhs(matrix.distribution()),block_rhs(blocks.distribution());
     Kokkos::deep_copy(exec,blocks.overwrite_blocks(exec),4.0);Kokkos::deep_copy(exec,block_rhs.overwrite(exec),7.0);
-    const auto scalar=ts::make_system_view(matrix,rhs,a.assembly,exec);const auto block=ts::make_system_view(blocks,block_rhs,a.assembly,exec,1);
+    const auto scalar=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);const auto block=transport::assembly::make_system_view(blocks,block_rhs,a.assembly,exec,1);
     Kokkos::deep_copy(exec,scalar.values,4.0);Kokkos::deep_copy(exec,scalar.rhs,7.0);
     status.begin_async();diffusion.add_system_async(scalar,boundary,status,law,correction);
     diffusion.add_system_async(block,boundary,status,law,correction);(void)status.check();
@@ -231,7 +231,7 @@ void corrected_empty(const Exec& exec)
         diffusion.add_residual_async(field.view().component(0),output,boundary,status,law,correction);
         diffusion.add_correction_async(output,boundary,status,law,correction);(void)status.check();
         const auto h=copy_view(output,exec);for(std::size_t i=0;i<h.extent(0);++i)test::near(h(i),Real{5},Real{0},"empty/zero correction modified a target");
-        check(solve_field(a,field.view().component(0),boundary,settings(),law,ts::UniformSource<Real>{0},correction).converged,"corrected empty solve failed");
+        check(solve_field(a,field.view().component(0),boundary,settings(),law,transport::balance::UniformSource<Real>{0},correction).converged,"corrected empty solve failed");
     }
 }
 
@@ -255,7 +255,7 @@ void corrected_iterations(const Exec& exec)
     numerics::gradient::GradientOperator<Exec> gradient(a.mesh.view(),a.connectivity.view(),a.geometry.view(),{},exec);
     td::DiffusionOperator<> diffusion(a.plan);ts::AssemblyStatus<Exec> status(exec);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution()),x(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);
     boundary.finalize();
     status.begin_async();diffusion.add_system_async(target,boundary,status,law);(void)status.check();matrix.commit();rhs.commit();
@@ -292,8 +292,8 @@ void corrected_iterations(const Exec& exec)
     field_halo.exchange();boundary.apply_async(field.view(), boundary_status_3,law,correction);
     boundary_status_3.check();
     gradient.apply_async(field.view(),gradients.view());gradient_halo.exchange();
-    check(solve_field(a,phi,boundary,settings(),law,ts::UniformSource<Real>{0},correction).converged,"corrected rebuilt solve failed");
-    test::near(diffusion.balance(phi,boundary,law,ts::UniformSource<Real>{0},correction).defect,0.0,balance_tol,"corrected rebuilt balance");
+    check(solve_field(a,phi,boundary,settings(),law,transport::balance::UniformSource<Real>{0},correction).converged,"corrected rebuilt solve failed");
+    test::near(diffusion.balance(phi,boundary,law,transport::balance::UniformSource<Real>{0},correction).defect,0.0,balance_tol,"corrected rebuilt balance");
 }
 
 /// @brief Triggers invalid cached metrics, invalid gradients or correction-dependent relations.

@@ -2,7 +2,7 @@
 
 `krona::transport::viscous::ViscousOperator` adds Newtonian momentum diffusion, Fourier heat conduction, and viscous work to a compressible finite-volume residual and a compact 5×5 BSR Jacobian.
 
-Link `krona::transport_viscous`. Link `krona::linalg` and include `<krona/transport/block_assembly.hpp>` when assembling into a KRONA `BsrMatrix`. Constitutive laws live in [NUMERICS-VISCOUS.md](../numerics/numerics-viscous.md); molecular property models live in [TRANSPORT-PROPERTIES.md](transport-properties.md).
+Link `krona::transport_viscous`. Link `krona::linalg` and include `<krona/transport/assembly/adapter.hpp>` when assembling into a KRONA `BsrMatrix`. Constitutive laws live in [NUMERICS-VISCOUS.md](../numerics/numerics-viscous.md); molecular property models live in [TRANSPORT-PROPERTIES.md](transport-properties.md).
 
 ## Contents
 
@@ -33,7 +33,7 @@ $$F_{d,n} = (0,\; -\mathbf t,\; q_n - \mathbf u_f \cdot \mathbf t).$$
 | Gradient pack | 15 components ordered as `3 * component + axis` (`x, y, z`). Pass **unlimited** cell gradients; velocity and temperature gradients are read. |
 | Inner faces | Full range reads values and gradients on owned and MPI ghost cells (`n_cells`). |
 | Physical faces | Reads owned state and gradients directly (no boundary-slot read here; fill boundary slots only if your gradient method needs them). |
-| Residual / matrix | Writable 5-component residual (`n_own`) or 5×5 BSR block view + entry map. Keep inputs disjoint from outputs. |
+| Residual / matrix | Writable 5-component residual (`n_own`) or [5×5 block view](transport-assembly.md) and entry map. Keep inputs disjoint from outputs. |
 
 `Real` sets local arithmetic precision, `Accumulator` (default `AccumulationReal`) controls inner row sums and area scaling, and destination views set stored precision. Boundary updates are atomic in the destination precision.
 

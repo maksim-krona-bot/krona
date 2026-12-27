@@ -1,5 +1,7 @@
 #pragma once
 
+#include <krona/boundary/context.hpp>
+#include <krona/transport/compressible/detail/primitive.hpp>
 #include <krona/transport/detail/component_pack.hpp>
 #include <krona/transport/viscous/detail/face_data.hpp>
 #include <Kokkos_NumericTraits.hpp>
@@ -45,7 +47,7 @@ struct WallHeatFlux {
     template<class R>
     KOKKOS_INLINE_FUNCTION R normal_gradient(const boundary::FaceContext<R>& context, R heat) const {
         const std::size_t cell = static_cast<std::size_t>(context.owner);
-        const auto q = transport::detail::read_primitive<R>(values, cell);
+        const auto q = compressible::detail::read_primitive<R>(values, cell);
         return detail::wall_temperature_gradient(heat, q, properties);
     }
 };

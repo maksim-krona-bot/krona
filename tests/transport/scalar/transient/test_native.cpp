@@ -1,9 +1,9 @@
 #include <harness/runner.hpp>
 #include "test_helpers.hpp"
 #include <krona/transport/transient/operator.hpp>
-#include <krona/transport/scalar/system_view.hpp>
+#include <krona/transport/assembly/views.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
-#include <krona/transport/block_assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/linalg/csr_matrix.hpp>
 #include <krona/linalg/runtime.hpp>
 #include <array>
@@ -13,7 +13,6 @@ namespace {
 using namespace krona;
 using namespace krona::test::scalar_transient;
 namespace tt = transport::transient;
-namespace ts = transport::scalar;
 namespace nt = numerics::time;
 
 /// @brief Checks temporal assembly into native CSR and selected BSR coefficient/RHS views.
@@ -39,7 +38,7 @@ void native(const Exec& exec)
     const auto cr = Kokkos::subview(csr_rhs.edit(exec), Kokkos::ALL(), 0);
     Kokkos::deep_copy(exec, cv, 0.0); Kokkos::deep_copy(exec, cr, 0.0);
     status.begin_async();
-    op.add_system_async(ts::SystemView{cv, cr, entries}, status, nt::BackwardEuler{}.coefficients(0.5), tt::UniformMass{2.0}, history);
+    op.add_system_async(transport::assembly::SystemView{cv, cr, entries}, status, nt::BackwardEuler{}.coefficients(0.5), tt::UniformMass{2.0}, history);
     static_cast<void>(status.check()); csr.commit(); csr_rhs.commit();
     const auto ca = host_copy(cv);
     const auto cb = host_copy(cr);
@@ -59,7 +58,7 @@ void native(const Exec& exec)
                              Kokkos::MemoryTraits<Kokkos::Unmanaged>>;
     const Rhs rb(br.data()+br.stride(0), Kokkos::LayoutStride(2, 3*br.stride(0)));
     status.begin_async();
-    op.add_system_async(ts::SystemView{bs, rb, entries}, status, nt::BackwardEuler{}.coefficients(0.5), tt::UniformMass{2.0}, history);
+    op.add_system_async(transport::assembly::SystemView{bs, rb, entries}, status, nt::BackwardEuler{}.coefficients(0.5), tt::UniformMass{2.0}, history);
     static_cast<void>(status.check()); bsr.commit(); bsr_rhs.commit();
     const auto ba = host_copy(blocks);
     const auto bb = host_copy(br);
@@ -78,7 +77,7 @@ void native(const Exec& exec)
         const auto& entry_map() const { return entries; }
     };
     tt::TransientOperator<Exec, double, 3> block_op(2, exec);
-    const auto block_target = transport::make_block_assembly_view(bsr, Assembly{pattern, entries}, exec);
+    const auto block_target = transport::assembly::make_block_view(bsr, Assembly{pattern, entries}, exec);
     status.begin_async();
     block_op.add_jacobian_async(block_target, status, nt::BackwardEuler{}.coefficients(0.5), tt::UniformMass{4.0});
     (void)status.check();

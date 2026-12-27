@@ -10,7 +10,6 @@ namespace detail {
 
 /// @brief Names of the flags used in scalar assembly.
 enum AssemblyFlag {
-    BadSource,         ///< A source density is nonfinite.
     BadDiffusion,      ///< A diffusion coefficient or inner face conductance is unusable.
     BadBoundary,       ///< A diffusive boundary flux relation is invalid.
     BadCorrection,     ///< A correction is invalid or changes a boundary matrix slope.
@@ -32,7 +31,6 @@ struct DiagnosticGroup : diagnostics::Layout<detail::StatusCount, std::int32_t> 
     /// @details `HasAnchor` is informational and is not treated as an error; read it via `has_local_diffusion_anchor()`.
     template<class Read>
     static void check(Read read) {
-        mpi::require(read(detail::BadSource) == 0, "Scalar transport: source density must be finite");
         mpi::require(read(detail::BadDiffusion) == 0, "Scalar diffusion: coefficient must be finite and positive");
         mpi::require(read(detail::BadBoundary) == 0, "Scalar diffusion: invalid affine boundary flux");
         mpi::require(read(detail::BadCorrection) == 0, "Scalar diffusion: invalid correction data or correction-dependent boundary slope");

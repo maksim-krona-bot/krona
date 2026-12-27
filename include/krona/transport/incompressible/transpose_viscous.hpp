@@ -11,7 +11,7 @@
 #include <krona/transport/incompressible/boundary/detail/common.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 #include <krona/transport/scalar/diffusion/stencil_data.hpp>
 
 #include <Kokkos_Core.hpp>
@@ -338,9 +338,9 @@ void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
 
             const auto owned = static_cast<std::size_t>(mesh.sizes.n_own);
             const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
-            scalar::detail::validate_output<Exec>(rhs_x, owned);
-            scalar::detail::validate_output<Exec>(rhs_y, owned);
-            scalar::detail::validate_output<Exec>(rhs_z, owned);
+            transport::detail::validate_output<Exec>(rhs_x, owned);
+            transport::detail::validate_output<Exec>(rhs_y, owned);
+            transport::detail::validate_output<Exec>(rhs_z, owned);
             mpi::require(rhs_x.extent(0) == owned && rhs_y.extent(0) == owned && rhs_z.extent(0) == owned,
                          "Incompressible transpose viscous: RHS component extents must match owned cell count");
             detail::validate_gradients<Exec>(grad_u, cells);

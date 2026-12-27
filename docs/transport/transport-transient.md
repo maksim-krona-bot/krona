@@ -111,13 +111,13 @@ This loop advances `phi = 2` with unit density and a constant source `1` ($d(V\p
 ```cpp
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/linalg/solver.hpp>
-#include <krona/transport/scalar/assembly.hpp>
-#include <krona/transport/scalar/source.hpp>
+#include <krona/transport/assembly/adapter.hpp>
+#include <krona/transport/balance/source.hpp>
 #include <krona/transport/transient/accepted_history.hpp>
 #include <krona/transport/transient/operator.hpp>
 
 using namespace krona;
-namespace ts = transport::scalar;
+namespace bal = transport::balance;
 namespace tt = transport::transient;
 namespace nt = numerics::time;
 using Exec = execution::ExecutionSpace;
@@ -126,8 +126,8 @@ using Space = typename Exec::memory_space;
 
 const auto owned = static_cast<std::size_t>(m.sizes.n_own);
 tt::TransientOperator<Exec, Real> temporal(owned, exec);
-ts::SourceOperator<Exec, Real> sources(m, exec);
-diagnostics::Status<Exec, ts::DiagnosticGroup, tt::DiagnosticGroup> status(exec);
+bal::SourceOperator<Exec, Real> sources(m, exec);
+diagnostics::Status<Exec, bal::DiagnosticGroup, tt::DiagnosticGroup> status(exec);
 const auto mass = tt::CellMass{m.geometry.cell_volume};
 
 Kokkos::View<StorageReal*, Space> q_new("candidate", owned);
@@ -145,7 +145,7 @@ Real previous_dt = 0;
 
 for (int step = 0; step < 10; ++step) {
     const Real dt = static_cast<Real>(0.01);
-    const auto target = ts::make_system_view(matrix, rhs, assembly, exec);
+    const auto target = transport::assembly::make_system_view(matrix, rhs, assembly, exec);
     Kokkos::deep_copy(exec, target.values, SolverReal{0});
     Kokkos::deep_copy(exec, target.rhs, SolverReal{0});
 
@@ -156,7 +156,7 @@ for (int step = 0; step < 10; ++step) {
     else
         temporal.add_system_async(target, status, nt::Bdf2{}.coefficients(dt, previous_dt),
                                   mass, accepted.history<2>(mass));
-    sources.add_async(target.rhs, status, ts::UniformSource<Real>{1});
+    sources.add_async(target.rhs, status, bal::UniformSource<Real>{1});
     // Add spatial terms here.
     (void)status.check();
     matrix.commit();
@@ -207,8 +207,10 @@ For pseudo-time stabilization (or combined physical + pseudo-time), call the pro
 
 ## 7. Multi-component (BSR) systems
 
-- **Single scalar component in a BSR matrix:** use `transport::scalar::make_system_view(matrix, rhs, assembly, exec, component)` with `Components = 1`. Only `(block, component, component)` and RHS entry `cell * block_size + component` are updated.
-- **Full BSR block (`Components × Components`):** pass `make_block_assembly_view(matrix, assembly, exec)` and the RHS pack separately to `add_system_async(matrix_view, rhs, status, derivative, mass, history)`. The same diagonal coefficient $w_0 m_i$ is added to every diagonal entry `(block, c, c)`.
+Use [assembly views](transport-assembly.md) to select consecutive rows and columns of a larger coupled system.
+
+- **Single scalar component in a BSR matrix:** use `transport::assembly::make_system_view(matrix, rhs, assembly, exec, component)` with `Components = 1`. Only `(block, component, component)` and RHS entry `cell * block_size + component` are updated.
+- **Full BSR block (`Components × Components`):** pass `transport::assembly::make_block_view(matrix, assembly, exec)` and the RHS pack separately to `add_system_async(matrix_view, rhs, status, derivative, mass, history)`. The same diagonal coefficient $w_0 m_i$ is added to every diagonal entry `(block, c, c)`.
 - **Custom target:** supply a struct with `values` (rank-1) or `blocks` (rank-3, `Components × Components`) and `entries.diagonal` (exact extent `owned`, unique in-bounds indices).
 
 The full-block overload adds only to the block diagonal. A scalar slice can also target `(equation, variable)` in each diagonal block through [the two-index assembly overload](scalar/transport-scalar-diffusion.md). The RHS follows the equation index. All updates are additive.

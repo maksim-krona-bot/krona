@@ -11,7 +11,7 @@
 #include <krona/transport/incompressible/boundary/detail/common.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/status.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 
 #include <Kokkos_Core.hpp>
 
@@ -269,10 +269,10 @@ void add_momentum_boundary_async(Target target, const Boundary& boundary, Status
     mpi::guarded([&] {
         mpi::require(std::isfinite(time), "Incompressible boundary: time must be finite");
         const auto rows = boundary.layout().owned_cells();
-        scalar::detail::validate_output<Exec>(target.values, target.values.extent(0));
-        scalar::detail::validate_output<Exec>(target.rhs_x, rows);
-        scalar::detail::validate_output<Exec>(target.rhs_y, rows);
-        scalar::detail::validate_output<Exec>(target.rhs_z, rows);
+        transport::detail::validate_output<Exec>(target.values, target.values.extent(0));
+        transport::detail::validate_output<Exec>(target.rhs_x, rows);
+        transport::detail::validate_output<Exec>(target.rhs_y, rows);
+        transport::detail::validate_output<Exec>(target.rhs_z, rows);
         mpi::require(target.rhs_x.extent(0) == rows && target.rhs_y.extent(0) == rows &&
                          target.rhs_z.extent(0) == rows && target.entries.diagonal.extent(0) == rows,
                      "Incompressible boundary: incompatible momentum system slice/entry map");

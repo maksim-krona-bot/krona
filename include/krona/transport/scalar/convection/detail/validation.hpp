@@ -2,24 +2,13 @@
 
 #include <krona/transport/scalar/convection/plan.hpp>
 #include <krona/transport/scalar/convection/reconstruction.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/face_boundary.hpp>
+#include <krona/transport/detail/views.hpp>
 
 #include <cmath>
 #include <type_traits>
 
 namespace krona::transport::scalar::convection::detail {
-
-/// @brief Fills in the default end and checks the interval against the inner face numbering.
-/// @param faces Half-open interval supplied by the caller (`end == -1` selects through `n_inner`).
-/// @param n_inner Number of local faces between two cells, including MPI interfaces.
-/// @return Validated half-open face interval with `end` resolved.
-inline FaceRange checked_inner_range(FaceRange faces, LocalIndex n_inner) {
-    if (faces.end == -1)
-        faces.end = n_inner;
-    mpi::require(faces.begin >= 0 && faces.end >= faces.begin && faces.end <= n_inner,
-                 "Scalar convection: invalid inner face range");
-    return faces;
-}
 
 /// @brief Custom mass flux providers manage their own input checks.
 /// @tparam Exec Execution space that will read the provider.
@@ -34,7 +23,7 @@ void validate_flux(const Flux&, std::size_t) {}
 /// @param faces Number of faces in the complete local mesh.
 template<class Exec, class View>
 void validate_flux(const FaceMassFlux<View>& flux, std::size_t faces) {
-    scalar::detail::validate_view<Exec>(flux.values, faces);
+    transport::detail::validate_view<Exec>(flux.values, faces);
 }
 
 /// @brief Checks that the boundary manager borrows the geometry from this compute mesh.
@@ -44,20 +33,8 @@ void validate_flux(const FaceMassFlux<View>& flux, std::size_t faces) {
 /// @param boundary Manager whose face numbering and view storage must match.
 template<class Mesh, class Boundary>
 void validate_boundary(const Mesh& mesh, const Boundary& boundary) {
-    const auto b = boundary.geometry_view();
-    const auto& g = mesh.geometry;
-    mpi::require(b.n_cells == mesh.sizes.n_cells && b.n_inner_faces == mesh.sizes.n_inner_faces &&
-        b.face_owner.data() == mesh.connectivity.face_owner.data() &&
-        b.face_x.data() == g.face_centroid_x.data() && b.face_y.data() == g.face_centroid_y.data() &&
-        b.face_z.data() == g.face_centroid_z.data() &&
-        b.normal_x.data() == g.face_normal_x.data() && b.normal_y.data() == g.face_normal_y.data() &&
-        b.normal_z.data() == g.face_normal_z.data() && b.face_area.data() == g.face_area.data(),
+    transport::detail::validate_boundary_mesh(mesh, boundary,
         "Scalar convection: boundary manager must use the same compute mesh");
-
-    // A first-order convection plan can omit the cell centres that the boundary manager holds.
-    if (mesh.has(mesh::device::MeshData::CellGeometry))
-        mpi::require(b.cell_x.data() == g.cell_centroid_x.data() && b.cell_y.data() == g.cell_centroid_y.data() &&
-            b.cell_z.data() == g.cell_centroid_z.data(), "Scalar convection: boundary cell geometry mismatch");
 }
 
 /// @brief Rejects an invalid evaluation time before handing it to the providers.
@@ -86,42 +63,6 @@ void validate_providers(const ConvectionPlan<Exec, Real>& plan, const Flux& flux
     validate_flux<Exec>(flux, static_cast<std::size_t>(sizes.n_faces));
     if (use_reconstruction)
         validate_reconstruction<Exec>(reconstruction, static_cast<std::size_t>(sizes.n_cells), with_boundary);
-}
-
-/// @brief Checks that the system has storage and entry lists for this local mesh.
-/// @tparam Exec Execution space that will write the system.
-/// @tparam AddRhs Whether the kernel needs a writable RHS for all owned cells.
-/// @tparam Target Matrix or system slice containing the face entry map.
-/// @param target Writable matrix and, when used, right-hand side.
-/// @param sizes Local mesh sizes defining the required map and RHS extents.
-template<class Exec, bool AddRhs, class Target>
-void validate_system(const Target& target, const mesh::device::MeshSizes& sizes) {
-    const auto rows = static_cast<std::size_t>(sizes.n_own);
-    scalar::detail::validate_output<Exec>(target.values, target.values.extent(0));
-    if constexpr (AddRhs) {
-        scalar::detail::validate_output<Exec>(target.rhs, rows);
-        mpi::require(target.rhs.extent(0) == rows, "Scalar convection: incompatible system slice/entry map");
-    }
-    mpi::require(target.entries.diagonal.extent(0) == rows &&
-        target.entries.owner_entries.extent(0) == static_cast<std::size_t>(sizes.n_inner_faces) &&
-        target.entries.neighbour_entries.extent(0) == static_cast<std::size_t>(sizes.n_internal_faces),
-        "Scalar convection: incompatible system slice/entry map");
-}
-
-/// @brief Checks field and residual extents and rejects using the same view for both.
-/// @tparam Exec Execution space that will access the views.
-/// @tparam Field Rank-one view of the transported scalar.
-/// @tparam Output Writable rank-one view of the owned residual.
-/// @param field Scalar input.
-/// @param output Residual to increment.
-/// @param input_size Number of cell values that must fit in the field.
-/// @param rows Number of owned entries that must fit in the output.
-template<class Exec, class Field, class Output>
-void validate_residual(const Field& field, const Output& output, std::size_t input_size, std::size_t rows) {
-    scalar::detail::validate_view<Exec>(field, input_size);
-    scalar::detail::validate_output<Exec>(output, rows);
-    mpi::require(rows == 0 || static_cast<const void*>(field.data()) != static_cast<const void*>(output.data()),
-                 "Scalar convection: in-place residual is unsupported");
 }
 
 } // namespace krona::transport::scalar::convection::detail

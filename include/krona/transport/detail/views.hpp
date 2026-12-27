@@ -5,7 +5,7 @@
 
 #include <type_traits>
 
-namespace krona::transport::scalar::detail {
+namespace krona::transport::detail {
 
 /// @brief Checks that a rank-one view covers the requested prefix and can be accessed by Exec.
 /// A zero-length prefix also accepts an empty view.
@@ -18,7 +18,7 @@ void validate_view(View view, std::size_t count) {
     static_assert(Kokkos::is_view<View>::value && View::rank == 1);
     static_assert(Kokkos::SpaceAccessibility<Exec, typename View::memory_space>::accessible);
     mpi::require(view.extent(0) >= count && (count == 0 || (view.data() != nullptr && view.stride(0) > 0)),
-                 "Scalar transport: invalid component extent or storage");
+                 "Transport: invalid component extent or storage");
 }
 
 /// @brief Checks storage for a writable floating-point output prefix.
@@ -32,4 +32,19 @@ void validate_output(View view, std::size_t count) {
     static_assert(std::is_floating_point_v<typename View::non_const_value_type>);
     validate_view<Exec>(view, count);
 }
-} // namespace krona::transport::scalar::detail
+
+
+/// @brief Checks the extent of raw views or invokes the optional validation hook of a custom provider.
+/// @tparam Exec Execution space evaluating the provider.
+/// @tparam Provider Device callable indexed by a local face or cell.
+/// @param provider Borrowed field or custom law.
+/// @param count Number of entries to sample.
+template<class Exec, class Provider>
+void validate_provider(const Provider& provider, std::size_t count) {
+    if constexpr (Kokkos::is_view<Provider>::value)
+        validate_view<Exec>(provider, count);
+    else if constexpr (requires { provider.template validate<Exec>(count); })
+        mpi::guarded([&] { provider.template validate<Exec>(count); });
+}
+
+} // namespace krona::transport::detail

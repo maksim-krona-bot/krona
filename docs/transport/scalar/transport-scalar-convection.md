@@ -50,7 +50,7 @@ Zero flux skips reading the scalar, reconstruction, and inflow provider. Output 
 | `FixedValueInflow` | Default inflow policy; samples `FixedValue` boundary conditions. |
 | `NoReconstruction` | Default reconstruction; pure donor-cell upwind. |
 | `Reconstruction` / `make_reconstruction()` | Binds `numerics::reconstruction::FaceTraces` and a value pack, selecting one scalar component. |
-| `AssemblyStatus<Exec>` | Collects and checks `transport::scalar::DiagnosticGroup` flags. |
+| `AssemblyStatus<Exec>` | Checks both scalar and [balance](../transport-balance.md) diagnostics. |
 
 Plans and operators allocate no field, graph, matrix, or face-work buffers. Keep the mesh, auxiliary connectivity, communicator, and all borrowed provider views alive until queued kernels finish. `FaceMassFlux` stores its view by value (managed views retain ownership).
 
@@ -158,12 +158,12 @@ The same inner/boundary split exists for system (`add_inner_system_async`, `add_
 ```cpp
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/linalg/solver.hpp>
-#include <krona/transport/scalar/assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 
 linalg::FaceAssemblyPlan<Exec> assembly(host, comm, exec);
 linalg::CsrMatrix<SolverReal, Exec> matrix(assembly.pattern());
 linalg::Vector<SolverReal, Exec> rhs(matrix.distribution());
-const auto target = ts::make_system_view(matrix, rhs, assembly, exec);
+const auto target = transport::assembly::make_system_view(matrix, rhs, assembly, exec);
 Kokkos::deep_copy(exec, target.values, SolverReal{0});
 Kokkos::deep_copy(exec, target.rhs, SolverReal{0});
 
@@ -188,7 +188,7 @@ if (solved.converged)
 
 All calls are additive — initialize `target.values` and `target.rhs` once before the batch. `assembly` must match the convection mesh's local cell and face numbering. `make_system_view()` requires the matrix to share `assembly.pattern()` and the RHS to share the matrix's distribution. CSR selects component zero. For BSR, one component selects a diagonal pair. Pass `exec, equation, variable` to select any [block entry](transport-scalar-diffusion.md) and the RHS of the equation row.
 
-To use your own backend without Trilinos, construct `ts::SystemView{values, rhs, entries}` (or `ts::MatrixView{values, entries}` for Jacobian calls) from writable rank-1 Kokkos views. `rhs` must have extent `n_own`, and `entries` must supply:
+To use your own backend without Trilinos, construct `transport::assembly::SystemView{values, rhs, entries}` (or `transport::assembly::MatrixView{values, entries}` for Jacobian calls) from writable rank-1 Kokkos views. `rhs` must have extent `n_own`, and `entries` must supply:
 
 | Member | Extent | Maps to |
 | --- | --- | --- |

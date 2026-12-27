@@ -4,9 +4,9 @@
 #include <krona/transport/detail/face_boundary.hpp>
 #include <krona/transport/detail/face_mesh.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
-#include <krona/transport/scalar/diffusion/detail/correction.hpp>
-#include <krona/transport/scalar/diffusion/validate_coefficient.hpp>
+#include <krona/transport/detail/views.hpp>
+#include <krona/transport/detail/correction.hpp>
+#include <krona/transport/diffusion/validate_coefficient.hpp>
 
 #include <Kokkos_Core.hpp>
 
@@ -66,9 +66,9 @@ KOKKOS_INLINE_FUNCTION void store_checked(View view, std::size_t index, Real val
 
 using transport::detail::add_checked;
 using transport::detail::atomic_add_checked;
-using scalar::diffusion::validate_face_coefficient;
-using scalar::diffusion::detail::validate_gradients;
-using scalar::diffusion::detail::validate_correction_data;
+using transport::validate_face_coefficient;
+using transport::detail::validate_gradients;
+using transport::detail::validate_correction_data;
 
 using transport::detail::validate_cell_faces;
 using transport::detail::validate_face_mesh;

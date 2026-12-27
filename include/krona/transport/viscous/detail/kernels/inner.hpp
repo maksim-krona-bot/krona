@@ -1,6 +1,7 @@
 #pragma once
 
-#include <krona/transport/detail/assembly_output.hpp>
+#include <krona/transport/assembly/detail/accumulate.hpp>
+#include <krona/transport/compressible/detail/assembly_output.hpp>
 #include <krona/transport/viscous/detail/inner_face.hpp>
 #include <krona/transport/viscous/detail/linearization.hpp>
 #include <krona/transport/viscous/status.hpp>
@@ -99,17 +100,17 @@ struct InnerRows {
                 }
 
                 const auto entry = on_owner ? target.entries.owner_entries(f) : target.entries.neighbour_entries(f);
-                if (!transport::detail::add_block(target.blocks, entry, off_block, outward_area))
+                if (!assembly::detail::add_block(target.blocks, entry, off_block, outward_area))
                     flags.set(Error::Jacobian);
                 // Sum primitive own-side blocks first; dW/dU(cell) is constant across all incident faces.
-                transport::detail::accumulate_block(own_primitive_sum, own, outward_area);
+                assembly::detail::accumulate_block(own_primitive_sum, own, outward_area);
             } else {
                 const auto flux = outward_flux(data);
                 if (!flux.valid()) {
                     flags.set(Error::InnerFace);
                     continue;
                 }
-                transport::detail::accumulate_flux(residual, flux.value, -outward_area);
+                compressible::detail::accumulate_flux(residual, flux.value, -outward_area);
             }
             touched = true;
         }
@@ -118,10 +119,10 @@ struct InnerRows {
         if constexpr (Jacobian) {
             math::Matrix5<A> diagonal;
             if (!inner_conservative_block(own_primitive_sum, own_jacobian, diagonal) ||
-                !transport::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
+                !assembly::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
                 flags.set(Error::Jacobian);
         } else {
-            if (!transport::detail::add_row(target, cell, residual)) flags.set(Error::Residual);
+            if (!assembly::detail::add_row(target, cell, residual)) flags.set(Error::Residual);
         }
     }
 };

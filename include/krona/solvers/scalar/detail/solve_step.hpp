@@ -12,7 +12,7 @@ void Solver<Exec, Real, Storage, Layout>::assemble_base_system(const Boundary& b
                                                    const Law& law, const Source& source,
                                                                Real time, const TimeTerm& add_time) {
     mpi::require(boundary.execution_space() == exec_, "Scalar solver: boundary uses another execution instance");
-    const auto target = ts::make_system_view(matrix_, rhs_, assembly_, exec_);
+    const auto target = transport::assembly::make_system_view(matrix_, rhs_, assembly_, exec_);
     Kokkos::deep_copy(exec_, target.values, SolverReal{0});
     Kokkos::deep_copy(exec_, target.rhs, SolverReal{0});
     status_.begin_async();

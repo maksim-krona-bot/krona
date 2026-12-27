@@ -143,9 +143,9 @@ void fill_velocity_boundary_async(
                      "Incompressible velocity boundary: boundary execution instance mismatch");
         mpi::require(std::isfinite(time), "Incompressible velocity boundary: time must be finite");
         const auto required = boundary.required_field_size();
-        scalar::detail::validate_output<Exec>(u_x, required);
-        scalar::detail::validate_output<Exec>(u_y, required);
-        scalar::detail::validate_output<Exec>(u_z, required);
+        transport::detail::validate_output<Exec>(u_x, required);
+        transport::detail::validate_output<Exec>(u_y, required);
+        transport::detail::validate_output<Exec>(u_z, required);
         const auto owned = boundary.layout().owned_cells();
         detail::validate_velocity_correction<Exec>(correction, owned);
 

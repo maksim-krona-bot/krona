@@ -1,7 +1,9 @@
 #pragma once
 
+#include <krona/transport/assembly/validation.hpp>
+
 #include <krona/transport/viscous/plan.hpp>
-#include <krona/transport/block_assembly_view.hpp>
+#include <krona/transport/assembly/views.hpp>
 #include <krona/transport/face_range.hpp>
 #include <krona/transport/viscous/detail/kernels/boundary.hpp>
 #include <krona/transport/viscous/detail/kernels/inner.hpp>
@@ -211,9 +213,10 @@ private:
         const auto sizes = plan_->mesh_view().sizes;
         transport::detail::validate_pack<Exec, 5, false>(values, n);
         transport::detail::validate_pack<Exec, 15, false>(gradients, n);
-        if constexpr (Jacobian)
-            detail::validate_target<Exec>(target.blocks, target.entries, sizes);
-        else {
+        if constexpr (Jacobian) {
+            assembly::validate_blocks<Exec, 5, 5>(target.blocks);
+            assembly::validate_face_entries<Exec>(target.entries, sizes);
+        } else {
             transport::detail::validate_pack<Exec, 5, true>(target, static_cast<std::size_t>(sizes.n_own));
             transport::detail::reject_exact_alias(values, target);
             transport::detail::reject_exact_alias(gradients, target);
@@ -233,7 +236,7 @@ private:
     template<bool Jacobian, class Values, class Gradients, class Target>
     FaceRange validate_inner(const Values& values, const Gradients& gradients, const Target& target, FaceRange faces) const {
         const auto sizes = plan_->mesh_view().sizes;
-        faces = detail::inner_range(faces, sizes.n_inner_faces);
+        faces = checked_inner_range(faces, sizes.n_inner_faces);
         const LocalIndex count = faces.end > sizes.n_internal_faces ? sizes.n_cells : sizes.n_own;
         validate<Jacobian>(values, gradients, target, count);
         return faces;

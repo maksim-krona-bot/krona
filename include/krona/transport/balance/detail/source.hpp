@@ -1,9 +1,9 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/checked_add.hpp>
-#include <krona/transport/scalar/status.hpp>
+#include <krona/transport/detail/checked_add.hpp>
+#include <krona/transport/balance/status.hpp>
 
-namespace krona::transport::scalar::detail {
+namespace krona::transport::balance::detail {
 
 /// @brief Integrates one cell's source and adds it to that cell's output entry.
 /// @tparam Real Floating-point type used to multiply source density by cell volume.
@@ -32,8 +32,8 @@ struct AddSource {
             return;
         }
         // Convert the per-volume source to a cell total. Each thread owns one output entry.
-        add_checked(output, i, value * volume, flags);
+        transport::detail::add_checked(output, i, value * volume, flags);
     }
 };
 
-} // namespace krona::transport::scalar::detail
+} // namespace krona::transport::balance::detail

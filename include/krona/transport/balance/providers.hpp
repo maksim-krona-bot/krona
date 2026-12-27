@@ -1,8 +1,8 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 
-namespace krona::transport::scalar {
+namespace krona::transport::balance {
 
 /// @brief Supplies the same source per unit volume to every owned cell.
 /// @tparam Real Floating-point type used to store the source density.
@@ -26,23 +26,14 @@ struct CellSource {
     /// @param cell Local index of the owned cell.
     /// @return Source density stored at `values(cell)`.
     KOKKOS_INLINE_FUNCTION auto operator()(std::size_t cell) const { return values(cell); }
+
+    /// @brief Validates the borrowed field before kernel submission.
+    /// @tparam Exec Execution space reading the field.
+    /// @param count Number of owned cells.
+    template<class Exec>
+    void validate(std::size_t count) const {
+        transport::detail::validate_view<Exec>(values, count);
+    }
 };
 
-namespace detail {
-
-/// @brief Leaves storage checks for custom callable sources to their callers.
-/// @tparam Exec Kokkos execution space that evaluates the source.
-/// @tparam Source Custom provider that can be called with an owned cell index.
-template<class Exec, class Source>
-void validate_source(const Source&, std::size_t) {}
-
-/// @brief Checks that a field-backed source is accessible and covers the owned cells.
-/// @tparam Exec Kokkos execution space that reads the source field.
-/// @tparam View Rank-one source view indexed by owned cell ID.
-/// @param source Provider with the field view to check.
-/// @param count Number of owned cells on this rank.
-template<class Exec, class View>
-void validate_source(CellSource<View> source, std::size_t count) { validate_view<Exec>(source.values, count); }
-
-} // namespace detail
-} // namespace krona::transport::scalar
+} // namespace krona::transport::balance

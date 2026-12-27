@@ -329,7 +329,7 @@ struct ScalarTarget {
         Kokkos::deep_copy(exec, rhs, 0.0);
     }
 
-    auto view() const { return ts::SystemView{values, rhs, entries}; }
+    auto view() const { return transport::assembly::SystemView{values, rhs, entries}; }
 };
 
 /// @brief Device reader returning a constant velocity vector for every cell.

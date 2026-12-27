@@ -1,6 +1,7 @@
 #pragma once
 
-#include <krona/transport/detail/assembly_output.hpp>
+#include <krona/transport/assembly/detail/accumulate.hpp>
+#include <krona/transport/compressible/detail/assembly_output.hpp>
 #include <krona/transport/viscous/boundary_jacobian.hpp>
 #include <krona/transport/viscous/status.hpp>
 
@@ -80,7 +81,7 @@ private:
             // The mass equation has no molecular transport contribution.
             for (std::size_t row = 1; row < 5; ++row)
                 for (std::size_t column = 0; column < 5; ++column)
-                    if (!transport::detail::atomic_add(&target.blocks(entry, row, column),
+                    if (!assembly::detail::atomic_add(&target.blocks(entry, row, column),
                             area * static_cast<A>(result.block(row, column)))) flags.set(Error::Jacobian);
         } else {
             const auto result = outward_flux(face.data);
@@ -89,9 +90,9 @@ private:
                 return;
             }
             Kokkos::Array<A, 5> contribution{};
-            transport::detail::accumulate_flux(contribution, result.value, -area);
+            compressible::detail::accumulate_flux(contribution, result.value, -area);
             for (std::size_t c = 1; c < contribution.size(); ++c)
-                if (!transport::detail::atomic_add(&target(owner, c), contribution[c])) flags.set(Error::Residual);
+                if (!assembly::detail::atomic_add(&target(owner, c), contribution[c])) flags.set(Error::Residual);
         }
     }
 };

@@ -1,17 +1,34 @@
 #pragma once
 
-// Shared analytical fixtures; included inside the tests' anonymous namespace.
+#include <harness/runner.hpp>
+#include <krona/mesh/host/aux_connectivity.hpp>
+#include <krona/mesh/host/aux_geometry.hpp>
+#include <krona/mesh/host/mesh_part.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace krona::test::transport_mesh {
+
 /// @brief Stores analytic host metrics and auxiliary data independently of production mesh generation.
 struct Fixture {
-    mesh::host::MeshPart host;
-    mesh::host::MeshAuxConnectivity connectivity;
-    mesh::host::MeshAuxGeometry geometry;
-    int first = 0, total = 0;
+    mesh::host::MeshPart host;                   ///< Local topology and primary geometry.
+    mesh::host::MeshAuxConnectivity connectivity; ///< Cell-to-face incidence rows.
+    mesh::host::MeshAuxGeometry geometry;         ///< Analytically prescribed face metrics.
+    int first = 0, total = 0;                    ///< Line origin and global cell count.
 };
 
 /// @brief Builds an analytic line mesh with optional duplicate faces and empty ranks.
-Fixture bar(mpi::CommView comm, bool duplicate = false, bool empty_last = false, bool all_empty = false)
-{ 
+/// @param comm Communicator defining ownership and ghost cells.
+/// @param duplicate Split each internal face into two half-area faces.
+/// @param empty_last Leave the last rank empty when running on multiple ranks.
+/// @param all_empty Build an empty mesh everywhere.
+/// @return Line mesh with analytic metrics and one-cell halos.
+inline Fixture bar(mpi::CommView comm, bool duplicate = false, bool empty_last = false, bool all_empty = false)
+{
     Fixture f;
     auto& m = f.host;
     const int active = all_empty ? 0 : (empty_last && comm.size() > 1 ? comm.size()-1 : comm.size());
@@ -27,7 +44,7 @@ Fixture bar(mpi::CommView comm, bool duplicate = false, bool empty_last = false,
     // Append neighbouring-rank ghost cells and record one-cell halo segments.
     for (int peer : {comm.rank()-1, comm.rank()+1}) {
         if (count == 0 || peer < 0 || peer >= active) continue;
-        m.nb_ranks.push_back(peer); 
+        m.nb_ranks.push_back(peer);
         m.send_owned_local.push_back(peer < comm.rank() ? 0 : count-1);
         m.recv_ghost_local.push_back(static_cast<LocalIndex>(m.cell_centroid_x.size()));
         m.cell_centroid_x.push_back(static_cast<GeometryReal>(peer < comm.rank() ? f.first-1 : f.first+count)+GeometryReal{0.5});
@@ -75,9 +92,12 @@ Fixture bar(mpi::CommView comm, bool duplicate = false, bool empty_last = false,
 
 // Stretched/sheared parallelepipeds with independently computed face metrics.
 /// @brief Builds stretched/sheared cells with independently computed face metrics.
-Fixture skew_grid(mpi::CommView comm, bool skew = true)
+/// @param comm Communicator defining the partition along the x axis.
+/// @param skew Apply the prescribed affine shear.
+/// @return Analytic three-dimensional stencil on the local rank.
+inline Fixture skew_grid(mpi::CommView comm, bool skew = true)
 {
-    Fixture f; 
+    Fixture f;
     auto& m = f.host;
     constexpr int local_x = 2, ny = 2, nz = 2;
     const int first = local_x*comm.rank(), nx = local_x*comm.size();
@@ -178,3 +198,4 @@ Fixture skew_grid(mpi::CommView comm, bool skew = true)
     return f;
 }
 
+} // namespace krona::test::transport_mesh

@@ -163,9 +163,9 @@ void correct_face_fluxes_async(mesh::device::MeshView<Space> mesh,
 
         const auto faces = static_cast<std::size_t>(mesh.sizes.n_faces);
         const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
-        scalar::detail::validate_view<Exec>(mass_flux_star, faces);
-        scalar::detail::validate_output<Exec>(mass_flux_out, faces);
-        scalar::detail::validate_view<Exec>(p_prime, cells);
+        transport::detail::validate_view<Exec>(mass_flux_star, faces);
+        transport::detail::validate_output<Exec>(mass_flux_out, faces);
+        transport::detail::validate_view<Exec>(p_prime, cells);
         detail::validate_face_coefficient<Exec>(mesh, diffusivity);
         detail::validate_correction_data<Exec>(correction, cells);
 

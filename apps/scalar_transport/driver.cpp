@@ -12,7 +12,7 @@
 #include <krona/solvers/scalar/solver.hpp>
 #include <krona/toml_config/file.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
-#include <krona/transport/scalar/source/providers.hpp>
+#include <krona/transport/balance/providers.hpp>
 
 #include "../field_snapshot.hpp"
 #include "../krona.hpp"
@@ -106,7 +106,7 @@ int solve(const Options& options, mpi::CommView comm) {
 
     mpi::require(std::abs(config.source) <= std::numeric_limits<Real>::max(),
                  "Scalar transport: source is unrepresentable");
-    const ts::UniformSource<Real> source{static_cast<Real>(config.source)};
+    const transport::balance::UniformSource<Real> source{static_cast<Real>(config.source)};
 
     const Exec exec;
     io::solver_mesh::BlockLayout block;

@@ -3,9 +3,9 @@
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/numerics/reconstruction/reconstruction.hpp>
 #include <harness/fixtures/reconstruction.hpp>
-#include <krona/transport/scalar/assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
-#include <krona/transport/scalar/source/operator.hpp>
+#include <krona/transport/balance/source.hpp>
 #include <krona/mpi/collectives.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/csr_matrix.hpp>
@@ -196,7 +196,7 @@ void upwind(const Exec& exec)
     const auto owner = snapshot(entries.owner_entries, exec), neighbour = snapshot(entries.neighbour_entries, exec);
     for (const Real velocity : {Real{3}, Real{-3}}) {
         linalg::CsrMatrix<double, Exec> matrix(a.assembly.pattern()); linalg::Vector<double, Exec> rhs(matrix.distribution());
-        const auto target = ts::make_system_view(matrix, rhs, a.assembly, exec);
+        const auto target = transport::assembly::make_system_view(matrix, rhs, a.assembly, exec);
         Kokkos::deep_copy(exec, target.values, 0.0); Kokkos::deep_copy(exec, target.rhs, 0.0);
         boundary.finalize();
         status.begin_async(); convection.add_system_async(target, boundary, status, VelocityFlux{velocity});
@@ -243,8 +243,8 @@ void affine_scheme(const Exec& exec, Scheme scheme)
             velocity < 0 ? static_cast<Real>(2.06)+Real{2}*static_cast<Real>(f.total) : Real{-900});
         linalg::CsrMatrix<double,Exec> base(a.assembly.pattern()), matrix(a.assembly.pattern());
         linalg::Vector<double,Exec> base_rhs(base.distribution()), rhs(matrix.distribution());
-        const auto plain = ts::make_system_view(base, base_rhs, a.assembly, exec);
-        const auto target = ts::make_system_view(matrix, rhs, a.assembly, exec);
+        const auto plain = transport::assembly::make_system_view(base, base_rhs, a.assembly, exec);
+        const auto target = transport::assembly::make_system_view(matrix, rhs, a.assembly, exec);
         Kokkos::deep_copy(exec, plain.values, 0.0); Kokkos::deep_copy(exec, plain.rhs, 0.0);
         Kokkos::deep_copy(exec, target.values, 0.0); Kokkos::deep_copy(exec, target.rhs, 0.0);
         status.begin_async();
@@ -331,7 +331,7 @@ void zero_flux(const Exec& exec)
     Kokkos::View<double*,Space> field("poisoned field",f.host.n_cells),out("unchanged output",f.host.n_own);
     Kokkos::deep_copy(exec,field,Kokkos::quiet_NaN_v<double>);Kokkos::deep_copy(exec,out,7.0);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);
     status.begin_async();
     boundary.finalize();
@@ -370,7 +370,7 @@ void inflow(const Exec& exec)
     Boundary boundary(boundary_layout);boundary.set(0,bc::FixedFlux<Real>{10});boundary.set(1,bc::NormalGradient<Real>{20});
     cv::ConvectionOperator convection(a.plan);ts::AssemblyStatus<Exec> status(exec);Inputs input(a,exec);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);status.begin_async();
     boundary.finalize();
     convection.add_system_async(target,boundary,status,TimedFlux{},cv::NoReconstruction{},TimedInflow{},Real{2});
@@ -408,7 +408,7 @@ void face_inputs(const Exec& exec)
             });
         const auto flux=cv::FaceMassFlux{Kokkos::subview(storage,Kokkos::ALL(),0)};
         linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-        const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+        const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
         Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);status.begin_async();
         boundary.finalize();
         convection.add_system_async(target,boundary,status,flux,cv::NoReconstruction{},cv::FixedValueInflow{});
@@ -444,7 +444,7 @@ void profile_system(const Attached& a,Boundary& boundary,const Inflow& inflows,F
     check(comm.size()==1,"Patch-profile fixture requires one rank");
     cv::ConvectionOperator convection(a.plan);ts::AssemblyStatus<Exec> status(exec);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);status.begin_async();
     boundary.finalize();
     convection.add_system_async(target,boundary,status,flux,cv::NoReconstruction{},inflows,time);
@@ -546,7 +546,7 @@ void bsr(const Exec& exec)
     const auto reconstruction = cv::make_reconstruction(test::mesh_traces(stencil, rec::Linear{input.slopes()}), input.packed_values(), 1);
     linalg::BsrMatrix<double,Exec> matrix(a.assembly.pattern(),3);linalg::Vector<double,Exec> rhs(matrix.distribution());
     Kokkos::deep_copy(exec,matrix.overwrite_blocks(exec),0.0);Kokkos::deep_copy(exec,rhs.overwrite(exec),0.0);
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec,1);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec,1);
     boundary.finalize();
     status.begin_async();convection.add_system_async(target,boundary,status,VelocityFlux{3},reconstruction);(void)status.check();matrix.commit();rhs.commit();
     Kokkos::View<double*,Space> residual("bsr residual",f.host.n_own);Kokkos::deep_copy(exec,residual,0.0);status.begin_async();
@@ -565,7 +565,7 @@ void additive(const Exec& exec)
     Boundary boundary(boundary_layout);conditions(boundary);
     cv::ConvectionOperator convection(a.plan);ts::AssemblyStatus<Exec> status(exec);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,4.0);Kokkos::deep_copy(exec,target.rhs,5.0);
     boundary.finalize();
     status.begin_async();convection.add_system_async(target,boundary,status,VelocityFlux{3});convection.add_system_async(target,boundary,status,VelocityFlux{3});(void)status.check();
@@ -639,7 +639,7 @@ void quadratic_case(const Exec& exec)
     }();
     for(const Real velocity:{Real{3},Real{-3}}){
         linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-        const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+        const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
         Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);status.begin_async();
         boundary.finalize();
         convection.add_system_async(target,boundary,status,VelocityFlux{velocity},reconstruction);(void)status.check();matrix.commit();rhs.commit();
@@ -666,18 +666,18 @@ void frozen_system(const Exec& exec)
     mesh::device::AuxGeometryStorage<Exec> geometry(f.geometry,exec);
     df::DiffusionPlan<Exec> diffusion_plan(a.mesh.view(),a.connectivity.view(),geometry.view(),comm,exec);
     df::DiffusionOperator diffusion(diffusion_plan);cv::ConvectionOperator convection(a.plan);
-    ts::SourceOperator source(a.mesh.view(),exec);ts::AssemblyStatus<Exec> status(exec);
+    transport::balance::SourceOperator source(a.mesh.view(),exec);ts::AssemblyStatus<Exec> status(exec);
     const auto law=transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{Real{0.5}}};
     Inputs input(a,exec);input.values.fill_async(exec,0.0);input.gradients.fill_async(exec,0.0);
     const rec::StencilData<Space, Real> stencil(a.plan.mesh_view());
     const auto reconstruction = cv::make_reconstruction(test::mesh_traces(stencil, rec::Linear{input.slopes()}), input.packed_values());
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution()),x(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);status.begin_async();
     boundary.finalize();
     diffusion.add_system_async(target,boundary,status,law);
     convection.add_system_async(target,boundary,status,VelocityFlux{});
-    source.add_async(target.rhs,status,ts::UniformSource<Real>{1});
+    source.add_async(target.rhs,status,transport::balance::UniformSource<Real>{1});
     const auto report = status.check();
     const bool has_anchor = mpi::allreduce<mpi::Reduction::logical_or>(comm, ts::has_local_diffusion_anchor(report));
     check(has_anchor, "Convection lost the preceding diffusion anchor");
@@ -707,7 +707,7 @@ void frozen_system(const Exec& exec)
     Kokkos::View<double*,Space> residual("composed residual",f.host.n_own);Kokkos::deep_copy(exec,residual,0.0);status.begin_async();
     diffusion.add_residual_async(input.values.view().component(0),residual,boundary,status,law);
     convection.add_residual_async(input.values.view().component(0),residual,boundary,status,VelocityFlux{},reconstruction);
-    source.add_async(residual,status,ts::UniformSource<Real>{1});(void)status.check();
+    source.add_async(residual,status,transport::balance::UniformSource<Real>{1});(void)status.check();
     const auto r=snapshot(residual,exec);for(std::size_t i=0;i<r.extent(0);++i)near(r(i),0.0,5e-10,"Combined convection-diffusion/source residual is nonzero");
 }
 
@@ -730,7 +730,7 @@ void distributed_case(const Exec& exec,bool empty_last=false,bool globally_empty
     Kokkos::deep_copy(exec,left,2.0);Kokkos::deep_copy(exec,right,static_cast<float>(2+2*f.total));
     set_profile(boundary,0,left);set_profile(boundary,1,right);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);status.begin_async();
     boundary.finalize();
     convection.add_system_async(target,boundary,status,VelocityFlux{},reconstruction,cv::FixedValueInflow{});(void)status.check();matrix.commit();rhs.commit();
@@ -761,7 +761,7 @@ void rejection(const Exec& exec,Reject which)
     if(which==Reject::Inflow)boundary.set(0,bc::NormalGradient<Real>{0});
     cv::ConvectionOperator convection(a.plan);ts::AssemblyStatus<Exec> status(exec);Inputs input(a,exec);
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());linalg::Vector<double,Exec> rhs(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0);Kokkos::deep_copy(exec,target.rhs,0.0);
     if(which!=Reject::Pending)status.begin_async();
     boundary.finalize();
@@ -804,9 +804,9 @@ void rejection(const Exec& exec,Reject which)
         cv::ConvectionPlan<Exec,double> wide_plan(a.mesh.view(),a.connectivity.view(),comm,exec);
         cv::ConvectionOperator<Exec,double> wide(wide_plan);
         linalg::CsrMatrix<float,Exec> small(a.assembly.pattern());linalg::Vector<float,Exec> small_rhs(small.distribution());
-        const auto t=ts::make_system_view(small,small_rhs,a.assembly,exec);Kokkos::deep_copy(exec,t.values,0.0F);Kokkos::deep_copy(exec,t.rhs,0.0F);
+        const auto t=transport::assembly::make_system_view(small,small_rhs,a.assembly,exec);Kokkos::deep_copy(exec,t.values,0.0F);Kokkos::deep_copy(exec,t.rhs,0.0F);
         wide.add_system_async(t,boundary,status,cv::UniformMassFlux<double>{Kokkos::norm_min_v<double>});(void)status.check();small.commit();small_rhs.commit();
-    }else if(which==Reject::Batch){ts::SourceOperator source(a.mesh.view(),exec);source.add_async(target.rhs,status,ts::UniformSource<Real>{Kokkos::quiet_NaN_v<Real>});convection.add_system_async(target,boundary,status,VelocityFlux{});}
+    }else if(which==Reject::Batch){transport::balance::SourceOperator source(a.mesh.view(),exec);source.add_async(target.rhs,status,transport::balance::UniformSource<Real>{Kokkos::quiet_NaN_v<Real>});convection.add_system_async(target,boundary,status,VelocityFlux{});}
     else if(which==Reject::Time)convection.add_system_async(target,boundary,status,VelocityFlux{},cv::NoReconstruction{},cv::FixedValueInflow{},Kokkos::quiet_NaN_v<Real>);
     else convection.add_system_async(target,boundary,status,VelocityFlux{});
     (void)status.check();matrix.commit();rhs.commit();

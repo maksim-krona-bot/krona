@@ -1,4 +1,6 @@
 #pragma once
+
+#include <krona/transport/assembly/validation.hpp>
 #include <krona/numerics/reconstruction/limiter_types.hpp>
 #include <krona/numerics/riemann/hllc.hpp>
 #include <krona/transport/detail/component_pack.hpp>
@@ -63,7 +65,7 @@ public:
         validate_residual_rule(rule);
         validate_residual(reconstruction, output, false, false);
         submit_inner_residual(reconstruction, output, status.template device_flags<DiagnosticGroup>(execution_space_instance()),
-                              inner_range(faces), cell_range(cells), rule);
+                              checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces), cell_range(cells), rule);
     }
 
     /// @brief Adds exterior boundary contributions without waiting, one launch per nonempty patch.
@@ -122,7 +124,7 @@ public:
         validate_residual(reconstruction, output, true, detail::uses_prepared_face<Closure>);
         cells = cell_range(cells);
         const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
-        submit_inner_residual(reconstruction, output, flags, inner_range({}), cells, rule);
+        submit_inner_residual(reconstruction, output, flags, checked_inner_range({}, plan_.mesh_view().sizes.n_inner_faces), cells, rule);
         submit_boundary_residual(reconstruction, output, boundary, flags, closure, time, cells, rule);
     }
 
@@ -142,10 +144,11 @@ public:
     void add_inner_jacobian_async(Target target, Primitives values, Status& status,
                                   Linearization linearization, FaceRange faces = {}, 
                                   numerics::reconstruction::CellRange cells = {}) const {
-        validate_jacobian_target(target.blocks, target.entries);
+        assembly::validate_blocks<Exec, 5, 5>(target.blocks);
+        assembly::validate_face_entries<Exec>(target.entries, plan_.mesh_view().sizes);
         transport::detail::validate_pack<Exec, 5, false>(values, static_cast<std::size_t>(plan_.mesh_view().sizes.n_cells));
         const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
-        submit_inner_jacobian(target, values, flags, linearization, inner_range(faces), cell_range(cells));
+        submit_inner_jacobian(target, values, flags, linearization, checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces), cell_range(cells));
     }
 
     /// @brief Adds physical boundary blocks to owned diagonals using the selected closure.
@@ -171,7 +174,8 @@ public:
                                      Status& status, Closure closure,
                                      Real time = 0, numerics::reconstruction::CellRange cells = {},
                                      Linearization linearization = {}) const {
-        validate_jacobian_target(target.blocks, target.entries);
+        assembly::validate_blocks<Exec, 5, 5>(target.blocks);
+        assembly::validate_face_entries<Exec>(target.entries, plan_.mesh_view().sizes);
         validate_boundary_request<Closure>(boundary, time);
         validate_reconstruction(reconstruction, true, detail::jacobian_uses_prepared_face<Closure, Linearization>);
         const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
@@ -200,13 +204,14 @@ public:
     void add_jacobian_async(Target target, Reconstruction reconstruction, const Boundary& boundary,
                             Status& status, InnerLinearization inner, Closure closure, Real time = 0,
                             numerics::reconstruction::CellRange cells = {}, BoundaryLinearization outer = {}) const {
-        validate_jacobian_target(target.blocks, target.entries);
+        assembly::validate_blocks<Exec, 5, 5>(target.blocks);
+        assembly::validate_face_entries<Exec>(target.entries, plan_.mesh_view().sizes);
         validate_boundary_request<Closure>(boundary, time);
         validate_reconstruction(reconstruction, true,
                                 detail::jacobian_uses_prepared_face<Closure, BoundaryLinearization>);
         cells = cell_range(cells);
         const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
-        submit_inner_jacobian(target, reconstruction.values(), flags, inner, inner_range({}), cells);
+        submit_inner_jacobian(target, reconstruction.values(), flags, inner, checked_inner_range({}, plan_.mesh_view().sizes.n_inner_faces), cells);
         submit_boundary_jacobian(target, reconstruction, boundary, flags, closure, time, cells, outer);
     }
 
@@ -220,36 +225,6 @@ private:
     plan_type plan_; ///< Validated mesh stencil, patch ranges, and execution instance.
     StateLaw law_;   ///< Primitive-to-Riemann-state conversion policy.
     Solver solver_;  ///< Riemann solver returning unit-area fluxes.
-
-    /// @brief Resolves and checks a half-open inner-face range (`end == -1` selects through `n_inner_faces`).
-    /// @param range Requested inner-face interval.
-    /// @return Validated half-open face interval.
-    FaceRange inner_range(FaceRange range) const {
-        const auto count = plan_.mesh_view().sizes.n_inner_faces;
-        if (range.end == -1) range.end = count;
-        mpi::require(range.begin >= 0 && range.end >= range.begin && range.end <= count, "Euler: invalid inner face range");
-        return range;
-    }
-
-    /// @brief Checks BSR block width (5x5), memory accessibility, and entry-map extents.
-    /// @tparam Blocks Writable rank-3 block view.
-    /// @tparam Entries Face/row-to-entry index map.
-    /// @param blocks Matrix block storage.
-    /// @param entries Index map matching the local mesh.
-    template<class Blocks, class Entries>
-    void validate_jacobian_target(const Blocks& blocks, const Entries& entries) const {
-        using Value = typename Blocks::value_type;
-        static_assert(Blocks::rank == 3);
-        static_assert(std::is_floating_point_v<Value> && !std::is_const_v<Value>);
-        static_assert(Kokkos::SpaceAccessibility<Exec, typename Blocks::memory_space>::accessible
-                      && Kokkos::SpaceAccessibility<Exec, typename Entries::memory_space>::accessible);
-        const auto sizes = plan_.mesh_view().sizes;
-        mpi::require(blocks.extent(1) == 5 && blocks.extent(2) == 5
-                     && entries.diagonal.extent(0) == static_cast<std::size_t>(sizes.n_own)
-                     && entries.owner_entries.extent(0) == static_cast<std::size_t>(sizes.n_inner_faces)
-                     && entries.neighbour_entries.extent(0) == static_cast<std::size_t>(sizes.n_internal_faces),
-                     "Euler: Jacobian target dimensions do not match the mesh");
-    }
 
     /// @brief Checks that the boundary manager is compressible/thermal, `time` is finite, and geometry matches.
     /// @tparam Closure Exterior-state closure type (guarded against passing `time` in the closure slot).

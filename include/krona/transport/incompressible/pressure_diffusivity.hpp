@@ -1,7 +1,7 @@
 #pragma once
 
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
-#include <krona/transport/scalar/diffusion/validate_coefficient.hpp>
+#include <krona/transport/diffusion/validate_coefficient.hpp>
 
 namespace krona::transport::incompressible {
 
@@ -21,8 +21,8 @@ struct PressureDiffusivity {
     /// @param mesh Mesh supplying face and cell counts including MPI ghosts.
     template<class Exec, class Space>
     void validate(const mesh::device::MeshView<Space>& mesh) const {
-        scalar::diffusion::validate_face_coefficient<Exec>(mesh, density);
-        scalar::diffusion::validate_face_coefficient<Exec>(mesh, d);
+        transport::validate_face_coefficient<Exec>(mesh, density);
+        transport::validate_face_coefficient<Exec>(mesh, d);
     }
 
     /// @brief Evaluates `rho_f * d_bar_f` at an interior or boundary face context.

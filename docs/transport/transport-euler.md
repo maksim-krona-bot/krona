@@ -226,7 +226,7 @@ The Jacobian methods assemble the derivative of the **outward flux sum** (opposi
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/linalg/field_transfer.hpp>
-#include <krona/transport/block_assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 
 const linalg::FaceAssemblyPlan assembly(host, comm, exec);
 linalg::BsrMatrix<SolverReal, Exec> matrix(assembly.pattern(), 5);
@@ -234,7 +234,7 @@ linalg::Vector<SolverReal, Exec> rhs(matrix.distribution());
 
 const auto closure = eu::EvaluatedExterior<>{};
 const auto inner = eu::FrozenRusanov{gas};
-const auto target = transport::make_block_assembly_view(matrix, assembly, exec);
+const auto target = transport::assembly::make_block_view(matrix, assembly, exec);
 Kokkos::deep_copy(exec, target.blocks, SolverReal{0});
 r.fill_async(exec, AccumulationReal{0});
 
@@ -248,7 +248,7 @@ matrix.commit();
 rhs.commit();
 ```
 
-`target` must share `assembly.pattern()` and have block width 5. Custom backends can pass `transport::BlockAssemblyView{blocks, entries}`. All Jacobian methods are additive and never clear blocks.
+`target` must share `assembly.pattern()` and expose a 5×5 block. Use [`subblock<5>`](transport-assembly.md) for a larger system. Custom backends can pass `transport::assembly::BlockView{blocks, entries}`. All Jacobian methods are additive and never clear blocks.
 
 ### Inner faces
 

@@ -2,9 +2,9 @@
 
 #include <krona/mesh/device/mesh_view.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 
-namespace krona::transport::scalar::diffusion {
+namespace krona::transport {
 
 /// @brief Invokes the optional host storage check of a custom face provider.
 /// @tparam Exec Execution space that will read the face data.
@@ -26,7 +26,7 @@ void validate_face_coefficient(const mesh::device::MeshView<Space>& mesh, const 
 /// @param c Provider wrapping the face coefficient view.
 template<class Exec, class Space, class View>
 void validate_face_coefficient(const mesh::device::MeshView<Space>& mesh, FaceCoefficient<View> c)
-{ scalar::detail::validate_view<Exec>(c.values, static_cast<std::size_t>(mesh.sizes.n_faces)); }
+{ transport::detail::validate_view<Exec>(c.values, static_cast<std::size_t>(mesh.sizes.n_faces)); }
 
 /// @brief Rejects `OwnerCellCoefficient` when inner faces exist and checks owned cell extent.
 /// @tparam Exec Kokkos execution space that will read the coefficient view.
@@ -37,8 +37,8 @@ void validate_face_coefficient(const mesh::device::MeshView<Space>& mesh, FaceCo
 template<class Exec, class Space, class View>
 void validate_face_coefficient(const mesh::device::MeshView<Space>& mesh, OwnerCellCoefficient<View> c) {
     mpi::require(mesh.sizes.n_inner_faces == 0,
-        "Scalar diffusion: OwnerCellCoefficient is exterior-only; use InterpolatedCellCoefficient for interior faces");
-    scalar::detail::validate_view<Exec>(c.values, static_cast<std::size_t>(mesh.sizes.n_own));
+        "Transport: OwnerCellCoefficient is exterior-only. Use InterpolatedCellCoefficient for interior faces");
+    transport::detail::validate_view<Exec>(c.values, static_cast<std::size_t>(mesh.sizes.n_own));
 }
 
 /// @brief Checks that a cell-interpolated coefficient view covers owned and ghost cells.
@@ -50,7 +50,7 @@ void validate_face_coefficient(const mesh::device::MeshView<Space>& mesh, OwnerC
 /// @param c Cell coefficient provider to validate.
 template<class Exec, class Space, class View, class Interpolation>
 void validate_face_coefficient(const mesh::device::MeshView<Space>& mesh, InterpolatedCellCoefficient<View, Interpolation> c) {
-    scalar::detail::validate_view<Exec>(c.values, static_cast<std::size_t>(mesh.sizes.n_cells));
+    transport::detail::validate_view<Exec>(c.values, static_cast<std::size_t>(mesh.sizes.n_cells));
 }
 
-} // namespace krona::transport::scalar::diffusion
+} // namespace krona::transport

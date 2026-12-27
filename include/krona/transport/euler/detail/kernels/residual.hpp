@@ -2,7 +2,8 @@
 
 #include <krona/boundary/geometry_view.hpp>
 #include <krona/numerics/reconstruction/limiter_types.hpp>
-#include <krona/transport/detail/assembly_output.hpp>
+#include <krona/transport/assembly/detail/accumulate.hpp>
+#include <krona/transport/compressible/detail/assembly_output.hpp>
 #include <krona/transport/detail/point_context.hpp>
 #include <krona/transport/euler/detail/face_physics.hpp>
 #include <krona/transport/face_range.hpp>
@@ -52,7 +53,7 @@ struct InnerResidualRows {
 
                 // Flux points from owner to neighbour. The residual subtracts outward flux.
                 const A sign = data.owner(f) == static_cast<LocalIndex>(cell) ? A{-1} : A{1};
-                transport::detail::accumulate_flux(sum, flux.flux, sign * static_cast<A>(data.area(f)));
+                compressible::detail::accumulate_flux(sum, flux.flux, sign * static_cast<A>(data.area(f)));
             } else {
                 const auto bases = physics.inner_bases(data, f, cell, current);
                 if (!physics.valid_inner_bases(bases.left, bases.right)) continue;
@@ -65,11 +66,11 @@ struct InnerResidualRows {
                     const numerics::reconstruction::FacePoint<> point{f, sample.offset, slot};
                     const auto flux = physics.inner_flux(data, f, point, bases.left, bases.right);
                     if (flux.valid())
-                        transport::detail::accumulate_flux(sum, flux.flux, sign * static_cast<A>(sample.weight));
+                        compressible::detail::accumulate_flux(sum, flux.flux, sign * static_cast<A>(sample.weight));
                 }
             }
         }
-        if (!transport::detail::add_row(output, cell, sum)) physics.flags.set(BadOutput);
+        if (!assembly::detail::add_row(output, cell, sum)) physics.flags.set(BadOutput);
     }
 };
 
@@ -114,7 +115,7 @@ struct BoundaryResidualFaces {
         if constexpr (std::is_same_v<Rule, CentroidIntegration>) {
             const auto flux = physics.boundary_flux(c, condition, model, closure, current, f);
             if (!flux.valid()) return;
-            transport::detail::accumulate_flux(contribution, flux.flux, -static_cast<A>(geometry.face_area(f)));
+            compressible::detail::accumulate_flux(contribution, flux.flux, -static_cast<A>(geometry.face_area(f)));
         } else {
             const auto count = quadrature.point_count(f);
             for (std::size_t slot = 0; slot < count; ++slot) {
@@ -123,12 +124,12 @@ struct BoundaryResidualFaces {
                 const auto context = transport::detail::point_context(c, sample);
                 const auto flux = physics.boundary_flux(context, condition, model, closure, current, point);
                 if (flux.valid())
-                    transport::detail::accumulate_flux(contribution, flux.flux, -static_cast<A>(sample.weight));
+                    compressible::detail::accumulate_flux(contribution, flux.flux, -static_cast<A>(sample.weight));
             }
         }
         // Two faces can share an owner and write the same residual component.
         for (std::size_t k = 0; k < contribution.size(); ++k)
-            if (!transport::detail::atomic_add(&output(cell, k), contribution[k])) physics.flags.set(BadOutput);
+            if (!assembly::detail::atomic_add(&output(cell, k), contribution[k])) physics.flags.set(BadOutput);
     }
 };
 

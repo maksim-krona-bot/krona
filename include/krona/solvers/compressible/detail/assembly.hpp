@@ -4,7 +4,7 @@
 #include <krona/solvers/compressible/detail/residual_norms.hpp>
 #include <krona/solvers/compressible/detail/solver_declaration.hpp>
 #include <krona/solvers/compressible/detail/state.hpp>
-#include <krona/transport/block_assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/euler/wall_jacobian.hpp>
 
 #include <cmath>
@@ -49,7 +49,7 @@ template<class Boundary, class BoundaryReconstruction>
 void Solver<Exec, Real, Properties, EOS, Storage>::assemble_jacobian(const Boundary& boundary,
                                                                      const BoundaryReconstruction& reconstruction,
                                                                      const StepContext& step) {
-    const auto target = transport::make_block_assembly_view(matrix_, assembly_, exec_);
+    const auto target = transport::assembly::make_block_view(matrix_, assembly_, exec_);
     Kokkos::deep_copy(exec_, target.blocks, SolverReal{0});
 
     // The compact implicit stencil uses cell-centred values on inner faces.

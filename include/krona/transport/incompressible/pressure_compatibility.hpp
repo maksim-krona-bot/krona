@@ -2,7 +2,7 @@
 
 #include <krona/mesh/device/mesh_view.hpp>
 #include <krona/mpi/collectives.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 
 #include <algorithm>
 #include <array>
@@ -90,9 +90,9 @@ CompatibilityReport check_compatibility_impl(mpi::CommView comm, const Exec& exe
                          std::isfinite(options.absolute_tolerance) && options.absolute_tolerance >= AccumulationReal{0},
                      "Incompressible continuity: compatibility tolerances must be finite and nonnegative");
         const LocalIndex n_own = static_cast<LocalIndex>(rhs.extent(0));
-        scalar::detail::validate_view<Exec>(rhs, static_cast<std::size_t>(n_own));
+        transport::detail::validate_view<Exec>(rhs, static_cast<std::size_t>(n_own));
         if (include_boundary_flux)
-            scalar::detail::validate_view<Exec>(mass_flux, static_cast<std::size_t>(total_faces));
+            transport::detail::validate_view<Exec>(mass_flux, static_cast<std::size_t>(total_faces));
 
         const std::int32_t local_flag = local_anchor ? 1 : 0;
         const bool anchored = mpi::allreduce<mpi::Reduction::logical_or>(comm, local_flag) != 0;

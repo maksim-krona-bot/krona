@@ -1,8 +1,9 @@
 #include <harness/runner.hpp>
+#include <transport/mesh_fixture.hpp>
 
 #include <krona/transport/scalar/diffusion/operator.hpp>
-#include <krona/transport/scalar/assembly.hpp>
-#include <krona/transport/scalar/source/operator.hpp>
+#include <krona/transport/assembly/adapter.hpp>
+#include <krona/transport/balance/source.hpp>
 #include <krona/mpi/collectives.hpp>
 #include <krona/linalg/csr_matrix.hpp>
 #include <krona/linalg/face_assembly.hpp>
@@ -30,7 +31,9 @@ using Real = ComputeReal;
 using Space = typename Exec::memory_space;
 using krona::test::check;
 
-#include "diffusion/fixture.hpp"
+using test::transport_mesh::Fixture;
+using test::transport_mesh::bar;
+using test::transport_mesh::skew_grid;
  
 /// @brief Owns shared mesh/auxiliary allocations, diffusion geometry and native assembly maps.
 struct Attached {
@@ -146,7 +149,7 @@ void source_case(const Exec& exec) {
     fields::FieldStorage<double, 3, Exec> field("source", boundary.required_field_size(), fields::FieldLocation::Custom, exec); field.fill_async(exec, 0);
     const auto law = transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{2}};
     Kokkos::View<Real*, Space> source("source density", static_cast<std::size_t>(f.host.n_own)); Kokkos::deep_copy(exec, source, Real{3});
-    const ts::CellSource provider{source};
+    const transport::balance::CellSource provider{source};
     boundary.finalize();
     check(solve_field(a, field.view().component(0), boundary, settings(), law, provider).converged, "source solve failed");
     const auto h = snapshot(field, exec);
@@ -383,7 +386,7 @@ void assembly_case(const Exec& exec) {
         td::DiffusionOperator<> diffusion(first);
         ts::AssemblyStatus<Exec> status(exec);
         linalg::Vector<double, Exec> rhs(scalar.distribution());
-        const auto target = ts::make_system_view(scalar, rhs, assembly, exec);
+        const auto target = transport::assembly::make_system_view(scalar, rhs, assembly, exec);
         status.begin_async();
         boundary.finalize();
         diffusion.add_system_async(target, boundary, status);
@@ -447,14 +450,14 @@ void additive_case(const Exec& exec) {
     boundary.set(0, bc::FixedValue<Real>{1}); boundary.set(1, bc::FixedValue<Real>{2});
     linalg::CsrMatrix<double, Exec> matrix(a.assembly.pattern());
     linalg::Vector<double, Exec> rhs(matrix.distribution());
-    const auto target = ts::make_system_view(matrix, rhs, a.assembly, exec);
+    const auto target = transport::assembly::make_system_view(matrix, rhs, a.assembly, exec);
     Kokkos::deep_copy(exec, target.values, 7.0); Kokkos::deep_copy(exec, target.rhs, 11.0);
     td::DiffusionOperator<> diffusion(a.plan);
-    ts::SourceOperator<> source(a.mesh.view(), exec);
+    transport::balance::SourceOperator<> source(a.mesh.view(), exec);
     ts::AssemblyStatus<Exec> status(exec); status.begin_async();
     boundary.finalize();
     diffusion.add_system_async(target, boundary, status, transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{2}});
-    source.add_async(target.rhs, status, ts::UniformSource<Real>{4});
+    source.add_async(target.rhs, status, transport::balance::UniformSource<Real>{4});
     diffusion.add_system_async(target, boundary, status, transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{3}});
     (void)status.check(); matrix.commit(); rhs.commit();
     const auto hv = copy_view(matrix.read_values(exec), exec);
@@ -503,15 +506,15 @@ void residual_case_impl(const Exec& exec) {
     const auto law=transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{2}};
     linalg::CsrMatrix<double,Exec> matrix(a.assembly.pattern());
     linalg::Vector<double,Exec> rhs(matrix.distribution()),x(matrix.distribution()),y(matrix.distribution());
-    const auto target=ts::make_system_view(matrix,rhs,a.assembly,exec);
+    const auto target=transport::assembly::make_system_view(matrix,rhs,a.assembly,exec);
     Kokkos::deep_copy(exec,target.values,0.0); Kokkos::deep_copy(exec,target.rhs,0.0);
-    td::DiffusionOperator<> diffusion(a.plan); ts::SourceOperator<> source(a.mesh.view(),exec);
+    td::DiffusionOperator<> diffusion(a.plan); transport::balance::SourceOperator<> source(a.mesh.view(),exec);
     ts::AssemblyStatus<Exec> status(exec); status.begin_async();
     boundary.finalize();
     diffusion.add_system_async(target,boundary,status,law);
-    source.add_async(target.rhs,status,ts::UniformSource<Real>{3});
+    source.add_async(target.rhs,status,transport::balance::UniformSource<Real>{3});
     diffusion.add_residual_async(values,residual.view().component(1),boundary,status,law);
-    source.add_async(residual.view().component(1),status,ts::UniformSource<Real>{3});
+    source.add_async(residual.view().component(1),status,transport::balance::UniformSource<Real>{3});
     (void)status.check(); matrix.commit();rhs.commit();
     x.copy_from_component_async(values,exec);x.commit();matrix.apply(x,y);
     const auto hb=copy_view(rhs.read(exec),exec),hy=copy_view(y.read(exec),exec);
@@ -571,9 +574,9 @@ void bsr_slice_case(const Exec& exec) {
     linalg::BsrPattern<Exec> pattern(a.assembly.pattern(),3);linalg::BsrMatrix<double,Exec> block(pattern);
     linalg::Vector<double,Exec> b(scalar.distribution()),bb(block.distribution());
     Kokkos::deep_copy(exec,block.overwrite_blocks(exec),7.0);bb.fill_async(11.0,exec);
-    const auto scalar_target=ts::make_system_view(scalar,b,a.assembly,exec);
+    const auto scalar_target=transport::assembly::make_system_view(scalar,b,a.assembly,exec);
     Kokkos::deep_copy(exec,scalar_target.values,7.0);Kokkos::deep_copy(exec,scalar_target.rhs,11.0);
-    const auto block_target=ts::make_system_view(block,bb,a.assembly,exec,1);
+    const auto block_target=transport::assembly::make_system_view(block,bb,a.assembly,exec,1);
     ts::AssemblyStatus<Exec> status(exec);status.begin_async();td::DiffusionOperator<> diffusion(a.plan);
     boundary.finalize();
     diffusion.add_system_async(scalar_target,boundary,status);diffusion.add_system_async(block_target,boundary,status);
@@ -610,7 +613,7 @@ void rejected(const Exec& exec) {
         linalg::CsrMatrix<double, Exec> matrix(a.assembly.pattern());
         linalg::Vector<double, Exec> rhs(matrix.distribution());
         ts::AssemblyStatus<Exec> status(exec);
-        const auto target = ts::make_system_view(matrix, rhs, a.assembly, exec);
+        const auto target = transport::assembly::make_system_view(matrix, rhs, a.assembly, exec);
         Kokkos::deep_copy(exec, target.values, 0.0); Kokkos::deep_copy(exec, target.rhs, 0.0);
         status.begin_async();
         if constexpr (Which == 0) status.begin_async();
@@ -623,14 +626,14 @@ void rejected(const Exec& exec) {
             op.add_residual_async(values, values, boundary, status);
         } else if constexpr (Which == 10) {
             linalg::FaceAssemblyPlan<Exec> different_graph(f.host, comm, exec);
-            const auto invalid = ts::make_system_view(matrix, rhs, different_graph, exec);
+            const auto invalid = transport::assembly::make_system_view(matrix, rhs, different_graph, exec);
             (void)invalid;
         } else if constexpr (Which == 2)
             op.add_system_async(target, boundary, status, transport::IsotropicDiffusion{transport::UniformCoefficient<Real>{0}});
         else op.add_system_async(target, boundary, status);
         if constexpr (Which == 3)
-            ts::SourceOperator<Exec, Real>(a.mesh.view(), exec).add_async(target.rhs, status,
-                ts::UniformSource<Real>{std::numeric_limits<Real>::quiet_NaN()});
+            transport::balance::SourceOperator<Exec, Real>(a.mesh.view(), exec).add_async(target.rhs, status,
+                transport::balance::UniformSource<Real>{std::numeric_limits<Real>::quiet_NaN()});
         (void)status.check(); matrix.commit(); rhs.commit();
     }
     check(false, "invalid system unexpectedly accepted");

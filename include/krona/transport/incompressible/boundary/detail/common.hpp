@@ -5,7 +5,7 @@
 #include <krona/boundary/physical/relations.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
 #include <krona/math/vector3.hpp>
-#include <krona/transport/scalar/diffusion/detail/correction.hpp>
+#include <krona/transport/detail/correction.hpp>
 
 #include <Kokkos_NumericTraits.hpp>
 
@@ -114,11 +114,11 @@ void validate_velocity_correction(const Correction& correction, std::size_t n_ow
     if constexpr (requires { correction.template validate<Exec>(n_own); }) {
         mpi::guarded([&] { correction.template validate<Exec>(n_own); });
     } else if constexpr (requires { correction.x; correction.y; correction.z; }) {
-        scalar::diffusion::detail::validate_correction_data<Exec>(correction.x, n_own);
-        scalar::diffusion::detail::validate_correction_data<Exec>(correction.y, n_own);
-        scalar::diffusion::detail::validate_correction_data<Exec>(correction.z, n_own);
+        transport::detail::validate_correction_data<Exec>(correction.x, n_own);
+        transport::detail::validate_correction_data<Exec>(correction.y, n_own);
+        transport::detail::validate_correction_data<Exec>(correction.z, n_own);
     } else {
-        scalar::diffusion::detail::validate_correction_data<Exec>(correction, n_own);
+        transport::detail::validate_correction_data<Exec>(correction, n_own);
     }
 }
 

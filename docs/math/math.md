@@ -6,7 +6,8 @@
 | --- | --- |
 | `vector3.hpp` — `Vector3<Real>` | `x, y, z`; indexed access `v[i]`; addition, subtraction, scaling and division. Member/free `dot`, `cross`, `norm2`, `norm`. |
 | `matrix3.hpp` — `Matrix3<Real>` | Row-major `data[row][column]`, also accessed as `m(row,column)`; zero by default. `identity()`, matrix-vector and matrix-matrix products, arithmetic, `transpose`, `trace`, `determinant`, `outer(a,b)`. |
-| `matrix5.hpp` — `Matrix5<Real>` | Row-major `values[5*row+column]`, also accessed as `m(row,column)`. Zero by default. Matrix products use `a*b`. |
+| `static_matrix.hpp` — `StaticMatrix<Real, Rows, Columns = Rows>` | Zero-initialized row-major storage. Use `m(row, column)` or `values[Columns*row+column]`. Products `a*b` support rectangular shapes and use the common scalar type. |
+| `matrix5.hpp` — `Matrix5<Real>` | Alias of `StaticMatrix<Real, 5>` for the five compressible flow variables. |
 | `symmetric_tensor3.hpp` — `SymmetricTensor3<Real>` | Six values in order `xx, yy, zz, xy, xz, yz`; symmetric indexed access, arithmetic, tensor-vector product, `to_matrix`, `trace`, `symmetric_outer`, `double_contract`, `quadratic_form`. |
 | `inverse_spd.hpp` — `inverse_spd` | Checked Cholesky inverse of a symmetric positive-definite 3-by-3 matrix; returns `bool`. |
 

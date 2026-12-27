@@ -2,7 +2,8 @@
 
 #include <krona/boundary/geometry_view.hpp>
 #include <krona/numerics/reconstruction/limiter_types.hpp>
-#include <krona/transport/detail/assembly_output.hpp>
+#include <krona/transport/assembly/detail/accumulate.hpp>
+#include <krona/transport/compressible/detail/assembly_output.hpp>
 #include <krona/transport/euler/boundary_jacobian.hpp>
 #include <krona/transport/euler/detail/face_physics.hpp>
 
@@ -71,7 +72,7 @@ struct BoundaryJacobianFaces {
             for (std::size_t column = 0; column < 5; ++column) {
                 const A contribution = area * static_cast<A>(derivative.block(row, column));
                 if (contribution == A{0}) continue;
-                if (!transport::detail::atomic_add(&target.blocks(entry, row, column), contribution))
+                if (!assembly::detail::atomic_add(&target.blocks(entry, row, column), contribution))
                     physics.flags.set(BadJacobian);
             }
     }

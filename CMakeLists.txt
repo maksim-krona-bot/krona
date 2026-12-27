@@ -744,12 +744,12 @@ krona_interface(viscous krona::execution krona::math)
 krona_interface(time_derivative krona::execution krona::mpi)
 
 
-    #========================
-    #=== SCALAR TRANSPORT ===
-    #========================   
-# Molecular transport properties; independent of EOS, mesh and transport operators.
+    #==========================
+    #=== TRANSPORT POLICIES ===
+    #==========================
+# Molecular transport properties are independent of EOS, mesh and transport operators.
 krona_interface(transport_properties krona::execution krona::mpi)
-krona_interface(transport_diffusion krona::execution)
+krona_interface(transport_diffusion krona::mesh_device)
 
 
     #==================================
@@ -777,9 +777,11 @@ target_link_libraries(krona_boundary_physical
 
 
     #===========================
-    #=== TRANSPORT TRANSIENT ===
+    #=== TRANSPORT OPERATORS ===
     #===========================
-krona_interface(transport_transient krona::fields krona::time_derivative krona::diagnostics)
+krona_interface(transport_assembly krona::math krona::fields krona::mpi)
+krona_interface(transport_balance krona::transport_assembly krona::mesh_device krona::diagnostics)
+krona_interface(transport_transient krona::transport_assembly krona::time_derivative krona::diagnostics)
 
 
     #========================
@@ -793,8 +795,8 @@ target_link_libraries(krona_transport_scalar_config
     PUBLIC krona::gradient krona::mpi
     PRIVATE krona::warnings krona::toml_config)
 
-krona_interface(transport_scalar_diffusion krona::transport_diffusion krona::mesh_device krona::boundary_scalar krona::gradient krona::mpi krona::diagnostics)
-krona_interface(transport_scalar_convection krona::mesh_device krona::boundary_scalar krona::reconstruction_mesh krona::fields krona::mpi krona::diagnostics)
+krona_interface(transport_scalar_diffusion krona::transport_balance krona::transport_diffusion krona::mesh_device krona::boundary_scalar krona::gradient krona::mpi krona::diagnostics)
+krona_interface(transport_scalar_convection krona::transport_balance krona::mesh_device krona::boundary_scalar krona::reconstruction_mesh krona::fields krona::mpi krona::diagnostics)
 krona_interface(transport_scalar krona::transport_scalar_config krona::transport_scalar_diffusion
                 krona::transport_scalar_convection krona::transport_transient
                 krona::mesh_device krona::fields krona::boundary_scalar krona::halo krona::mpi)
@@ -802,12 +804,12 @@ krona_interface(transport_scalar krona::transport_scalar_config krona::transport
     #========================= 
     #=== VISCOUS TRANSPORT ===
     #=========================
-krona_interface(transport_viscous krona::viscous krona::boundary_physical krona::flow krona::transport_properties krona::diagnostics)
+krona_interface(transport_viscous krona::transport_assembly krona::viscous krona::boundary_physical krona::flow krona::transport_properties krona::diagnostics)
 
     #=======================
     #=== TRANSPORT EULER ===
     #=======================
-krona_interface(transport_euler krona::boundary_physical krona::flow krona::riemann krona::reconstruction_mesh krona::diagnostics)
+krona_interface(transport_euler krona::transport_assembly krona::boundary_physical krona::flow krona::riemann krona::reconstruction_mesh krona::diagnostics)
 
     #================================
     #=== COMPRESSIBLE FLOW CONFIG ===
@@ -824,6 +826,7 @@ target_link_libraries(krona_transport_compressible_config
     #=== INCOMPRESSIBLE TRANSPORT ===
     #================================
 krona_interface(transport_incompressible
+    krona::transport_balance
     krona::transport_scalar_diffusion
     krona::transport_scalar_convection
     krona::transport_properties

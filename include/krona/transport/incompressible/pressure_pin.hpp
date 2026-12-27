@@ -9,7 +9,7 @@
 #include <krona/diagnostics/device_flags.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 
 #include <Kokkos_Core.hpp>
 
@@ -299,9 +299,9 @@ void pin_pressure_system_async(mesh::device::MeshView<Space> mesh, System system
         const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
         const auto inner = static_cast<std::size_t>(mesh.sizes.n_inner_faces);
         const auto internal = static_cast<std::size_t>(mesh.sizes.n_internal_faces);
-        scalar::detail::validate_output<Exec>(system.values, system.values.extent(0));
-        scalar::detail::validate_output<Exec>(system.rhs, owned);
-        scalar::detail::validate_view<Exec>(is_pinned, cells);
+        transport::detail::validate_output<Exec>(system.values, system.values.extent(0));
+        transport::detail::validate_output<Exec>(system.rhs, owned);
+        transport::detail::validate_view<Exec>(is_pinned, cells);
         mpi::require(system.rhs.extent(0) == owned &&
                          system.entries.diagonal.extent(0) == owned &&
                          system.entries.owner_entries.extent(0) == inner &&

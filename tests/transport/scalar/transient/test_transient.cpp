@@ -2,9 +2,8 @@
 
 #include <krona/transport/transient/operator.hpp>
 #include <krona/transport/transient/accepted_history.hpp>
-#include <krona/transport/block_assembly_view.hpp>
+#include <krona/transport/assembly/views.hpp>
 #include <krona/transport/scalar/status.hpp>
-#include <krona/transport/scalar/system_view.hpp>
 #include <krona/mpi/collectives.hpp>
 #include "test_helpers.hpp"
 
@@ -56,7 +55,7 @@ void additive(const Exec& exec)
     auto residual = input<double>(exec, {8, 9, 10});
     test::complete(exec, [&] {
         status.begin_async();
-        op.add_system_async(ts::SystemView{values, rhs, entries}, status, derivative, tt::CellMass{mass}, h);
+        op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status, derivative, tt::CellMass{mass}, h);
         op.add_residual_async(phi, residual, status, derivative, tt::CellMass{mass}, h);
         const auto report = status.check();
         check(!ts::has_local_diffusion_anchor(report), "A temporal diagonal is not a diffusion boundary anchor");
@@ -81,7 +80,7 @@ void additive(const Exec& exec)
     // Reuse the residual as the RHS for a correction solve. The matrix pass only needs the new-time mass.
     auto correction_values = input<double>(exec, {10, 20, 30, 40, 50, 60});
     status.begin_async();
-    op.add_jacobian_async(ts::MatrixView{correction_values, entries}, status, derivative, tt::CellMass{mass});
+    op.add_jacobian_async(transport::assembly::MatrixView{correction_values, entries}, status, derivative, tt::CellMass{mass});
     (void)status.check();
     const auto correction_a = host_copy(correction_values);
     const auto correction_rhs = host_copy(residual);
@@ -137,7 +136,7 @@ void strided(const Exec& exec)
     tt::TransientOperator<Exec, double> op(2, exec);
     test::complete(exec, [&] {
         status.begin_async();
-        op.add_system_async(ts::SystemView{slice, b, entries}, status, nt::BackwardEuler{}.coefficients(0.5),
+        op.add_system_async(transport::assembly::SystemView{slice, b, entries}, status, nt::BackwardEuler{}.coefficients(0.5),
             tt::DensityVolumeMass{volumes, 2.f}, tt::time_history(tt::TimeLevel{tt::UniformMass{3.f}, old}));
         static_cast<void>(status.check());
     });
@@ -173,10 +172,10 @@ double decay(const Exec& exec, int steps, bool bdf, bool variable = false)
         status.begin_async();
         const auto newest = tt::TimeLevel{tt::UniformMass{1.0}, previous};
         if (bdf && step > 0)
-            op.add_system_async(ts::SystemView{a, b, entries}, status, nt::Bdf2{}.coefficients(dt, previous_dt), tt::UniformMass{1.0},
+            op.add_system_async(transport::assembly::SystemView{a, b, entries}, status, nt::Bdf2{}.coefficients(dt, previous_dt), tt::UniformMass{1.0},
                 tt::time_history(newest, tt::TimeLevel{tt::UniformMass{1.0}, older}));
         else
-            op.add_system_async(ts::SystemView{a, b, entries}, status, nt::BackwardEuler{}.coefficients(dt),
+            op.add_system_async(transport::assembly::SystemView{a, b, entries}, status, nt::BackwardEuler{}.coefficients(dt),
                 tt::UniformMass{1.0}, tt::time_history(newest));
         static_cast<void>(status.check());
         const double next = host_copy(b)(0)/host_copy(a)(0);
@@ -236,7 +235,7 @@ void blocks(const Exec& exec)
     const auto mass = tt::CellMass{volumes};
     const auto accepted = history.history<2>(mass);
     const auto derivative = nt::Bdf2{}.coefficients(0.5);
-    const auto matrix = transport::BlockAssemblyView{blocks, entries};
+    const auto matrix = transport::assembly::BlockView{blocks, entries};
     tt::AssemblyStatus<Exec> status(exec);
     tt::TransientOperator<Exec, double, width> temporal(owned, exec);
 
@@ -301,7 +300,7 @@ void empty(const Exec& exec)
     tt::TransientOperator<Exec, double> op(0, exec);
     status.begin_async();
     const auto h = tt::time_history(tt::TimeLevel{tt::UniformMass{1.0}, values});
-    op.add_system_async(ts::SystemView{values, values, entries}, status, nt::BackwardEuler{}.coefficients(1.0), tt::UniformMass{1.0}, h);
+    op.add_system_async(transport::assembly::SystemView{values, values, entries}, status, nt::BackwardEuler{}.coefficients(1.0), tt::UniformMass{1.0}, h);
     op.add_residual_async(values, values, status, nt::BackwardEuler{}.coefficients(1.0), tt::UniformMass{1.0}, h);
     static_cast<void>(status.check());
 }
@@ -327,7 +326,7 @@ void mass_precision(const Exec& exec)
     tt::TransientOperator<Exec, double> op(3, exec);
     tt::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    op.add_system_async(ts::SystemView{values, rhs, entries}, status, derivative, mass, history);
+    op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status, derivative, mass, history);
     op.add_residual_async(current, residual, status, derivative, mass, history);
     static_cast<void>(status.check());
     const auto hv = host_copy(volumes);
@@ -348,7 +347,7 @@ void mass_precision(const Exec& exec)
     const auto scalar_mass = tt::DensityVolumeMass{volumes, 1.e20f};
     const auto scalar_history = tt::time_history(tt::TimeLevel{scalar_mass, old});
     status.begin_async();
-    op.add_system_async(ts::SystemView{values, rhs, entries}, status, derivative, scalar_mass, scalar_history);
+    op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status, derivative, scalar_mass, scalar_history);
     static_cast<void>(status.check());
     const auto scalar_a = host_copy(values);
     for (std::size_t i = 0; i < 3; ++i) {
@@ -372,7 +371,7 @@ void precision_selection(const Exec& exec)
     tt::AssemblyStatus<Exec> status(exec);
     const auto history = tt::time_history(tt::TimeLevel{tt::UniformMass{1.f}, old});
     status.begin_async();
-    op.add_system_async(ts::SystemView{values, rhs, entries}, status,
+    op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.f), tt::DensityVolumeMass{volumes, density}, history);
     static_cast<void>(status.check());
     const auto a = host_copy(values);
@@ -400,7 +399,7 @@ void custom_mass(const Exec& exec)
     tt::TransientOperator<Exec, double> op(2, exec);
     tt::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    op.add_system_async(ts::SystemView{values, rhs, entries}, status,
+    op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.0), CustomMass{},
         tt::time_history(tt::TimeLevel{CustomMass{}, old}));
     static_cast<void>(status.check());
@@ -434,7 +433,7 @@ void empty_rank(const Exec& exec)
     tt::TransientOperator<Exec, double> op(owned, exec);
     diagnostics::Status<Exec, ts::DiagnosticGroup, tt::DiagnosticGroup> status(exec);
     status.begin_async();
-    op.add_system_async(ts::SystemView{values, rhs, entries}, status,
+    op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.0), mass, history);
     op.add_residual_async(current, residual, status,
         nt::BackwardEuler{}.coefficients(1.0), mass, history);
@@ -467,7 +466,7 @@ void rejection(const Exec& exec, std::string_view name)
     const auto derivative = nt::BackwardEuler{}.coefficients(name == "overflow" ? 1.e-100 : 1.0);
     const auto mass = tt::UniformMass{name == "bad_mass" ? -1.0 : 1.0};
     const auto history = tt::time_history(tt::TimeLevel{tt::UniformMass{1.0}, old});
-    op.add_system_async(ts::SystemView{a, b, entries}, status, derivative, mass, history);
+    op.add_system_async(transport::assembly::SystemView{a, b, entries}, status, derivative, mass, history);
     static_cast<void>(status.check());
     check(false, "Expected rejection");
 }
@@ -492,7 +491,7 @@ void standalone_bad_diagonal(const Exec& exec)
 
     status.begin_async();
     test::check(status.pending() && status.execution_space_instance() == exec, "Standalone batch is open");
-    op.add_jacobian_async(ts::MatrixView{values, entries}, status,
+    op.add_jacobian_async(transport::assembly::MatrixView{values, entries}, status,
                          KOKKOS_LAMBDA(std::size_t) { return -1.0; });
     status.check();
     check(false, "The standalone batch must report a nonpositive local coefficient");
@@ -517,7 +516,7 @@ void invalid_product(const Exec& exec)
     tt::TransientOperator<Exec, double> op(1, exec);
     tt::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    op.add_system_async(ts::SystemView{values, rhs, entries}, status,
+    op.add_system_async(transport::assembly::SystemView{values, rhs, entries}, status,
         nt::BackwardEuler{}.coefficients(1.0), mass,
         tt::time_history(tt::TimeLevel{tt::UniformMass{1.0}, old}));
     static_cast<void>(status.check());

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/checked_add.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 #include <krona/boundary/geometry_view.hpp>
 #include <krona/transport/scalar/convection/detail/integration.hpp>
 #include <krona/transport/scalar/convection/detail/stencil_data.hpp>
@@ -45,7 +45,7 @@ struct CorrectionRows {
             });
         }
 
-        scalar::detail::add_checked(output, i, rhs, flags);
+        transport::detail::add_checked(output, i, rhs, flags);
     }
 };
 
@@ -74,7 +74,7 @@ struct CorrectionBoundary {
         for_each_flux_point(quadrature, flux, c, flags, [&](const auto& sample, Real m, const auto& point) {
             // Prescribed inflow is already part of the base RHS.
             if (m > Real{0})
-                scalar::detail::atomic_add_checked(output, static_cast<std::size_t>(sample.owner),
+                transport::detail::atomic_add_checked(output, static_cast<std::size_t>(sample.owner),
                     -m * boundary_increment<Real>(reconstruction, sample, flags, point), flags);
         });
     }

@@ -17,7 +17,7 @@
 #include <krona/numerics/time/derivative.hpp>
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
-#include <krona/transport/scalar/source/operator.hpp>
+#include <krona/transport/balance/source.hpp>
 #include <krona/transport/scalar/status.hpp>
 #include <krona/transport/transient/history.hpp>
 #include <krona/transport/transient/mass.hpp>
@@ -48,7 +48,7 @@ using Space = typename Exec::memory_space;
 using Real = ComputeReal;
 using Vec = math::Vector3<Real>;
 using Model = bp::Incompressible<thermodynamics::ConstantDensity<Real>, false>;
-using AllStatus = diagnostics::Status<Exec, ts::DiagnosticGroup, tt::DiagnosticGroup, inc::DiagnosticGroup>;
+using AllStatus = diagnostics::Status<Exec, ts::DiagnosticGroup, transport::balance::DiagnosticGroup, tt::DiagnosticGroup, inc::DiagnosticGroup>;
 using test::check;
 using test::host_snapshot;
 
@@ -474,7 +474,7 @@ struct PairSource {
 void test_component_sources(const Exec& exec) {
     const auto fix = two_cell_box(true);
     Attached a(fix, exec);
-    ts::SourceOperator<Exec, Real> sources(a.mesh.view(), exec);
+    transport::balance::SourceOperator<Exec, Real> sources(a.mesh.view(), exec);
     Kokkos::View<float**, Kokkos::LayoutRight, Space> rows("test/source_rows", 3, 3);
     Kokkos::deep_copy(exec, rows, 5.0f);
     auto x = Kokkos::subview(rows, Kokkos::ALL(), 1);
@@ -512,7 +512,7 @@ void test_component_sources(const Exec& exec) {
 void test_pressure_source(const Exec& exec) {
     auto fix = two_cell_box(true);
     Attached a(fix, exec);
-    ts::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
+    transport::balance::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
 
     auto gx = upload<Real>({Real{2.5}, Real{-1.25}}, exec, "test/gpx");
     auto gy = upload<Real>({Real{-0.5}, Real{3.0}}, exec, "test/gpy");
@@ -925,7 +925,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
         td::DiffusionPlan<Exec, Real>(mesh, a.connectivity.view(), aux_geom, comm, exec, td::DiffusionOptions{false}));
     const tc::ConvectionOperator<Exec, Real> conv_op(
         tc::ConvectionPlan<Exec, Real>(mesh, a.connectivity.view(), comm, exec));
-    const ts::SourceOperator<Exec, Real> src_op(mesh, exec);
+    const transport::balance::SourceOperator<Exec, Real> src_op(mesh, exec);
     const Real alpha_u = Real{0.7};
 
     // ---- Path A: single shared momentum matrix + 3 residuals in delta form ----
@@ -936,7 +936,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
     auto r_z = upload<Real>(std::vector<Real>(n, 0), exec, "test/rz");
     auto d_out = upload<Real>(std::vector<Real>(n, 0), exec, "test/d_out");
 
-    const ts::MatrixView<decltype(A_shared), DenseEntryMap> shared_mat{A_shared, entries};
+    const transport::assembly::MatrixView<decltype(A_shared), DenseEntryMap> shared_mat{A_shared, entries};
     const inc::MomentumSystemView<decltype(bc_diag), decltype(r_x), decltype(r_y), decltype(r_z), ScratchEntries>
         bc_scratch{bc_diag, r_x, r_y, r_z, {inc::IdentityDiagonal<Space>{n}}};
 
@@ -1006,7 +1006,7 @@ void test_shared_matrix_equivalence(const Exec& exec) {
         auto by = upload<Real>(std::vector<Real>(n, 0), exec);
         auto bz = upload<Real>(std::vector<Real>(n, 0), exec);
 
-        const ts::SystemView<decltype(A_c), decltype(b_c), DenseEntryMap> sys{A_c, b_c, entries};
+        const transport::assembly::SystemView<decltype(A_c), decltype(b_c), DenseEntryMap> sys{A_c, b_c, entries};
         const inc::MomentumSystemView<decltype(A_c), decltype(bx), decltype(by), decltype(bz), DenseEntryMap>
             b_target{A_c, bx, by, bz, entries};
 
@@ -1059,7 +1059,7 @@ void test_mixed_conversions(const Exec& exec) {
     set_all_walls(mgr, fix.host.patches.size());
     const auto mesh = a.mesh.view();
     const auto aux_geom = a.geometry.view();
-    ts::SourceOperator<Exec, double> source_op(mesh, exec);
+    transport::balance::SourceOperator<Exec, double> source_op(mesh, exec);
 
     auto rx = upload<float>({0.0f, 0.0f}, exec);
     auto ry = upload<float>({0.0f, 0.0f}, exec);
@@ -1220,7 +1220,7 @@ void test_distributed(const Exec& exec) {
     auto rx = upload<Real>(std::vector<Real>(n_own, 0), exec);
     auto ry = upload<Real>(std::vector<Real>(n_own, 0), exec);
     auto rz = upload<Real>(std::vector<Real>(n_own, 0), exec);
-    ts::SourceOperator<Exec, Real> source_op(mesh, exec);
+    transport::balance::SourceOperator<Exec, Real> source_op(mesh, exec);
     AllStatus status(exec);
     status.begin_async();
     inc::add_transpose_viscous_async(mesh, a.connectivity.view(), aux_geom, mgr, rx, ry, rz, gu, gv, gw, mu_var, status);
@@ -1275,7 +1275,7 @@ void reject_pressure_source_bad_component(const Exec& exec) {
 void reject_pressure_source_nan_gradient(const Exec& exec) {
     auto fix = two_cell_box();
     Attached a(fix, exec);
-    ts::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
+    transport::balance::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
     auto bad = upload<Real>({Kokkos::quiet_NaN_v<Real>, Real{0}}, exec);
     auto ok = upload<Real>({Real{0}, Real{0}}, exec);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
@@ -1290,7 +1290,7 @@ void reject_pressure_source_nan_gradient(const Exec& exec) {
 void reject_pressure_source_short_gradient(const Exec& exec) {
     auto fix = two_cell_box();
     Attached a(fix, exec);
-    ts::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
+    transport::balance::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
     auto short_g = upload<Real>({Real{1}}, exec);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
     auto ry = upload<Real>({Real{0}, Real{0}}, exec);
@@ -1304,7 +1304,7 @@ void reject_pressure_source_short_gradient(const Exec& exec) {
 void reject_pressure_source_mismatched_rhs(const Exec& exec) {
     auto fix = two_cell_box();
     Attached a(fix, exec);
-    ts::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
+    transport::balance::SourceOperator<Exec, Real> source_op(a.mesh.view(), exec);
     auto g = upload<Real>({Real{0}, Real{0}}, exec);
     auto rx = upload<Real>({Real{0}, Real{0}}, exec);
     auto ry = upload<Real>({Real{0}}, exec);

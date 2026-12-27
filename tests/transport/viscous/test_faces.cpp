@@ -42,7 +42,7 @@ void inner_jacobian(const Exec&) {
         test::check(prepare_inner(geometry, ql, qr, gl, gr, properties, R{1}, data), "sampled inner face");
         const auto flux = outward_flux(data);
         test::check(flux.valid(), "sampled inner flux");
-        return krona::transport::detail::flux_array(flux.value);
+        return krona::transport::compressible::detail::flux_array(flux.value);
     };
     FaceData<R> face;
     test::check(prepare_inner(geometry, left, right, gl, gr, properties, R{1}, face), "base inner face");

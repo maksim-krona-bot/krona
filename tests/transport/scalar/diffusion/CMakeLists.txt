@@ -1,5 +1,5 @@
 # Native-entry diffusion tests compare corrected assembly with direct residuals.
-add_executable(krona_test_diffusion_core test_operator.cpp fixture.hpp)
+add_executable(krona_test_diffusion_core test_operator.cpp ../../mesh_fixture.hpp)
 target_link_libraries(krona_test_diffusion_core PRIVATE krona_test_harness krona::transport_scalar_diffusion krona::halo)
 if(NOT MPIEXEC_EXECUTABLE)
     message(FATAL_ERROR "Diffusion core tests require an MPI launcher")
@@ -43,7 +43,7 @@ foreach(i RANGE "${last}")
 endforeach()
 
 # Standalone tests for the promoted public face-flux and stencil geometry helpers.
-add_executable(krona_test_diffusion_face_flux test_face_flux.cpp fixture.hpp)
+add_executable(krona_test_diffusion_face_flux test_face_flux.cpp ../../mesh_fixture.hpp)
 target_link_libraries(krona_test_diffusion_face_flux PRIVATE krona_test_harness krona::transport_scalar_diffusion)
 foreach(case IN ITEMS geometry_helpers interior_flux_linear boundary_flux_relations)
     krona_add_test(

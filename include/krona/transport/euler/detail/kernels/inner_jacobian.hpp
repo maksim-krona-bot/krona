@@ -1,6 +1,8 @@
 #pragma once
 
-#include <krona/transport/detail/assembly_output.hpp>
+#include <krona/transport/assembly/detail/accumulate.hpp>
+#include <krona/transport/compressible/detail/assembly_output.hpp>
+#include <krona/transport/compressible/detail/primitive.hpp>
 #include <krona/transport/detail/component_pack.hpp>
 #include <krona/transport/euler/detail/stencil_data.hpp>
 #include <krona/transport/euler/jacobian.hpp>
@@ -32,7 +34,7 @@ struct InnerJacobianRows {
     /// @brief Assembles all inner-face Jacobian blocks incident to one owned cell row.
     /// @param cell Local index of the owned cell row.
     KOKKOS_INLINE_FUNCTION void operator()(std::size_t cell) const {
-        const auto current = prepare_state(state_law, transport::detail::read_primitive<R>(values, cell));
+        const auto current = prepare_state(state_law, compressible::detail::read_primitive<R>(values, cell));
         if (!state_valid(current)) {
             flags.set(BadState);
             return;
@@ -56,7 +58,7 @@ struct InnerJacobianRows {
             const bool owner = data.owner(f) == static_cast<LocalIndex>(cell);
             const std::size_t other = static_cast<std::size_t>(owner ? data.neighbour(f) : data.owner(f));
 
-            const auto adjacent = prepare_state(state_law, transport::detail::read_primitive<R>(values, other));
+            const auto adjacent = prepare_state(state_law, compressible::detail::read_primitive<R>(values, other));
             if (!state_valid(adjacent)) {
                 flags.set(BadState);
                 continue;
@@ -80,12 +82,12 @@ struct InnerJacobianRows {
 
             // Entries in this native block row are written by this thread only.
             const auto& off_diagonal = owner ? derivative.right : derivative.left;
-            if (!transport::detail::add_block(target.blocks, entry, off_diagonal, outward))
+            if (!assembly::detail::add_block(target.blocks, entry, off_diagonal, outward))
                 flags.set(BadJacobian);
-            transport::detail::accumulate_block(diagonal, owner ? derivative.left : derivative.right, outward);
+            assembly::detail::accumulate_block(diagonal, owner ? derivative.left : derivative.right, outward);
             touched = true;
         }
-        if (touched && !transport::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
+        if (touched && !assembly::detail::add_block(target.blocks, target.entries.diagonal(cell), diagonal, A{1}))
             flags.set(BadJacobian);
     }
 };

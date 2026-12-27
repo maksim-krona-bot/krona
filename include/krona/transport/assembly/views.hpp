@@ -2,7 +2,7 @@
 
 #include <krona/execution/types.hpp>
 
-namespace krona::transport::scalar {
+namespace krona::transport::assembly {
 
 /// @brief Borrows only matrix coefficients and their entry map for Jacobian assembly.
 /// @tparam Values Writable rank-one matrix view indexed by native entry ID.
@@ -25,4 +25,13 @@ struct SystemView {
     Entries entries; ///< Entry map for the layout and numbering of this matrix.
 };
 
-} // namespace krona::transport::scalar
+/// @brief Borrows the writable matrix blocks and the locations where face contributions go.
+/// @tparam Blocks Rank-three native view indexed by entry, row variable and column variable.
+/// @tparam Entries Device map produced by the face assembly plan for those blocks.
+template<class Blocks, class Entries>
+struct BlockView {
+    Blocks blocks;   ///< Writable native blocks; assembly increments their existing coefficients.
+    Entries entries; ///< Diagonal entries and off-diagonal entries for each face side.
+};
+
+} // namespace krona::transport::assembly

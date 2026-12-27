@@ -96,10 +96,10 @@ void apply_velocity_correction_async(LocalIndex n_own, Ux u_x, Uy u_y, Uz u_z,
     mpi::guarded([&] {
         mpi::require(n_own >= 0, "Incompressible continuity: n_own must be nonnegative");
         const auto owned = static_cast<std::size_t>(n_own);
-        scalar::detail::validate_output<Exec>(u_x, owned);
-        scalar::detail::validate_output<Exec>(u_y, owned);
-        scalar::detail::validate_output<Exec>(u_z, owned);
-        scalar::detail::validate_view<Exec>(d_p, owned);
+        transport::detail::validate_output<Exec>(u_x, owned);
+        transport::detail::validate_output<Exec>(u_y, owned);
+        transport::detail::validate_output<Exec>(u_z, owned);
+        transport::detail::validate_view<Exec>(d_p, owned);
         detail::validate_gradients<Exec>(grad_p_prime, owned);
         if (owned == 0) return;
 
@@ -135,8 +135,8 @@ void apply_pressure_correction_async(LocalIndex n_own, PView pressure, PPrimeVie
         mpi::require(std::isfinite(alpha_p) && alpha_p > Real{0} && alpha_p <= Real{1},
                      "Incompressible continuity: alpha_p must be finite and in (0, 1]");
         const auto owned = static_cast<std::size_t>(n_own);
-        scalar::detail::validate_output<Exec>(pressure, owned);
-        scalar::detail::validate_view<Exec>(p_prime, owned);
+        transport::detail::validate_output<Exec>(pressure, owned);
+        transport::detail::validate_view<Exec>(p_prime, owned);
         if (owned == 0) return;
 
         const auto& exec = status.execution_space_instance();

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/checked_add.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 #include <krona/boundary/geometry_view.hpp>
 #include <krona/transport/scalar/convection/detail/integration.hpp>
 #include <krona/transport/scalar/convection/detail/stencil_data.hpp>
@@ -50,7 +50,7 @@ struct AddRows {
                 } else {
                     const std::size_t f = static_cast<std::size_t>(face);
                     const auto entry = owner ? target.entries.owner_entries(f) : target.entries.neighbour_entries(f);
-                    scalar::detail::add_checked(target.values, entry, outward, flags);
+                    transport::detail::add_checked(target.values, entry, outward, flags);
                 }
 
                 // Keep the donor-cell matrix and move the reconstructed part to the RHS.
@@ -59,9 +59,9 @@ struct AddRows {
             });
         }
 
-        scalar::detail::add_checked(target.values, target.entries.diagonal(i), diagonal, flags);
+        transport::detail::add_checked(target.values, target.entries.diagonal(i), diagonal, flags);
         if constexpr (AddRhs && reconstructed<Reconstruction>)
-            scalar::detail::add_checked(target.rhs, i, rhs, flags);
+            transport::detail::add_checked(target.rhs, i, rhs, flags);
     }
 };
 
@@ -100,12 +100,12 @@ struct AddBoundary {
             // Several boundary faces may update the same cell.
             const std::size_t i = static_cast<std::size_t>(sample.owner);
             if (m > Real{0}) {
-                scalar::detail::atomic_add_checked(target.values, target.entries.diagonal(i), m, flags);
+                transport::detail::atomic_add_checked(target.values, target.entries.diagonal(i), m, flags);
                 if constexpr (AddRhs && reconstructed<Reconstruction>)
-                    scalar::detail::atomic_add_checked(target.rhs, i,
+                    transport::detail::atomic_add_checked(target.rhs, i,
                         -m * boundary_increment<Real>(reconstruction, sample, flags, point), flags);
             } else if constexpr (AddRhs) {
-                scalar::detail::atomic_add_checked(target.rhs, i,
+                transport::detail::atomic_add_checked(target.rhs, i,
                     -m * inflow_value<Real>(inflow, sample, condition, m, flags), flags);
             }
         });

@@ -1,5 +1,6 @@
 #include <krona/transport/face_range.hpp>
 #include <harness/runner.hpp>
+#include <transport/mesh_fixture.hpp>
 #include <harness/snapshot.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
@@ -26,7 +27,9 @@ using Real = ComputeReal;
 using test::check;
 using test::host_snapshot;
 
-#include "fixture.hpp" 
+using test::transport_mesh::Fixture;
+using test::transport_mesh::bar;
+using test::transport_mesh::skew_grid;
 
 /// @brief Owns mesh/auxiliary storage and the diffusion plan borrowing those allocations.
 struct Attached {
@@ -148,7 +151,7 @@ struct NativeSystem {
     {
         const auto values = Kokkos::subview(blocks, Kokkos::ALL(), 1, 1);
         const auto rhs = Kokkos::subview(right, std::pair<std::size_t, std::size_t>{0, owned}, 1);
-        return ts::SystemView{values, rhs, entries};
+        return transport::assembly::SystemView{values, rhs, entries};
     }
 
     // Clear only the selected equation; preserve sentinels in every other storage component.
@@ -229,7 +232,7 @@ void run_case(const Exec& exec, bool skew, bool mixed = false, bool empty = fals
         if (row == system.owned || c != 1) test::near(static_cast<double>(right(row, c)), 7., 0., "unselected RHS component/tail changed");
 
     // The manufactured affine solution must also satisfy the reduced global flux balance.
-    const auto balance = op.balance(phi, boundary, law, ts::UniformSource<Real>{0}, correction, time);
+    const auto balance = op.balance(phi, boundary, law, transport::balance::UniformSource<Real>{0}, correction, time);
     test::near(balance.defect, 0., tolerance*static_cast<double>(comm.size()), "global affine balance");
 }
 
@@ -294,7 +297,7 @@ void custom_correction(const Exec& exec)
     const TestProjection projection{static_cast<std::size_t>(f.host.n_cells), Real{1}};
     status.begin_async();
     op.add_system_async(full.view(), custom_boundary, status, law, projection);
-    const auto matrix = ts::MatrixView{matrix_only.view().values, matrix_only.view().entries};
+    const auto matrix = transport::assembly::MatrixView{matrix_only.view().values, matrix_only.view().entries};
     op.add_jacobian_async(matrix, custom_boundary, status, law, projection);
     (void)status.check();
     const auto expected = host_snapshot(exec, full.view().values);
@@ -403,7 +406,7 @@ void split_ranges(const Exec& exec)
         op.add_residual_async(field, split.view().rhs, boundary, status, law, correction, time);
         (void)status.check();
         status.begin_async();
-        const auto matrix = ts::MatrixView{split.view().values, split.view().entries};
+        const auto matrix = transport::assembly::MatrixView{split.view().values, split.view().entries};
         if (use_split) {
             op.add_inner_jacobian_async(matrix, status, {}, law, time);
             op.add_boundary_jacobian_async(matrix, boundary, status, law, correction, time);

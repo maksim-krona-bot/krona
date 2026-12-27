@@ -17,10 +17,10 @@
 #include <krona/solvers/scalar/detail/kernels.hpp>
 #include <krona/solvers/scalar/detail/quadratic.hpp>
 #include <krona/solvers/scalar/options.hpp>
-#include <krona/transport/scalar/assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
-#include <krona/transport/scalar/source/operator.hpp>
+#include <krona/transport/balance/source.hpp>
 #include <krona/transport/transient/accepted_history.hpp>
 #include <krona/transport/transient/detail/validation.hpp>
 #include <krona/transport/transient/operator.hpp>
@@ -136,7 +136,7 @@ public:
     /// @param law Isotropic diffusion law with a face coefficient provider.
     /// @param source Device-callable provider of source density per owned cell.
     /// @return Evaluation time and the linear iteration count for each outer update.
-    template<class Boundary, class Flux, class Law, class Source = ts::UniformSource<Real>>
+    template<class Boundary, class Flux, class Law, class Source = transport::balance::UniformSource<Real>>
     [[nodiscard]] StepResult<Real> solve_steady(const Boundary& boundary, const Flux& flux,
                                                 const Law& law, const Source& source = {}) {
         mpi::require(!history_, "Scalar solver: solve_steady requires the steady time scheme");
@@ -160,7 +160,7 @@ public:
     /// @param mass Provider of integrated cell mass at next_time(). Accepted masses are kept with their scalars.
     /// @param source Device-callable source density for next_time().
     /// @return Accepted time and the linear iteration count for each outer update.
-    template<class Boundary, class Flux, class Law, class Mass, class Source = ts::UniformSource<Real>>
+    template<class Boundary, class Flux, class Law, class Mass, class Source = transport::balance::UniformSource<Real>>
     [[nodiscard]] StepResult<Real> advance(const Boundary& boundary, const Flux& flux, const Law& law,
                                            const Mass& mass, const Source& source = {}) {
         mpi::require(history_ && history_->size() != 0, "Scalar solver: initialize transient history before advancing");
@@ -197,15 +197,17 @@ private:
     Field field_;                                                        ///< Borrowed scalar with owned, ghost and optional boundary entries.
     std::size_t owned_;                                                  ///< Number of owned cells.
 
-    ts::SourceOperator<Exec, Real> sources_;                             ///< Integrates the source over owned cells.
+    transport::balance::SourceOperator<Exec, Real> sources_;                             ///< Integrates the source over owned cells.
     tt::TransientOperator<Exec, Real> temporal_;                         ///< Adds the diagonal and RHS of the time derivative.
     linalg::FaceAssemblyPlan<Exec> assembly_;                            ///< Maps cell and face contributions to matrix entries.
     Matrix matrix_;                                                      ///< Frozen low-order system for the current solve.
     linalg::Vector<SolverReal, Exec> rhs_;                               ///< RHS of the current outer update.
     linalg::Vector<SolverReal, Exec> solution_;                          ///< Linear solution in owned-cell order.
     linalg::Solver<Matrix> linear_;                                      ///< Solves the frozen system and borrows the matrix.
-    diagnostics::Status<Exec, bc::DiagnosticGroup, ts::DiagnosticGroup, tt::DiagnosticGroup>
-        status_;                                                         ///< Checks boundary, transport and time assembly.
+    diagnostics::Status<Exec, bc::DiagnosticGroup, 
+                              ts::DiagnosticGroup, 
+                              transport::balance::DiagnosticGroup, 
+                              tt::DiagnosticGroup> status_;              ///< Checks boundary, transport and time assembly.
     halo::Exchange<Storage, Exec> field_halo_;                           ///< Exchanges the current cell scalar.
 
     std::variant<std::monostate, CentroidConvection, GaussConvection>

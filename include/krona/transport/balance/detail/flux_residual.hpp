@@ -1,11 +1,11 @@
 #pragma once
 
-#include <krona/transport/detail/face_mesh.hpp>
-#include <krona/transport/scalar/detail/checked_add.hpp>
+#include <krona/transport/balance/detail/cell_faces.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 
 #include <type_traits>
 
-namespace krona::transport::scalar {
+namespace krona::transport::balance {
 
 /// @brief Omits the volumetric rate term and its volume read.
 struct NoCellRate {};
@@ -36,31 +36,15 @@ struct AddFluxResidual {
         const std::size_t i = static_cast<std::size_t>(cell);
         SumReal divergence = SumReal{0};
 
-        const auto begin = conn.cell_faces_offsets(i);
-        const auto end = conn.cell_faces_offsets(i + 1);
-        if (begin > end || end > conn.cell_faces.extent(0)) {
+        const bool valid = visit_cell_faces(mesh, conn, cell, [&](std::size_t face, bool owner, bool) {
+            const SumReal q = static_cast<SumReal>(flux(face));
+            if (!Kokkos::isfinite(q)) return false;
+            divergence += owner ? q : -q;
+            return true;
+        });
+        if (!valid) {
             flags.set(Flags::slot_type::BadSystem);
             return;
-        }
-        for (auto k = begin; k < end; ++k) {
-            const LocalIndex face = conn.cell_faces(k);
-            if (face < 0 || face >= mesh.sizes.n_faces) {
-                flags.set(Flags::slot_type::BadSystem);
-                return;
-            }
-            const std::size_t f = static_cast<std::size_t>(face);
-            const LocalIndex owner = mesh.connectivity.face_owner(f);
-            const bool on_owner = owner == cell;
-            if (!on_owner && (face >= mesh.sizes.n_inner_faces || mesh.connectivity.face_neigh(f) != cell)) {
-                flags.set(Flags::slot_type::BadSystem);
-                return;
-            }
-            const SumReal q = static_cast<SumReal>(flux(f));
-            if (!Kokkos::isfinite(q)) {
-                flags.set(Flags::slot_type::BadSystem);
-                return;
-            }
-            divergence += on_owner ? q : -q;
         }
 
         SumReal contribution = -divergence;
@@ -73,9 +57,9 @@ struct AddFluxResidual {
             }
             contribution -= static_cast<SumReal>(volume) * static_cast<SumReal>(rate);
         }
-        add_checked(rhs, i, contribution, flags);
+        transport::detail::add_checked(rhs, i, contribution, flags);
     }
 };
 
 } // namespace detail
-} // namespace krona::transport::scalar
+} // namespace krona::transport::balance

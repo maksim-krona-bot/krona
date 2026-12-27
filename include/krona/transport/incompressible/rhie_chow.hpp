@@ -18,7 +18,7 @@
 #include <krona/transport/incompressible/detail/mass_flux.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
 #include <krona/transport/incompressible/rhie_chow_face.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/stencil_data.hpp>
 
@@ -137,10 +137,10 @@ void validate_relaxation_lag(mesh::device::MeshView<typename Exec::memory_space>
         if (alpha == Real{1}) return;
         const auto inner = static_cast<std::size_t>(mesh.sizes.n_inner_faces);
         const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
-        scalar::detail::validate_view<Exec>(relaxation.mass_flux, inner);
-        scalar::detail::validate_view<Exec>(relaxation.u_x, cells);
-        scalar::detail::validate_view<Exec>(relaxation.u_y, cells);
-        scalar::detail::validate_view<Exec>(relaxation.u_z, cells);
+        transport::detail::validate_view<Exec>(relaxation.mass_flux, inner);
+        transport::detail::validate_view<Exec>(relaxation.u_x, cells);
+        transport::detail::validate_view<Exec>(relaxation.u_y, cells);
+        transport::detail::validate_view<Exec>(relaxation.u_z, cells);
     }
 }
 
@@ -163,10 +163,10 @@ void validate_transient_lag(mesh::device::MeshView<typename Exec::memory_space> 
             mpi::require(std::isfinite(static_cast<Real>(weights[j + 1])),
                          "Incompressible Rhie-Chow: history time-derivative weight must be finite");
             const auto& level = transient.levels[j];
-            scalar::detail::validate_view<Exec>(level.mass_flux, inner);
-            scalar::detail::validate_view<Exec>(level.u_x, cells);
-            scalar::detail::validate_view<Exec>(level.u_y, cells);
-            scalar::detail::validate_view<Exec>(level.u_z, cells);
+            transport::detail::validate_view<Exec>(level.mass_flux, inner);
+            transport::detail::validate_view<Exec>(level.u_x, cells);
+            transport::detail::validate_view<Exec>(level.u_y, cells);
+            transport::detail::validate_view<Exec>(level.u_z, cells);
             validate_face_coefficient<Exec>(mesh, level.density);
         }
     }
@@ -505,12 +505,12 @@ void compute_rhie_chow_mass_flux_async(mesh::device::MeshView<Space> mesh,
         const auto faces = static_cast<std::size_t>(mesh.sizes.n_faces);
         const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
         const auto owned = static_cast<std::size_t>(mesh.sizes.n_own);
-        scalar::detail::validate_output<Exec>(mass_flux_out, faces);
-        scalar::detail::validate_view<Exec>(u_x, cells);
-        scalar::detail::validate_view<Exec>(u_y, cells);
-        scalar::detail::validate_view<Exec>(u_z, cells);
-        scalar::detail::validate_view<Exec>(pressure, cells);
-        scalar::detail::validate_view<Exec>(d_p, cells);
+        transport::detail::validate_output<Exec>(mass_flux_out, faces);
+        transport::detail::validate_view<Exec>(u_x, cells);
+        transport::detail::validate_view<Exec>(u_y, cells);
+        transport::detail::validate_view<Exec>(u_z, cells);
+        transport::detail::validate_view<Exec>(pressure, cells);
+        transport::detail::validate_view<Exec>(d_p, cells);
         detail::validate_gradients<Exec>(grad_p, cells);
         detail::validate_face_coefficient<Exec>(mesh, density);
         detail::validate_relaxation_lag<Exec, Real>(mesh, relaxation);

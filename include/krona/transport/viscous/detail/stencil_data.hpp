@@ -1,6 +1,7 @@
 #pragma once
 
 #include <krona/mesh/device/aux_view.hpp>
+#include <krona/transport/compressible/detail/primitive.hpp>
 #include <krona/transport/detail/component_pack.hpp>
 #include <krona/transport/viscous/detail/face_data.hpp>
 
@@ -83,7 +84,7 @@ struct Fields {
     /// @return Primitive state `(p, u, v, w, T)` at `cell`.
     template<class R>
     KOKKOS_INLINE_FUNCTION State<R> state(std::size_t cell) const {
-        return transport::detail::read_primitive<R>(values, cell);
+        return compressible::detail::read_primitive<R>(values, cell);
     }
 
     /// @brief Reads one cell's velocity and temperature Cartesian gradients in `R`.

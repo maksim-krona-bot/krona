@@ -861,8 +861,8 @@ void test_flux_residual(const Exec& exec) {
     mesh::device::MeshStorage<Exec> topology(fix.host, {mesh::device::MeshData::FaceCells}, exec);
     ts::AssemblyStatus<Exec> status(exec);
     status.begin_async();
-    ts::add_flux_residual_async(a.mesh.view(), a.connectivity.view(), slice, flux, status, rate);
-    ts::add_flux_residual_async(topology.view(), a.connectivity.view(), flux_only, flux, status);
+    transport::balance::add_flux_residual_async(a.mesh.view(), a.connectivity.view(), slice, flux, status, rate);
+    transport::balance::add_flux_residual_async(topology.view(), a.connectivity.view(), flux_only, flux, status);
     (void)status.check();
     const auto out = host_snapshot(exec, rhs);
     for (std::size_t i = 0; i < 3; ++i)

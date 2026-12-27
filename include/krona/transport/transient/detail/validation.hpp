@@ -1,22 +1,14 @@
 #pragma once
 
+#include <krona/transport/assembly/validation.hpp>
+
 #include <krona/transport/detail/component_pack.hpp>
+#include <krona/transport/detail/views.hpp>
 #include <krona/transport/transient/history.hpp>
 
 namespace krona::transport::transient::detail {
 
-/// @brief Checks that a rank-one view is accessible and covers the requested prefix.
-/// @tparam Exec Execution space that will access the view.
-/// @tparam View Rank-one Kokkos view, possibly strided.
-/// @param view Borrowed storage descriptor.
-/// @param count Number of entries needed from index zero.
-template<class Exec, class View>
-void validate_view(const View& view, std::size_t count) {
-    static_assert(Kokkos::is_view<View>::value && View::rank == 1);
-    static_assert(Kokkos::SpaceAccessibility<Exec, typename View::memory_space>::accessible);
-    mpi::require(view.extent(0) >= count && (count == 0 || (view.data() && view.stride(0) > 0)),
-                 "Transient: invalid component extent or storage");
-}
+using transport::detail::validate_view;
 
 /// @brief Selects the native scalar coefficients or BSR blocks of a matrix target.
 /// @tparam Target Matrix assembly view exposing values or blocks.
@@ -44,13 +36,9 @@ void validate_matrix(const Target& target, std::size_t count) {
         static_assert(Components == 1);
         validate_view<Exec>(values, values.extent(0));
     } else {
-        static_assert(View::rank == 3);
-        mpi::require(values.extent(1) == Components && values.extent(2) == Components &&
-                         (values.extent(0) == 0 || values.data()),
-                     "Transient: incompatible diagonal block dimensions or storage");
+        assembly::validate_blocks<Exec, Components, Components>(values);
     }
-    validate_view<Exec>(target.entries.diagonal, count);
-    mpi::require(target.entries.diagonal.extent(0) == count, "Transient: incompatible diagonal entry map");
+    assembly::validate_diagonal<Exec>(target.entries, count);
 }
 
 /// @brief Leaves storage validation for custom providers to their callers.

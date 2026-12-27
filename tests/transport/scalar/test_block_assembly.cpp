@@ -1,4 +1,5 @@
 #include <harness/runner.hpp>
+#include <transport/mesh_fixture.hpp>
 #include <harness/snapshot.hpp>
 #include <krona/linalg/bsr_matrix.hpp>
 #include <krona/linalg/csr_matrix.hpp>
@@ -7,7 +8,7 @@
 #include <krona/linalg/vector.hpp>
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
-#include <krona/transport/scalar/assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
 
 #include <algorithm>
@@ -25,7 +26,9 @@ namespace ts = transport::scalar;
 namespace td = ts::diffusion;
 namespace bc = boundary::scalar;
 
-#include "diffusion/fixture.hpp"
+using test::transport_mesh::Fixture;
+using test::transport_mesh::bar;
+using test::transport_mesh::skew_grid;
 
 /// @brief Compares a cross-variable diffusion block and its row RHS with independent CSR assembly.
 /// @param exec Execution instance shared by both systems.
@@ -50,11 +53,13 @@ void cross_variable_case(const Exec& exec, const Fixture& f) {
     linalg::Vector<SolverReal, Exec> b(scalar.distribution()), bb(block.distribution());
     Kokkos::deep_copy(exec, block.overwrite_blocks(exec), SolverReal{7});
     bb.fill_async(SolverReal{11}, exec);
-    const auto ref = ts::make_system_view(scalar, b, assembly, exec);
+    const auto ref = transport::assembly::make_system_view(scalar, b, assembly, exec);
     Kokkos::deep_copy(exec, ref.values, SolverReal{7});
     Kokkos::deep_copy(exec, ref.rhs, SolverReal{11});
-    const auto cross = ts::make_system_view(block, bb, assembly, exec, 1, 3);
-    const auto jacobian = ts::make_matrix_view(block, assembly, exec, 3, 2);
+    const auto cross = transport::assembly::make_system_view(block, bb, assembly, exec, 1, 3);
+    const auto full = transport::assembly::make_block_view(block, assembly, exec);
+    const auto window = transport::assembly::subblock<2>(full, 2, 1);
+    const auto jacobian = transport::assembly::component(window, 1, 1);
     td::DiffusionOperator<> diffusion(plan);
     ts::AssemblyStatus<Exec> status(exec);
     status.begin_async();

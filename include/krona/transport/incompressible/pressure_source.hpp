@@ -2,7 +2,7 @@
 
 #include <krona/mpi/error.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
-#include <krona/transport/scalar/source/operator.hpp>
+#include <krona/transport/balance/source.hpp>
 
 #include <cstddef>
 #include <type_traits>
@@ -68,18 +68,18 @@ struct PressureForce {
 /// @tparam RhsY Writable rank-one RHS or residual view for the y-momentum equation (owned cells).
 /// @tparam RhsZ Writable rank-one RHS or residual view for the z-momentum equation (owned cells).
 /// @tparam GradP Device-callable returning the 3-component cell pressure gradient for an owned cell ID.
-/// @tparam Status Diagnostic status registering `transport::scalar::DiagnosticGroup`.
+/// @tparam Status Diagnostic status registering `transport::balance::DiagnosticGroup`.
 /// @param source_op Scalar volume source operator borrowing the mesh cell volumes.
 /// @param rhs_x Initialized owned-cell RHS or residual view for x-momentum (incremented).
 /// @param rhs_y Initialized owned-cell RHS or residual view for y-momentum (incremented).
 /// @param rhs_z Initialized owned-cell RHS or residual view for z-momentum (incremented).
 /// @param grad_p Cell pressure-gradient reader covering owned cells; must not alias the RHS views.
-/// @param status Open diagnostic batch registering `transport::scalar::DiagnosticGroup`.
+/// @param status Open diagnostic batch registering `transport::balance::DiagnosticGroup`.
 /// @details Uses cell-centered pressure gradients to match the Rhie-Chow face pressure-gradient term.
-/// Invalid nonfinite gradients flag `transport::scalar::detail::BadSource`; invalid cell volumes or
-/// overflowing updates flag `transport::scalar::detail::BadSystem`.
+/// Invalid nonfinite gradients flag `transport::balance::detail::BadSource`; invalid cell volumes or
+/// overflowing updates flag `transport::balance::detail::BadSystem`.
 template<class Exec, class Real, class RhsX, class RhsY, class RhsZ, class GradP, class Status>
-void add_pressure_source_async(const scalar::SourceOperator<Exec, Real>& source_op,
+void add_pressure_source_async(const transport::balance::SourceOperator<Exec, Real>& source_op,
                                RhsX rhs_x, RhsY rhs_y, RhsZ rhs_z,
                                GradP grad_p, Status& status) {
     mpi::guarded([&] {

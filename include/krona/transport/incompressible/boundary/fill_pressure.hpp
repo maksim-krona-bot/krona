@@ -90,7 +90,7 @@ void fill_pressure_boundary_async(const PressureView& pressure_view, FieldView f
             else
                 return pressure_view.geometry_view().n_cells;
         }();
-        scalar::detail::validate_output<Exec>(field, pressure_view.required_field_size());
+        transport::detail::validate_output<Exec>(field, pressure_view.required_field_size());
         detail::validate_correction_data<Exec>(correction, static_cast<std::size_t>(n_own));
 
         const auto flags = status.template device_flags<DiagnosticGroup>(exec);

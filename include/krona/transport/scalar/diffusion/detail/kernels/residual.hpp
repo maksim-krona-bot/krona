@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/transport/scalar/detail/checked_add.hpp>
+#include <krona/transport/detail/checked_add.hpp>
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 #include <krona/boundary/geometry_view.hpp>
@@ -43,9 +43,9 @@ struct ResidualRows {
             const Real value = static_cast<Real>(field(static_cast<std::size_t>(other)));
             const auto flux = interior_flux<Real>(data, face, law, correction, flags, time);
             residual += flux.conductance*(value-own);
-            if constexpr (corrected<Correction>) residual += owner ? -flux.constant : flux.constant;
+            if constexpr (transport::detail::corrected<Correction>) residual += owner ? -flux.constant : flux.constant;
         }
-        scalar::detail::add_checked(output, i, residual, flags);
+        transport::detail::add_checked(output, i, residual, flags);
     }
 };
 
@@ -77,7 +77,7 @@ struct ResidualBoundary {
         const std::size_t i = static_cast<std::size_t>(c.owner);
         const Real value = flux.owner == Real{0} ? flux.constant :
             flux.owner*static_cast<Real>(field(i))+flux.constant;
-        scalar::detail::atomic_add_checked(output, i, -value, flags);
+        transport::detail::atomic_add_checked(output, i, -value, flags);
     }
 };
 

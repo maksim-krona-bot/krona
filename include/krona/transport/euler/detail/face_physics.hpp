@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/transport/compressible/detail/primitive.hpp>
 #include <krona/transport/detail/component_pack.hpp>
 #include <krona/transport/euler/boundary.hpp>
 #include <krona/transport/euler/detail/stencil_data.hpp>
@@ -41,7 +42,7 @@ struct Physics {
     /// @param cell Local cell index.
     /// @return Paired primitive and Riemann states at `cell`.
     KOKKOS_INLINE_FUNCTION auto base(std::size_t cell) const {
-        const auto q = transport::detail::read_primitive<R>(reconstruction.values(), cell);
+        const auto q = compressible::detail::read_primitive<R>(reconstruction.values(), cell);
         return CellState<R>{q, prepare(q)};
     }
 
@@ -184,7 +185,7 @@ struct Physics {
     /// @return Loaded primitive face state, or a default placeholder when `Read` is false.
     template<bool Read>
     KOKKOS_INLINE_FUNCTION auto prepared_face(std::size_t slot) const {
-        if constexpr (Read) return transport::detail::read_primitive<R>(reconstruction.values(), slot);
+        if constexpr (Read) return compressible::detail::read_primitive<R>(reconstruction.values(), slot);
         else return flow::Primitive<R, true>{};
     }
 

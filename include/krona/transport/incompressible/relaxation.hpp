@@ -4,7 +4,7 @@
 #include <krona/diagnostics/device_flags.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
-#include <krona/transport/scalar/detail/views.hpp>
+#include <krona/transport/detail/views.hpp>
 
 #include <Kokkos_Core.hpp>
 
@@ -174,14 +174,14 @@ void merge_momentum_boundary_diagonal_async(Matrix matrix, BcDiag bc_diag,
 
     mpi::guarded([&] {
         const std::size_t rows = bc_diag.extent(0);
-        scalar::detail::validate_output<Exec>(matrix.values, matrix.values.extent(0));
-        scalar::detail::validate_view<Exec>(bc_diag, rows);
-        scalar::detail::validate_view<Exec>(u_x, rows);
-        scalar::detail::validate_view<Exec>(u_y, rows);
-        scalar::detail::validate_view<Exec>(u_z, rows);
-        scalar::detail::validate_output<Exec>(r_x, rows);
-        scalar::detail::validate_output<Exec>(r_y, rows);
-        scalar::detail::validate_output<Exec>(r_z, rows);
+        transport::detail::validate_output<Exec>(matrix.values, matrix.values.extent(0));
+        transport::detail::validate_view<Exec>(bc_diag, rows);
+        transport::detail::validate_view<Exec>(u_x, rows);
+        transport::detail::validate_view<Exec>(u_y, rows);
+        transport::detail::validate_view<Exec>(u_z, rows);
+        transport::detail::validate_output<Exec>(r_x, rows);
+        transport::detail::validate_output<Exec>(r_y, rows);
+        transport::detail::validate_output<Exec>(r_z, rows);
         mpi::require(matrix.entries.diagonal.extent(0) == rows &&
                          r_x.extent(0) == rows && r_y.extent(0) == rows && r_z.extent(0) == rows,
                      "Incompressible relaxation: incompatible boundary-diagonal merge extents");
@@ -226,9 +226,9 @@ void apply_momentum_relaxation_async(Matrix matrix, Volumes volumes, DOut d_out,
         mpi::require(std::isfinite(alpha_u) && alpha_u > Real{0} && alpha_u <= Real{1},
                      "Incompressible relaxation: alpha_u must be finite and in (0, 1]");
         const std::size_t rows = matrix.entries.diagonal.extent(0);
-        scalar::detail::validate_output<Exec>(matrix.values, matrix.values.extent(0));
-        scalar::detail::validate_view<Exec>(volumes, rows);
-        scalar::detail::validate_output<Exec>(d_out, rows);
+        transport::detail::validate_output<Exec>(matrix.values, matrix.values.extent(0));
+        transport::detail::validate_view<Exec>(volumes, rows);
+        transport::detail::validate_output<Exec>(d_out, rows);
         if (rows == 0) return;
 
         const auto& exec = status.execution_space_instance();

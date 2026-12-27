@@ -1,12 +1,12 @@
 #pragma once
 
 #include <krona/transport/incompressible/diagnostic_group.hpp>
-#include <krona/transport/scalar/flux_residual.hpp>
+#include <krona/transport/balance/flux_residual.hpp>
 
 namespace krona::transport::incompressible {
 
 /// @brief Omits the density time derivative for constant-density flow.
-using NoMassTimeDerivative = scalar::NoCellRate;
+using NoMassTimeDerivative = transport::balance::NoCellRate;
 
 /// @brief Adds `-sum(m_f^*) - V_P * d(rho)/dt` to the pressure-correction RHS using cell gather.
 /// @tparam Real Floating-point type used for the volumetric mass time-derivative term.
@@ -30,7 +30,7 @@ void add_continuity_source_async(mesh::device::MeshView<Space> mesh,
                                  mesh::device::AuxConnectivityView<Space> connectivity,
                                  RhsView rhs, FluxView mass_flux, Status& status,
                                  MassTimeDerivative mass_time_derivative = {}) {
-    scalar::add_flux_residual_async<Real, DiagnosticGroup>(
+    transport::balance::add_flux_residual_async<Real, DiagnosticGroup>(
         mesh, connectivity, rhs, mass_flux, status, mass_time_derivative);
 }
 

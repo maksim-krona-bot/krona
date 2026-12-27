@@ -1,9 +1,11 @@
 #pragma once
 
+#include <krona/transport/assembly/validation.hpp>
+
 #include <krona/boundary/scalar/manager.hpp>
 #include <krona/transport/scalar/diffusion/detail/assembly.hpp>
 #include <krona/transport/scalar/diffusion/detail/validation.hpp>
-#include <krona/transport/scalar/system_view.hpp>
+#include <krona/transport/assembly/views.hpp>
 
 #include <array>
 #include <cmath>
@@ -212,7 +214,7 @@ public:
         IsotropicDiffusion<Coefficient> law, Correction correction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, law, correction, time);
-            validate_residual(field, output, plan_.mesh_view().sizes.n_cells);
+            assembly::validate_residual<Exec>(field, output, static_cast<std::size_t>(plan_.mesh_view().sizes.n_cells), owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_residual(field, output, flags, all_inner_faces(), law, correction, time);
             submit_boundary_residual(field, output, boundary, flags, law, correction, time);
@@ -237,9 +239,9 @@ public:
     void add_inner_residual_async(Field field, Output output, Status& status, FaceRange faces = {},
         IsotropicDiffusion<Coefficient> law = {}, Correction correction = {}, Real time = 0) const {
         mpi::guarded([&] {
-            faces = inner_range(faces);
+            faces = checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             validate_providers(law, correction, time);
-            validate_residual(field, output, plan_.mesh_view().sizes.n_cells);
+            assembly::validate_residual<Exec>(field, output, static_cast<std::size_t>(plan_.mesh_view().sizes.n_cells), owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end) return;
             submit_inner_residual(field, output, flags, faces, law, correction, time);
@@ -267,7 +269,7 @@ public:
         IsotropicDiffusion<Coefficient> law = {}, Correction correction = {}, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, law, correction, time);
-            validate_residual(field, output, plan_.mesh_view().sizes.n_own);
+            assembly::validate_residual<Exec>(field, output, static_cast<std::size_t>(plan_.mesh_view().sizes.n_own), owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_residual(field, output, boundary, flags, law, correction, time);
         });
@@ -292,7 +294,7 @@ public:
         IsotropicDiffusion<Coefficient> law, Correction correction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, law, correction, time);
-            scalar::detail::validate_output<Exec>(output, owned_rows());
+            transport::detail::validate_output<Exec>(output, owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_correction(output, flags, all_inner_faces(), law, correction, time);
             submit_boundary_correction(output, boundary, flags, law, correction, time);
@@ -314,9 +316,9 @@ public:
     void add_inner_correction_async(Output output, Status& status, FaceRange faces,
         IsotropicDiffusion<Coefficient> law, Correction correction, Real time = 0) const {
         mpi::guarded([&] {
-            faces = inner_range(faces);
+            faces = checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             validate_providers(law, correction, time);
-            scalar::detail::validate_output<Exec>(output, owned_rows());
+            transport::detail::validate_output<Exec>(output, owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end) return;
             submit_inner_correction(output, flags, faces, law, correction, time);
@@ -341,7 +343,7 @@ public:
         IsotropicDiffusion<Coefficient> law, Correction correction, Real time = 0) const {
         mpi::guarded([&] {
             validate_inputs(boundary, law, correction, time);
-            scalar::detail::validate_output<Exec>(output, owned_rows());
+            transport::detail::validate_output<Exec>(output, owned_rows());
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_correction(output, boundary, flags, law, correction, time);
         });
@@ -358,7 +360,7 @@ public:
     /// @param source Volumetric source density used in the balance.
     /// @param time Physical evaluation time passed to the providers.
     /// @return Global source integral, outward boundary flux, and their defect.
-    template<class Field, class Boundary, class Coefficient = UniformCoefficient<Real>, class Source = UniformSource<Real>>
+    template<class Field, class Boundary, class Coefficient = UniformCoefficient<Real>, class Source = balance::UniformSource<Real>>
     [[nodiscard]] BalanceResult balance(Field field, const Boundary& boundary,
         IsotropicDiffusion<Coefficient> law = {}, Source source = {}, Real time = 0) const
     { return balance(field, boundary, law, source, numerics::gradient::NoCorrection{}, time); }
@@ -385,8 +387,8 @@ public:
             validate_inputs(boundary, law, correction, time);
             const auto mesh = plan_.mesh_view();
             const auto& exec = execution_space_instance();
-            scalar::detail::validate_view<Exec>(field, static_cast<std::size_t>(mesh.sizes.n_own));
-            scalar::detail::validate_source<Exec>(source, static_cast<std::size_t>(mesh.sizes.n_own));
+            transport::detail::validate_view<Exec>(field, static_cast<std::size_t>(mesh.sizes.n_own));
+            transport::detail::validate_provider<Exec>(source, static_cast<std::size_t>(mesh.sizes.n_own));
             AccumulationReal source_sum = 0, boundary_sum = 0;
             Kokkos::parallel_reduce("diffusion/integrate_source", Policy(exec, 0, mesh.sizes.n_own),
                 detail::IntegrateSource<Space, Source>{mesh, source}, source_sum);
@@ -431,7 +433,7 @@ private:
                           IsotropicDiffusion<Coefficient> law, Correction correction, Real time) const {
         mpi::guarded([&] {
             validate_inputs(boundary, law, correction, time);
-            validate_system<AddRhs>(target);
+            assembly::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_inner_system<AddRhs>(target, flags, all_inner_faces(), law, correction, time);
             submit_boundary_system<AddRhs>(target, boundary, flags, law, correction, time);
@@ -454,9 +456,9 @@ private:
     void assemble_inner_system(Target target, Status& status, FaceRange faces,
                                 IsotropicDiffusion<Coefficient> law, Correction correction, Real time) const {
         mpi::guarded([&] {
-            faces = inner_range(faces);
+            faces = checked_inner_range(faces, plan_.mesh_view().sizes.n_inner_faces);
             validate_providers(law, correction, time, AddRhs);
-            validate_system<AddRhs>(target);
+            assembly::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             if (faces.begin == faces.end) return;
             submit_inner_system<AddRhs>(target, flags, faces, law, correction, time);
@@ -482,7 +484,7 @@ private:
                                    IsotropicDiffusion<Coefficient> law, Correction correction, Real time) const {
         mpi::guarded([&] {
             validate_inputs(boundary, law, correction, time);
-            validate_system<AddRhs>(target);
+            assembly::validate_system<Exec, AddRhs>(target, plan_.mesh_view().sizes);
             const auto flags = status.template device_flags<DiagnosticGroup>(execution_space_instance());
             submit_boundary_system<AddRhs>(target, boundary, flags, law, correction, time);
         });
@@ -504,51 +506,6 @@ private:
     /// @return `{0, n_inner_faces}`.
     FaceRange all_inner_faces() const {
         return {0, plan_.mesh_view().sizes.n_inner_faces};
-    }
-
-    /// @brief Resolves and validates a half-open inner-face range.
-    /// @param range Requested interval, with `end == -1` denoting `n_inner_faces`.
-    /// @return Validated half-open face interval with `end` resolved.
-    FaceRange inner_range(FaceRange range) const {
-        const auto count = plan_.mesh_view().sizes.n_inner_faces;
-        if (range.end == -1) range.end = count;
-        mpi::require(range.begin >= 0 && range.end >= range.begin && range.end <= count,
-                     "Scalar diffusion: invalid inner face range");
-        return range;
-    }
-
-    /// @brief Checks the coefficient storage, entry maps and RHS when used.
-    /// @tparam AddRhs Whether the submission includes known RHS contributions.
-    /// @tparam Target Writable scalar matrix or system slice with its row and face entry maps.
-    /// @param target Initialized coefficient storage and the matching entry maps.
-    template<bool AddRhs, class Target>
-    void validate_system(const Target& target) const {
-        const auto sizes = plan_.mesh_view().sizes;
-        const auto rows = static_cast<std::size_t>(sizes.n_own);
-        scalar::detail::validate_output<Exec>(target.values, target.values.extent(0));
-        if constexpr (AddRhs) {
-            scalar::detail::validate_output<Exec>(target.rhs, rows);
-            mpi::require(target.rhs.extent(0) == rows, "Scalar diffusion: incompatible system slice/entry map");
-        }
-        mpi::require(target.entries.diagonal.extent(0) == rows &&
-            target.entries.owner_entries.extent(0) == static_cast<std::size_t>(sizes.n_inner_faces) &&
-            target.entries.neighbour_entries.extent(0) == static_cast<std::size_t>(sizes.n_internal_faces),
-            "Scalar diffusion: incompatible system slice/entry map");
-    }
-
-    /// @brief Checks input and output extents and rejects identical input/output storage.
-    /// @tparam Field Readable rank-one cell field, including any ghost values used by the kernel.
-    /// @tparam Output Writable rank-one output in owned-cell order.
-    /// @param field Candidate cell-centred values in local mesh order.
-    /// @param output Initialized owned-cell residual to increment.
-    /// @param input_size Required number of input cell values for the selected faces.
-    template<class Field, class Output>
-    void validate_residual(const Field& field, const Output& output, LocalIndex input_size) const {
-        scalar::detail::validate_view<Exec>(field, static_cast<std::size_t>(input_size));
-        const auto rows = owned_rows();
-        scalar::detail::validate_output<Exec>(output, rows);
-        mpi::require(rows == 0 || static_cast<const void*>(field.data()) != static_cast<const void*>(output.data()),
-                     "Scalar diffusion: in-place residual is unsupported");
     }
 
     /// @brief Checks the coefficient inputs, active correction and evaluation time.
@@ -614,7 +571,7 @@ private:
     template<bool AddRhs, class Target, class Law, class Correction>
     void submit_inner_system(const Target& target, const Flags& flags, FaceRange faces, const Law& law,
                              const Correction& correction, Real time) const {
-        if constexpr (AddRhs && detail::corrected<Correction>)
+        if constexpr (AddRhs && transport::detail::corrected<Correction>)
             launch_inner_system<true>(target, flags, faces, law, correction, time);
         else
             launch_inner_system<false>(target, flags, faces, law, numerics::gradient::NoCorrection{}, time);
@@ -703,7 +660,7 @@ private:
     template<class Output, class Law, class Correction>
     void submit_inner_correction(const Output& output, const Flags& flags, FaceRange faces, const Law& law,
                                  const Correction& correction, Real time) const {
-        if constexpr (detail::corrected<Correction>) {
+        if constexpr (transport::detail::corrected<Correction>) {
             const auto& exec = execution_space_instance();
             Kokkos::parallel_for("diffusion/correction_rows", Policy(exec, 0, plan_.mesh_view().sizes.n_own),
                 detail::CorrectionRows<Space, Real, Output, Law, Correction, Flags>{
@@ -725,7 +682,7 @@ private:
     template<class Output, class Boundary, class Law, class Correction>
     void submit_boundary_correction(const Output& output, const Boundary& boundary, const Flags& flags,
                                     const Law& law, const Correction& correction, Real time) const {
-        if constexpr (detail::corrected<Correction>) {
+        if constexpr (transport::detail::corrected<Correction>) {
             const auto& exec = execution_space_instance();
             boundary.for_each_patch([&](auto range, const auto& condition) {
                 using C = std::remove_cvref_t<decltype(condition)>;

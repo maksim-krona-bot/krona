@@ -301,7 +301,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
     const auto p_vals = p_matrix_.overwrite_values(exec_);
     Kokkos::deep_copy(exec_, p_vals, SolverReal{0});
     Kokkos::deep_copy(exec_, base_p_rhs_, SolverReal{0});
-    const ts::MatrixView<decltype(p_vals), decltype(assembly_.entry_map())> p_mat{p_vals, assembly_.entry_map()};
+    const transport::assembly::MatrixView<decltype(p_vals), decltype(assembly_.entry_map())> p_mat{p_vals, assembly_.entry_map()};
 
     // Fresh diagnostic batch so HasAnchor reflects only the Poisson boundary conditions.
     status_.begin_async();
@@ -385,7 +385,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
             if (!compat.anchored) {
                 const auto& mask = ensure_pin_mask();
                 status_.begin_async();
-                const ts::SystemView p_sys{p_vals, rhs_col, assembly_.entry_map()};
+                const transport::assembly::SystemView p_sys{p_vals, rhs_col, assembly_.entry_map()};
                 inc::pin_pressure_system_async(mesh_, p_sys, mask, status_);
                 (void)status_.check();
             }
@@ -500,7 +500,7 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
         Kokkos::deep_copy(exec_, bc_diag_, Storage{0});
         mom_r_.fill_async(exec_, SolverReal{0});
 
-        const ts::MatrixView<decltype(mom_vals), decltype(assembly_.entry_map())>
+        const transport::assembly::MatrixView<decltype(mom_vals), decltype(assembly_.entry_map())>
             mom_mat{mom_vals, assembly_.entry_map()};
         const inc::MomentumSystemView<StorageView, decltype(rx), decltype(ry), decltype(rz),
                                       detail::MomentumBoundaryScratchEntries<Space>>

@@ -2,7 +2,7 @@
 
 `krona::transport::scalar::diffusion` implements finite-volume isotropic diffusion for one scalar on a static 3D mesh. It provides additive matrix assembly, a matrix-free residual, an explicit nonorthogonal correction, and a global conservation diagnostic.
 
-Link `krona::transport_scalar_diffusion` (or `krona::transport_scalar`). Link `krona::linalg` explicitly when using KRONA matrices or linear solvers. To add a volumetric source to the same RHS or residual, see [TRANSPORT-SOURCE.md](transport-source.md).
+Link `krona::transport_scalar_diffusion` (or `krona::transport_scalar`). Link `krona::linalg` explicitly when using KRONA matrices or linear solvers. To add a volumetric source to the same RHS or residual, see [volume sources and face fluxes](../transport-balance.md).
 
 ## Contents
 
@@ -41,8 +41,8 @@ Each owned row gets `+a_f` on its diagonal and `-a_f` in the neighbour column. A
 | `DiffusionOperator<Exec, Real>` | Stores a copy of the plan and submits assembly, residual, correction, or balance kernels. |
 | `DiffusionOptions` | Geometry check settings: `require_orthogonal = true`, `orthogonality_tolerance = 1e-6` (in `[0, 1)`). |
 | `BalanceResult` | Global `source_integral`, `outward_boundary_flux`, and `defect = outward_boundary_flux - source_integral`. |
-| `scalar::SystemView` / `MatrixView` | Writable rank-1 coefficient/RHS slices and matching face entry map. |
-| `scalar::AssemblyStatus<Exec>` | Collects and checks `transport::scalar::DiagnosticGroup` flags. |
+| `transport::assembly::SystemView` / `MatrixView` | Writable rank-1 coefficient/RHS slices and matching face entry map. |
+| `scalar::AssemblyStatus<Exec>` | Checks both scalar and [balance](../transport-balance.md) diagnostics. |
 
 Plans and operators allocate no field, graph, matrix, or face-work buffers. Keep the mesh, auxiliary connectivity/geometry caches, communicator, and all borrowed views alive until queued work completes. `Real` sets arithmetic precision; output views control storage precision.
 
@@ -107,7 +107,7 @@ Plan requirements:
 ```cpp
 #include <krona/linalg/face_assembly.hpp>
 #include <krona/linalg/solver.hpp>
-#include <krona/transport/scalar/assembly.hpp>
+#include <krona/transport/assembly/adapter.hpp>
 
 fields::FieldStorage<StorageReal, 1, Exec> phi(
     "phi", static_cast<std::size_t>(m.sizes.n_cells), fields::FieldLocation::Cell, exec);
@@ -115,7 +115,7 @@ phi.fill_async(exec, StorageReal{300});
 linalg::FaceAssemblyPlan<Exec> assembly(host, comm, exec);
 linalg::CsrMatrix<SolverReal, Exec> matrix(assembly.pattern());
 linalg::Vector<SolverReal, Exec> rhs(matrix.distribution());
-const auto target = ts::make_system_view(matrix, rhs, assembly, exec);
+const auto target = transport::assembly::make_system_view(matrix, rhs, assembly, exec);
 Kokkos::deep_copy(exec, target.values, SolverReal{0});
 Kokkos::deep_copy(exec, target.rhs, SolverReal{0});
 
@@ -154,7 +154,7 @@ linalg::BsrMatrix<SolverReal, Exec> blocks(assembly.pattern(), 3);
 linalg::Vector<SolverReal, Exec> block_rhs(blocks.distribution());
 Kokkos::deep_copy(exec, blocks.overwrite_blocks(exec), SolverReal{0});
 Kokkos::deep_copy(exec, block_rhs.overwrite(exec), SolverReal{0});
-const auto equation = ts::make_system_view(blocks, block_rhs, assembly, exec, 1);
+const auto equation = transport::assembly::make_system_view(blocks, block_rhs, assembly, exec, 1);
 
 status.begin_async();
 diffusion.add_system_async(equation, boundary, status, law);
@@ -166,13 +166,13 @@ block_rhs.commit();
 For a coupling between two variables, select the equation and variable separately.
 
 ```cpp
-const auto cross = ts::make_system_view(blocks, block_rhs, assembly, exec, 1, 2);
-const auto jacobian = ts::make_matrix_view(blocks, assembly, exec, 1, 2);
+const auto cross = transport::assembly::make_system_view(blocks, block_rhs, assembly, exec, 1, 2);
+const auto jacobian = transport::assembly::make_matrix_view(blocks, assembly, exec, 1, 2);
 ```
 
 Both views select `blocks(entry, 1, 2)` for every graph entry. Only `cross` exposes an RHS, at `cell * block_size + 1`. Each index must lie in `[0, block_size)`. The slice selects storage. The caller supplies the law, sign and boundary conditions for that term and avoids adding an RHS twice.
 
-Without Trilinos, build `ts::SystemView{values, rhs, entries}` (or `ts::MatrixView{values, entries}`) directly from writable rank-1 Kokkos views. `rhs` must have extent `n_own`, and `entries` must supply `diagonal` (`n_own`), `owner_entries` (`n_inner_faces`), and `neighbour_entries` (`n_internal_faces`).
+Without Trilinos, build `transport::assembly::SystemView{values, rhs, entries}` (or `transport::assembly::MatrixView{values, entries}`) directly from writable rank-1 Kokkos views. `rhs` must have extent `n_own`, and `entries` must supply `diagonal` (`n_own`), `owner_entries` (`n_inner_faces`), and `neighbour_entries` (`n_internal_faces`).
 
 ### Matrix-free residual
 
@@ -208,7 +208,7 @@ Pass `transport::IsotropicDiffusion{provider}`. Even though the standalone law a
 | `OwnerCellCoefficient{values}` | Exterior-only (`n_inner_faces == 0`). Covers `n_own`. |
 | Custom callable | Device-callable `operator()(const Context&) const` compiling for both `InteriorFaceContext` (has `owner_weight`) and `boundary::FaceContext` (no `neighbour`). |
 
-A custom provider can implement `template<class Exec, class Space> void validate(const mesh::device::MeshView<Space>& mesh) const`. Assembly invokes this host hook before launching a kernel. For a composite coefficient, call `diffusion::validate_face_coefficient<Exec>(mesh, child)` on each nested provider. Providers without a hook remain responsible for their own storage.
+A custom provider can implement `template<class Exec, class Space> void validate(const mesh::device::MeshView<Space>& mesh) const`. Assembly invokes this host hook before launching a kernel. For a composite coefficient, call `krona::transport::validate_face_coefficient<Exec>(mesh, child)` on each nested provider. Providers without a hook remain responsible for their own storage.
 
 Example spatially varying coefficient (define at namespace scope):
 

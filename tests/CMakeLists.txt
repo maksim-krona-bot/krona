@@ -24,8 +24,7 @@ add_subdirectory(linalg)
 
 add_subdirectory(numerics)
 
-add_subdirectory(boundary/scalar)
-add_subdirectory(boundary/physical)
+add_subdirectory(boundary)
 
 add_subdirectory(transport/properties)
 add_subdirectory(transport/balance)

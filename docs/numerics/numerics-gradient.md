@@ -197,6 +197,7 @@ const Real face  = correction.interior(owner, neighbour, owner_weight, tx, ty, t
 - `NoCorrection` exposes the same interface and returns `0` without a reader.
 - Common vectors (caller supplies scaling/sign/area): boundary tangential $\mathbf{t} = \mathbf{x}_f - \mathbf{x}_P - ((\mathbf{x}_f - \mathbf{x}_P)\cdot\mathbf{n})\mathbf{n}$; interior nonorthogonal $\mathbf{t} = A(\mathbf{n} - \mathbf{d}/(\mathbf{d}\cdot\mathbf{n}))$.
 - `GradientCorrection` also accepts any custom device callable `gradients(cell)[axis]` (`axis` in `0, 1, 2`).
+- Include `<krona/numerics/gradient/validation.hpp>` for the host checks shared by boundary and transport operators. `validate_gradients<Exec>(reader, count)` calls the reader's validation hook or checks its available `memory_space` and `size()` metadata. `validate_correction_data<Exec>(correction, count)` checks the gradient reader or custom correction. Pass the owned count for boundary faces and include ghosts when the stencil reads neighbours across ranks.
 
 Evaluation performs no validation or clamping; the caller checks for finite inputs and outputs.
 

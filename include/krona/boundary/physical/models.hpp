@@ -1,6 +1,7 @@
 #pragma once
 
 #include <krona/boundary/physical/characteristics.hpp>
+#include <krona/diagnostics/abort_errors.hpp>
 #include <krona/flow/conservative.hpp>
 #include <krona/flow/primitive.hpp>
 #include <krona/thermodynamics/constant_density.hpp>
@@ -43,14 +44,19 @@ struct Compressible {
 
     /// @brief Recovers pressure and temperature using the specific internal energy and density.
     /// @tparam Real Arithmetic and storage type of one state.
+    /// @tparam Errors Diagnostic handler accepting a physical Error and message.
     /// @param s Conservative densities to convert.
+    /// @param errors Optional handler for a failed conservative split.
     /// @return Primitive state recovered via flow::try_split_conservative() and eos.from_rhoe().
-    /// @details Calls Kokkos::abort if s cannot be split into a valid internal-energy state.
-    template<class Real>
-    KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> primitive(flow::Conservative<Real> s) const {
+    /// @details On failure the handler receives Error::Interior. Discard the result on that path.
+    template<class Real, class Errors = diagnostics::AbortErrors>
+    KOKKOS_INLINE_FUNCTION flow::Primitive<Real,true> primitive(flow::Conservative<Real> s,
+                                                                const Errors& errors = {}) const {
         flow::InternalEnergyState<Real> recovered;
-        if (!flow::try_split_conservative(s, recovered))
-            Kokkos::abort("Physical boundary: invalid conservative state");
+        if (!flow::try_split_conservative(s, recovered)) {
+            errors.fail(Error::Interior, "Physical boundary: invalid conservative state");
+            return {};
+        }
         const auto q = eos.from_rhoe(recovered.density, recovered.internal_energy);
         return {q.pressure, recovered.velocity, q.temperature};
     }

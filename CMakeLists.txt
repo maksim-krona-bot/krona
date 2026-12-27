@@ -753,14 +753,17 @@ krona_interface(transport_diffusion krona::mesh_device)
 
 
     #==================================
-    #=== SCALAR BOUNDARY CONDITIONS ===
+    #=== BOUNDARY CONDITIONS ==========
     #==================================
+krona_interface(boundary_core krona::mesh_device krona::fields krona::mpi krona::math)
+krona_interface(boundary_scalar_ops krona::boundary_core krona::gradient krona::diagnostics)
+
 add_library(krona_boundary_scalar STATIC src/boundary/scalar/config.cpp)
 add_library(krona::boundary_scalar ALIAS krona_boundary_scalar)
 target_compile_features(krona_boundary_scalar PUBLIC cxx_std_20)
 krona_public_headers(krona_boundary_scalar PUBLIC)
 target_link_libraries(krona_boundary_scalar
-    PUBLIC krona::mesh_device krona::fields krona::mpi krona::gradient krona::math krona::boundary_config_io krona::diagnostics
+    PUBLIC krona::boundary_scalar_ops krona::boundary_config_io
     PRIVATE krona::warnings krona::toml_config)
 
     
@@ -772,7 +775,7 @@ add_library(krona::boundary_physical ALIAS krona_boundary_physical)
 target_compile_features(krona_boundary_physical PUBLIC cxx_std_20)
 krona_public_headers(krona_boundary_physical PUBLIC)
 target_link_libraries(krona_boundary_physical
-    PUBLIC krona::boundary_scalar krona::gradient krona::math krona::flow krona::diagnostics
+    PUBLIC krona::boundary_scalar_ops krona::boundary_config_io krona::flow
     PRIVATE krona::warnings krona::toml_config)
 
 

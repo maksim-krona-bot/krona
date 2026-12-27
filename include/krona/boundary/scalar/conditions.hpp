@@ -4,6 +4,7 @@
 #include <krona/boundary/profiles.hpp>
 #include <krona/boundary/scalar/relation.hpp>
 
+#include <Kokkos_NumericTraits.hpp>
 #include <concepts>
 
 namespace krona::boundary::scalar {
@@ -14,6 +15,12 @@ namespace krona::boundary::scalar {
 template<class Real = ComputeReal, class Provider = Real>
 struct FixedValue {
     Provider value{}; ///< Prescribed face value or the provider that supplies it.
+
+    /// @brief Checks the provider before submitting any faces on this patch.
+    /// @tparam Exec Execution space reading the provider.
+    /// @param range Assigned local face interval.
+    template<class Exec>
+    void validate(PatchRange range) const { profile::validate<Exec>(value, range); }
 
     /// @brief Builds the face value and its matching outward normal derivative.
     /// @param c Face context with a positive projected distance from the owner cell centre.
@@ -35,6 +42,12 @@ template<class Real = ComputeReal, class Provider = Real>
 struct NormalGradient {
     Provider gradient{}; ///< Prescribed outward normal derivative or its provider.
 
+    /// @brief Checks the provider before submitting any faces on this patch.
+    /// @tparam Exec Execution space reading the provider.
+    /// @param range Assigned local face interval.
+    template<class Exec>
+    void validate(PatchRange range) const { profile::validate<Exec>(gradient, range); }
+
     /// @brief Builds the face value from the owner value and the prescribed derivative.
     /// @param c Face context with the projected distance from the owner cell centre.
     /// @param increment Explicit tangential correction to the owner value.
@@ -51,6 +64,12 @@ struct NormalGradient {
 template<class Real = ComputeReal, class Provider = Real>
 struct FixedFlux {
     Provider flux{}; ///< Prescribed outward flux density or its provider.
+
+    /// @brief Checks the provider before submitting any faces on this patch.
+    /// @tparam Exec Execution space reading the provider.
+    /// @param range Assigned local face interval.
+    template<class Exec>
+    void validate(PatchRange range) const { profile::validate<Exec>(flux, range); }
 };
 
 /// @brief Makes a fixed-value condition and deduces the provider type.
@@ -131,7 +150,7 @@ KOKKOS_INLINE_FUNCTION Relation<Real> make_relation(const Condition& condition,
 /// @param increment Explicit tangential correction to the owner value.
 /// @param law Converts the sampled flux using the material properties for this face.
 /// @return Relation<Real> from the converted normal gradient, or a nonfinite relation if the sampled flux is nonfinite.
-/// @details Calls Kokkos::abort if Law does not satisfy FluxLaw<Law, Real>.
+/// @details A missing law returns a nonfinite relation. Check finite() before using a direct result.
 template<class Real, class Provider, class Law = NoFluxLaw>
 KOKKOS_INLINE_FUNCTION Relation<Real> make_relation(const FixedFlux<Real, Provider>& condition,
     const FaceContext<Real>& c, Real increment = 0, const Law& law = {}) {
@@ -141,9 +160,9 @@ KOKKOS_INLINE_FUNCTION Relation<Real> make_relation(const FixedFlux<Real, Provid
         if (!Kokkos::isfinite(flux)) return {Real{0}, flux, Real{0}, flux};
         return NormalGradient<Real>{static_cast<Real>(law.normal_gradient(c, flux))}(c, increment);
     } else {
-        // All variant alternatives compile, even when no flux condition is assigned.
-        Kokkos::abort("Scalar boundary: FIXED_FLUX requires a flux law with normal_gradient(context, flux)");
-        return {};
+        // A projected condition may only become known during traversal. The caller records the failure.
+        constexpr Real invalid = Kokkos::quiet_NaN_v<Real>;
+        return {Real{0}, invalid, Real{0}, invalid};
     }
 }
 

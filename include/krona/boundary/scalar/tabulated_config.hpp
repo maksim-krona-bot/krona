@@ -41,12 +41,7 @@ void configure_tabulated(Manager<Exec, Real, CustomConditions...>& manager, cons
             path, range, host, comm, exec, [](double value) {
                 return boundary::detail::checked_parameter<Real>(value, "Scalar boundary");
             });
-        switch (spec.kind) {
-            case Kind::FixedValue: assign(fixed_value<Real>(provider)); return;
-            case Kind::NormalGradient: assign(normal_gradient<Real>(provider)); return;
-            case Kind::FixedFlux: assign(fixed_flux<Real>(provider)); return;
-        }
-        mpi::fatal("Scalar boundary: unknown condition kind");
+        detail::bind_parameter<Real>(spec.kind, provider, assign);
     });
 }
 

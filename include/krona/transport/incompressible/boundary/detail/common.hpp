@@ -5,7 +5,7 @@
 #include <krona/boundary/physical/relations.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
 #include <krona/math/vector3.hpp>
-#include <krona/transport/detail/correction.hpp>
+#include <krona/numerics/gradient/validation.hpp>
 
 #include <Kokkos_NumericTraits.hpp>
 
@@ -16,7 +16,7 @@ namespace krona::transport::incompressible::detail {
 /// @brief Extracts the floating-point scalar type configured on a physical boundary manager.
 /// @tparam Manager Instantiation of `boundary::physical::Manager`.
 template<class Manager>
-using boundary_real_t = std::remove_cvref_t<decltype(Manager::state_type::pressure)>;
+using boundary_real_t = typename std::remove_cvref_t<Manager>::real_type;
 
 /// @brief True for no-slip wall conditions (`AdiabaticWall`, `IsothermalWall`, `HeatFluxWall`).
 /// @tparam Numeric Sampled numeric condition type.
@@ -114,11 +114,11 @@ void validate_velocity_correction(const Correction& correction, std::size_t n_ow
     if constexpr (requires { correction.template validate<Exec>(n_own); }) {
         mpi::guarded([&] { correction.template validate<Exec>(n_own); });
     } else if constexpr (requires { correction.x; correction.y; correction.z; }) {
-        transport::detail::validate_correction_data<Exec>(correction.x, n_own);
-        transport::detail::validate_correction_data<Exec>(correction.y, n_own);
-        transport::detail::validate_correction_data<Exec>(correction.z, n_own);
+        numerics::gradient::validate_correction_data<Exec>(correction.x, n_own);
+        numerics::gradient::validate_correction_data<Exec>(correction.y, n_own);
+        numerics::gradient::validate_correction_data<Exec>(correction.z, n_own);
     } else {
-        transport::detail::validate_correction_data<Exec>(correction, n_own);
+        numerics::gradient::validate_correction_data<Exec>(correction, n_own);
     }
 }
 

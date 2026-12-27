@@ -3,6 +3,7 @@
 #include <krona/boundary/physical/conditions.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
 #include <krona/numerics/gradient/correction.hpp>
+#include <krona/numerics/gradient/validation.hpp>
 #include <krona/math/matrix3.hpp>
 
 #include <cstddef>
@@ -100,15 +101,9 @@ struct VectorCorrection {
     /// @param count Minimum number of cells required.
     template<class Exec>
     void validate(std::size_t count) const {
-        const auto validate_component = [count](const auto& component) {
-            if constexpr (requires { component.gradients.template validate<Exec>(count); })
-                component.gradients.template validate<Exec>(count);
-            else if constexpr (requires { component.template validate<Exec>(count); })
-                component.template validate<Exec>(count);
-        };
-        validate_component(x);
-        validate_component(y);
-        validate_component(z);
+        numerics::gradient::validate_correction_data<Exec>(x, count);
+        numerics::gradient::validate_correction_data<Exec>(y, count);
+        numerics::gradient::validate_correction_data<Exec>(z, count);
     }
 };
 

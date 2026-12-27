@@ -5,7 +5,7 @@
 #include <krona/transport/detail/face_mesh.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
 #include <krona/transport/detail/views.hpp>
-#include <krona/transport/detail/correction.hpp>
+#include <krona/numerics/gradient/validation.hpp>
 #include <krona/transport/diffusion/validate_coefficient.hpp>
 
 #include <Kokkos_Core.hpp>
@@ -17,33 +17,10 @@
 
 namespace krona::transport::incompressible::detail {
 
-/// @brief Extracts the scalar type configured on a scalar boundary manager or pressure projection view.
-/// @tparam View `PressureProjectionView`, `boundary::scalar::Manager`, or compatible type.
+/// @brief Scalar precision shared by patch managers and projected views.
+/// @tparam View Boundary traversal supplying the pressure conditions.
 template<class View>
-struct ScalarBoundaryReal {
-    static_assert(requires { typename View::real_type; } || requires { typename View::layout_type::real_type; },
-                  "Incompressible transport: boundary view must expose real_type or layout_type::real_type");
-};
-
-/// @brief Specialization for views exposing `real_type` directly (such as `PressureProjectionView`).
-/// @tparam View Boundary view exposing `real_type`.
-template<class View> requires requires { typename View::real_type; }
-struct ScalarBoundaryReal<View> {
-    using type = typename View::real_type; ///< Scalar precision of the boundary conditions.
-};
-
-/// @brief Specialization for views exposing `layout_type::real_type` (such as `boundary::scalar::Manager`).
-/// @tparam View Boundary manager exposing `layout_type::real_type`.
-template<class View> requires (!requires { typename View::real_type; } &&
-                               requires { typename View::layout_type::real_type; })
-struct ScalarBoundaryReal<View> {
-    using type = typename View::layout_type::real_type; ///< Scalar precision of the boundary conditions.
-};
-
-/// @brief Shorthand alias for the scalar precision carried by a scalar boundary view.
-/// @tparam View `PressureProjectionView`, `boundary::scalar::Manager`, or compatible type.
-template<class View>
-using scalar_boundary_real_t = typename ScalarBoundaryReal<std::remove_cvref_t<View>>::type;
+using scalar_boundary_real_t = typename std::remove_cvref_t<View>::real_type;
 
 /// @brief Writes a converted value to an entry owned by this thread and flags invalid conversions.
 /// @tparam View Writable rank-one Kokkos view of floating-point entries.
@@ -67,8 +44,8 @@ KOKKOS_INLINE_FUNCTION void store_checked(View view, std::size_t index, Real val
 using transport::detail::add_checked;
 using transport::detail::atomic_add_checked;
 using transport::validate_face_coefficient;
-using transport::detail::validate_gradients;
-using transport::detail::validate_correction_data;
+using numerics::gradient::validate_gradients;
+using numerics::gradient::validate_correction_data;
 
 using transport::detail::validate_cell_faces;
 using transport::detail::validate_face_mesh;

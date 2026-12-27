@@ -25,6 +25,8 @@ On open boundaries (inlets, outlets, far field), both evaluators use the same ch
 
 ## 1. Objects and ownership
 
+The physical manager uses the [shared patch manager](boundary.md) for binding, finalization and traversal. Its model prepares physical conditions. Use a projected view for an equation that derives its patch formulas from these conditions. Keep the physical manager alive for the lifetime of the projection.
+
 | Object | Role |
 | --- | --- |
 | `BoundaryLayout<Exec, Real>` (`boundary/layout.hpp`) | Owns the host patch catalog and borrows mesh geometry. Share one layout between scalar and physical managers on the same mesh, execution instance, and `Real`. |
@@ -47,7 +49,7 @@ All evaluators use [`flow::Primitive<Real, Model::thermal>`](../flow/flow.md). `
 
 On `Compressible`:
 - `conservative(state)` converts a primitive state to `flow::Conservative` (`rho`, `rho*u`, `rho*E`) using the EOS energy reference.
-- `primitive(conservative)` splits out velocity and kinetic energy, then calls `eos.from_rhoe()` (aborts if the conservative state is invalid).
+- `primitive(conservative, errors)` splits out velocity and kinetic energy before calling `eos.from_rhoe()`. If that split fails, it reports `Error::Interior` to `errors.fail` and skips the EOS call. Discard the returned state on failure. Omitting `errors` selects `diagnostics::AbortErrors`. The EOS retains its own error handling.
 
 Mesh and field rules:
 - Use matching host and device meshes with grouped faces and at least `FaceCells | Geometry` attached.

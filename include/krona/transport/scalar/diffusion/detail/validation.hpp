@@ -5,6 +5,7 @@
 #include <krona/transport/balance/providers.hpp>
 #include <krona/transport/scalar/diffusion/plan.hpp>
 #include <krona/transport/detail/correction.hpp>
+#include <krona/numerics/gradient/validation.hpp>
 
 namespace krona::transport::scalar::diffusion::detail {
 
@@ -16,7 +17,7 @@ namespace krona::transport::scalar::diffusion::detail {
 /// @param correction Correction policy to validate via its `gradients` member or `validate<Exec>()` hook.
 template<class Exec, class Real, class Correction>
 void validate_correction(const DiffusionPlan<Exec, Real>& plan, const Correction& correction) {
-    transport::detail::validate_correction_data<Exec>(correction, static_cast<std::size_t>(plan.mesh_view().sizes.n_cells));
+    numerics::gradient::validate_correction_data<Exec>(correction, static_cast<std::size_t>(plan.mesh_view().sizes.n_cells));
 }
 
 /// @brief Validates the coefficient against all cells and faces of the plan.

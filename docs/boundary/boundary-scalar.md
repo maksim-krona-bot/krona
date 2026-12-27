@@ -2,7 +2,7 @@
 
 `krona::boundary::scalar` assigns conditions to exterior boundary faces, fills face-value slots in extended scalar fields, and supplies affine value/derivative relations to operators. Link `krona::boundary_scalar` in CMake.
 
-It does not exchange halos or solve equations.
+The caller supplies exchanged cell values. See [patch managers and projections](boundary.md) for deriving conditions from a shared interface description.
 
 ## Contents
 
@@ -91,7 +91,7 @@ Boundary face `f` writes to index `n_cells + (f - n_inner_faces)`.
 - `apply_async(field, status, ...)` takes a writable 1-component `FieldView`.
 - `apply_component_async(view, status, ...)` takes a writable rank-1 Kokkos view (strided subviews are supported) with floating-point elements and at least `required_field_size()` entries.
 
-Only boundary slots are written; cell values and other components are untouched. Computation runs in `Real` and casts to the view's storage type, flagging nonfinite or overflowing results.
+The fill writes only boundary slots and leaves cell values and other components untouched. Computation runs in `Real` and casts to the view's storage type, flagging nonfinite or overflowing results.
 
 ## 4. Conditions and affine relations
 
@@ -131,6 +131,12 @@ status.check();
 ```
 
 `FixedValue` filling skips reading the owner value and correction.
+
+### Filling a component from a projected view
+
+Include `<krona/boundary/scalar/fill.hpp>` and use `scalar::fill_component_async(boundary, view, status, law, correction, time)` for a scalar manager or [projected view](boundary.md). A caller with its own diagnostics can supply `<Group, BadRelation, BadOutput>` as the first three template arguments. The caller opens and checks the batch on the boundary execution instance.
+
+The scalar manager checks for a missing flux law on the host, including on ranks with no local faces. A projection selects its concrete conditions during traversal. When a projected `FixedFlux` lacks a law, the fill records a relation error and skips the face. Direct callers of `make_relation` must check `finite(relation)` before using the coefficients.
 
 ### Filling a face in a custom operator
 

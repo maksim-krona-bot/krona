@@ -140,11 +140,23 @@ void configure(Manager& manager) {
     manager.set_unlabelled(ph::HeatFluxWall<Real>{10, {}});
 }
 
+/// @brief Records invalid interior states inside a kernel without terminating the batch.
+struct InteriorError {
+    bool* failed; ///< Local result observed after primitive variable recovery.
+
+    /// @brief Captures the diagnostic category.
+    /// @param error Failure reported by the physical model.
+    /// @param message Explanation supplied by the model.
+    KOKKOS_INLINE_FUNCTION void fail(ph::Error error, const char* /*message*/) const {
+        *failed = error == ph::Error::Interior;
+    }
+};
+
 /// @brief Checks EOS inversions, thermodynamic identities and primitive/conservative round trips.
 void thermodynamics_case(const Exec& exec) {
     auto gas = Gas{};
     gas.validate();
-    Kokkos::View<Real*[12], Memory> result("thermodynamics", 1);
+    Kokkos::View<Real*[13], Memory> result("thermodynamics", 1);
     Kokkos::parallel_for("test/thermodynamics", Kokkos::RangePolicy<Exec>(exec, 0, 1), KOKKOS_LAMBDA(int) {
         const auto q = gas.from_pT(Real{100000}, Real{300});
         const auto r = gas.from_rhoe(q.density, q.internal_energy);
@@ -173,6 +185,9 @@ void thermodynamics_case(const Exec& exec) {
         const auto restored = model.primitive(model.conservative(primitive));
         result(0, 10) = restored.pressure;
         result(0, 11) = restored.temperature;
+        bool failed = false;
+        (void)model.primitive(krona::flow::Conservative<Real>{}, InteriorError{&failed});
+        result(0, 12) = failed ? Real{1} : Real{0};
     });
 
     const auto h = host_snapshot(exec, result);
@@ -186,6 +201,7 @@ void thermodynamics_case(const Exec& exec) {
     close(h(0, 9), Real{113500}, "Liquid pressure enthalpy term");
     close(h(0, 10), Real{100000}, "Conservative/primitive round trip");
     close(h(0, 11), Real{300}, "Kinetic energy removed before EOS inversion");
+    close(h(0, 12), Real{1}, "Invalid density reported to the supplied handler");
 }
 
 /// @brief Checks physical boundary filling and preservation of owner, ghost and extra storage.

@@ -36,22 +36,22 @@ void bind_configured_patches(const PatchCatalog& catalog, const Patches& patches
     }
 }
 
-/// @brief Calls a profile resolver and checks that it binds exactly one typed condition.
+/// @brief Checks that a host resolver produces one concrete condition for its input.
 /// @tparam Resolver Host callback accepting (spec, range, bind) or (spec, bind).
-/// @tparam Spec Configuration of one file-backed condition.
-/// @tparam Assign Callback that stores the resolved condition.
-/// @param resolver Resolves the profile, even on ranks whose patch range is empty.
-/// @param spec Condition and its configured profile paths.
+/// @tparam Spec Configuration entry or source condition.
+/// @tparam Assign Callback that consumes the resolved condition.
+/// @param resolver Resolves one condition synchronously.
+/// @param spec Input to translate.
 /// @param range Local interval of patch faces.
 /// @param assign Assigns the concrete condition supplied by the resolver.
 /// @param source Module name used in diagnostics.
 template<class Resolver, class Spec, class Assign>
-void resolve_profile_once(Resolver& resolver, const Spec& spec, PatchRange range,
-                          const Assign& assign, std::string_view source) {
+void resolve_once(Resolver& resolver, const Spec& spec, PatchRange range,
+                  const Assign& assign, std::string_view source) {
     bool assigned = false;
     const auto bind = [&](auto condition) {
         if (assigned)
-            mpi::fatal(std::string{source} + ": profile resolver assigned more than once");
+            mpi::fatal(std::string{source} + " assigned more than once");
         assign(std::move(condition));
         assigned = true;
     };
@@ -60,7 +60,7 @@ void resolve_profile_once(Resolver& resolver, const Spec& spec, PatchRange range
     else
         resolver(spec, bind);
     if (!assigned)
-        mpi::fatal(std::string{source} + ": profile resolver did not assign a condition");
+        mpi::fatal(std::string{source} + " did not assign a condition");
 }
 
 /// @brief Checks whether a configuration value fits the selected floating-point type before casting.

@@ -36,30 +36,6 @@ KOKKOS_INLINE_FUNCTION bool representable_diagonal(Real diagonal) {
     return !(diagonal > Real{0}) || stored > Value{0};
 }
 
-/// @brief Runs optional host validation on a velocity correction or its underlying gradients.
-/// @tparam Exec Kokkos execution space that will execute the boundary kernels.
-/// @tparam Correction Velocity correction policy passed to `add_momentum_boundary_async`.
-/// @param correction Correction instance to check.
-/// @param n_own Number of owned cells on this rank.
-template<class Exec, class Correction>
-void validate_velocity_correction(const Correction& correction, std::size_t n_own) {
-    if constexpr (requires { correction.template validate<Exec>(n_own); }) {
-        mpi::guarded([&] { correction.template validate<Exec>(n_own); });
-    } else if constexpr (requires { correction.x; correction.y; correction.z; }) {
-        const auto check = [&](const auto& part) {
-            if constexpr (requires { part.gradients.template validate<Exec>(n_own); })
-                part.gradients.template validate<Exec>(n_own);
-            else if constexpr (requires { part.template validate<Exec>(n_own); })
-                part.template validate<Exec>(n_own);
-        };
-        mpi::guarded([&] {
-            check(correction.x);
-            check(correction.y);
-            check(correction.z);
-        });
-    }
-}
-
 /// @brief Device functor that assembles the shared momentum diagonal and three component RHSs on one patch.
 /// @tparam Space Kokkos memory space of the mesh geometry views.
 /// @tparam Real Floating-point type used for face geometry and viscous flux arithmetic.

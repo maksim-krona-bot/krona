@@ -6,6 +6,7 @@
 #include <krona/mesh/device/mesh_view.hpp>
 #include <krona/mpi/error.hpp>
 #include <krona/numerics/viscous/constitutive.hpp>
+#include <krona/diagnostics/device_flags.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
 #include <krona/transport/incompressible/boundary/detail/common.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
@@ -37,30 +38,6 @@ namespace detail {
 template<class Real, class Vector>
 KOKKOS_INLINE_FUNCTION math::Vector3<Real> read_gradient3(const Vector& v) {
     return {static_cast<Real>(v[0]), static_cast<Real>(v[1]), static_cast<Real>(v[2])};
-}
-
-/// @brief Verifies that the boundary manager borrows the same compute mesh as `mesh`.
-/// @tparam Space Kokkos memory space of the borrowed mesh view.
-/// @tparam Boundary Instantiation of `boundary::physical::Manager`.
-/// @param mesh Primary compute mesh passed to `add_transpose_viscous_async()`.
-/// @param boundary Physical boundary manager supplying patch conditions for boundary faces.
-template<class Space, class Boundary>
-void validate_transpose_boundary(mesh::device::MeshView<Space> mesh, const Boundary& boundary) {
-    const auto b = boundary.geometry_view();
-    const auto& g = mesh.geometry;
-    mpi::require(b.n_cells == mesh.sizes.n_cells && b.n_inner_faces == mesh.sizes.n_inner_faces &&
-                     b.face_owner.data() == mesh.connectivity.face_owner.data() &&
-                     b.cell_x.data() == g.cell_centroid_x.data() &&
-                     b.cell_y.data() == g.cell_centroid_y.data() &&
-                     b.cell_z.data() == g.cell_centroid_z.data() &&
-                     b.face_x.data() == g.face_centroid_x.data() &&
-                     b.face_y.data() == g.face_centroid_y.data() &&
-                     b.face_z.data() == g.face_centroid_z.data() &&
-                     b.normal_x.data() == g.face_normal_x.data() &&
-                     b.normal_y.data() == g.face_normal_y.data() &&
-                     b.normal_z.data() == g.face_normal_z.data() &&
-                     b.face_area.data() == g.face_area.data(),
-                 "Incompressible transpose viscous: boundary manager must use the same compute mesh");
 }
 
 /// @brief Evaluates the remainder viscous force `A_f * (tau - mu * grad(u)) * n_f` on one face.
@@ -354,26 +331,13 @@ void add_transpose_viscous_async(mesh::device::MeshView<Space> mesh,
 
         mpi::guarded([&] {
             mpi::require(std::isfinite(time), "Incompressible transpose viscous: time must be finite");
-            mpi::require(mesh.sizes.faces_grouped,
-                         "Incompressible transpose viscous: faces must be grouped");
-            mpi::require(mesh.sizes.n_own >= 0 && mesh.sizes.n_cells >= mesh.sizes.n_own &&
-                             mesh.sizes.n_internal_faces >= 0 &&
-                             mesh.sizes.n_internal_faces <= mesh.sizes.n_inner_faces &&
-                             mesh.sizes.n_faces >= mesh.sizes.n_inner_faces &&
-                             mesh.has(mesh::device::MeshData::FaceCells |
-                                      mesh::device::MeshData::CellGeometry |
-                                      mesh::device::MeshData::FaceGeometry),
-                         "Incompressible transpose viscous: attach face connectivity, cell geometry, and face geometry");
-            detail::validate_transpose_boundary(mesh, boundary);
+            constexpr auto label = "Incompressible transpose viscous";
+            detail::validate_face_mesh(mesh, label);
+            detail::validate_boundary_mesh(mesh, boundary, label);
+            detail::validate_cell_faces(mesh, connectivity, mesh.sizes.n_inner_faces > 0, label);
 
             const auto owned = static_cast<std::size_t>(mesh.sizes.n_own);
             const auto cells = static_cast<std::size_t>(mesh.sizes.n_cells);
-            if (mesh.sizes.n_inner_faces > 0) {
-                mpi::require(connectivity.has_cell_faces() && connectivity.n_faces == mesh.sizes.n_faces &&
-                                 connectivity.n_cells_own == mesh.sizes.n_own &&
-                                 connectivity.cell_faces_offsets.extent(0) == owned + 1,
-                             "Incompressible transpose viscous: attach CellFaces adjacency for the compute mesh");
-            }
             scalar::detail::validate_output<Exec>(rhs_x, owned);
             scalar::detail::validate_output<Exec>(rhs_y, owned);
             scalar::detail::validate_output<Exec>(rhs_z, owned);

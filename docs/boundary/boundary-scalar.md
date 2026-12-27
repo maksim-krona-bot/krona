@@ -132,6 +132,10 @@ status.check();
 
 `FixedValue` filling skips reading the owner value and correction.
 
+### Filling a face in a custom operator
+
+Include `<krona/boundary/scalar/face_value.hpp>` to call `fill_face_value<relation_error, output_error>(context, condition, field, law, correction, flags)` in a device kernel. The two template arguments select diagnostic slots in the caller’s group. Supply valid geometry, an owned owner index and enough extended storage. A fixed value samples only the prescribed profile. Other conditions read the owner only when the affine slope requires it. Invalid data or an overflowing conversion leaves the face slot unchanged.
+
 ## 5. Profiles
 
 Providers (`boundary/profiles.hpp`) supply the parameter for a built-in condition (scalar or `math::Vector3` for physical boundaries):

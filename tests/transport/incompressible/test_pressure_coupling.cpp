@@ -1,5 +1,6 @@
 #include <krona/transport/incompressible/boundary/pressure_boundary.hpp>
 #include <krona/transport/incompressible/continuity.hpp>
+#include <krona/transport/incompressible/interpolated_mass_flux.hpp>
 #include <krona/transport/incompressible/pressure_pin.hpp>
 #include <krona/transport/incompressible/rhie_chow.hpp>
 #include <krona/transport/incompressible/status.hpp>
@@ -578,6 +579,78 @@ void test_rhie_chow_linear_pressure(const Exec& exec) {
     }
 }
 
+/// @brief Compares startup and Rhie-Chow mass rates for the same variable face density.
+/// @param exec Execution instance for the two independent flux paths.
+void test_face_density(const Exec& exec) {
+    const auto fix = chain_4cell();
+    Attached a(fix, exec);
+    bp::Manager<Model, Exec, Real> mgr(a.layout, Model{{Real{1}}});
+    mgr.set(0, bp::VelocityInlet<Real>{{Real{2}, Real{0}, Real{0}}, Real{300}});
+    mgr.set(1, bp::PressureOutlet<Real>{Real{0}, {}});
+    for (mesh::PatchId p = 2; p < 6; ++p) mgr.set(p, bp::AdiabaticWall<Real>{});
+    mgr.finalize();
+    const auto cells = upload<Real>({1, 3, 5, 7}, exec);
+    const auto density = transport::InterpolatedCellCoefficient{cells, transport::ArithmeticCoefficient{}};
+    const auto u = upload<Real>({2, 2, 2, 2}, exec);
+    const auto z = zeros<Real>(4, exec);
+    const auto n = static_cast<std::size_t>(fix.host.n_faces);
+    auto startup = zeros<Real>(n, exec);
+    auto predicted = zeros<Real>(n, exec);
+    AllStatus status(exec);
+    status.begin_async();
+    inc::compute_interpolated_mass_flux_async(a.mesh.view(), a.geometry.view(), mgr, startup,
+                                               u, z, z, density, status, Real{0});
+    inc::compute_rhie_chow_mass_flux_async(a.mesh.view(), a.geometry.view(), mgr, predicted,
+        u, z, z, z, gr::cell_gradients(z, z, z), u, density, status);
+    (void)status.check();
+    const auto first = to_doubles(exec, startup);
+    const auto second = to_doubles(exec, predicted);
+    for (std::size_t f = 0; f < n; ++f)
+        test::near(first[f], second[f], scaled_tol(1e-13, 14), "inconsistent face density");
+    test::near(first[0], 4.0, 0.0, "wrong density at interior face");
+    test::near(first[3], -2.0, 0.0, "wrong inlet density");
+    test::near(first[4], 14.0, 0.0, "wrong outlet density");
+}
+
+/// @brief Checks the frozen mass flux slopes by perturbing both sides of skewed faces.
+/// @param exec Execution instance for the face evaluation and snapshots.
+void test_rhie_chow_coefficients(const Exec& exec) {
+    const auto fix = nonortho_three_cell();
+    Attached a(fix, exec);
+    const td::StencilData<Space> stencil(a.mesh.view(), {}, a.geometry.view());
+    const auto count = static_cast<std::size_t>(fix.host.n_inner_faces);
+    Kokkos::View<Real**, Space> errors("test/face_slopes", count, 8);
+    ts::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    const auto flags = status.template device_flags<ts::DiagnosticGroup>(exec);
+    using Range = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>;
+    Kokkos::parallel_for("test/frozen_flux", Range(exec, 0, fix.host.n_inner_faces),
+        KOKKOS_LAMBDA(LocalIndex face) {
+            const auto metrics = stencil.template interior<Real, true>(face, Real{0});
+            const auto relation = inc::rhie_chow_face(
+                metrics, Real{2}, Real{0.25}, Vec{Real{1}, Real{-1}, Real{2}}, flags);
+            const Vec u{Real{1}, Real{2}, Real{3}};
+            const Real base = relation.mass_flux(u, Real{4}, Real{3});
+            const auto w = metrics.context.owner_weight;
+            const auto f = static_cast<std::size_t>(face);
+            errors(f, 0) = relation.mass_flux(u, Real{5}, Real{3}) - base - relation.pressure_coefficient();
+            errors(f, 1) = relation.mass_flux(u, Real{4}, Real{4}) - base + relation.pressure_coefficient();
+            for (std::size_t j = 0; j < 3; ++j) {
+                Vec step{};
+                step[j] = Real{1};
+                errors(f, 2 + j) = relation.mass_flux(u + step * w, Real{4}, Real{3}) - base
+                                 - relation.owner_velocity_coefficient()[j];
+                errors(f, 5 + j) = relation.mass_flux(u + step * (Real{1} - w), Real{4}, Real{3}) - base
+                                 - relation.neighbour_velocity_coefficient()[j];
+            }
+        });
+    (void)status.check();
+    const auto result = host_snapshot(exec, errors);
+    for (std::size_t f = 0; f < count; ++f)
+        for (std::size_t c = 0; c < 8; ++c)
+            check(std::abs(result(f, c)) <= scaled_tol(1e-13, 8), "inconsistent frozen mass flux coefficient");
+}
+
 /// @brief Verifies Rhie-Chow damps odd-even checkerboard pressure modes even when cell gradients vanish.
 void test_rhie_chow_checkerboard_damping(const Exec& exec) {
     const auto fix = chain_4cell();
@@ -768,6 +841,51 @@ void test_continuity_source(const Exec& exec) {
         check(std::abs(r_const[i] + expected_const[i]) <= tol, "constant-density continuity RHS mismatch");
         check(std::abs(r_var[i] + expected_var[i]) <= tol, "variable-density continuity RHS mismatch");
     }
+}
+
+/// @brief Verifies a scalar-only batch adds integrated fluxes to a single strided equation.
+/// @param exec Execution instance shared with the residual kernel.
+void test_flux_residual(const Exec& exec) {
+    const auto fix = nonortho_three_cell();
+    Attached a(fix, exec);
+    const std::vector<double> q{1, -2, 3, -4, 5, -6, 7};
+    const std::vector<double> rates{2, -1, 3};
+    const auto expected = cell_continuity_residuals(fix.host, q, rates);
+    auto flux = upload<Real>({1, -2, 3, -4, 5, -6, 7}, exec);
+    auto rate = upload<Real>({2, -1, 3}, exec);
+    Kokkos::View<Real**, Kokkos::LayoutRight, Space> rhs("test/strided_rhs", 3, 4);
+    Kokkos::deep_copy(exec, rhs, Real{9});
+    const auto slice = Kokkos::subview(rhs, Kokkos::ALL(), 2);
+    const auto flux_only = Kokkos::subview(rhs, Kokkos::ALL(), 0);
+    const auto divergence = cell_continuity_residuals(fix.host, q);
+    mesh::device::MeshStorage<Exec> topology(fix.host, {mesh::device::MeshData::FaceCells}, exec);
+    ts::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    ts::add_flux_residual_async(a.mesh.view(), a.connectivity.view(), slice, flux, status, rate);
+    ts::add_flux_residual_async(topology.view(), a.connectivity.view(), flux_only, flux, status);
+    (void)status.check();
+    const auto out = host_snapshot(exec, rhs);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t c = 0; c < 4; ++c) {
+            const double value = c == 0 ? 9.0 - divergence[i] : (c == 2 ? 9.0 - expected[i] : 9.0);
+            test::near(static_cast<double>(out(i, c)), value, scaled_tol(1e-13, 15), "flux residual slice");
+        }
+}
+
+/// @brief Requires the Poisson operator to check nested d_P storage before any device read.
+/// @param exec Execution instance used for the operator and batch.
+void reject_short_pressure_diffusivity(const Exec& exec) {
+    const auto fix = chain_4cell();
+    Attached a(fix, exec);
+    td::DiffusionOperator<Exec, Real> diffusion(td::DiffusionPlan<Exec, Real>(
+        a.mesh.view(), a.connectivity.view(), a.geometry.view(), mpi::CommView::world(), exec));
+    const auto gamma = inc::pressure_diffusivity(transport::UniformCoefficient<Real>{Real{1}}, zeros<Real>(3, exec));
+    auto input = zeros<Real>(4, exec);
+    auto output = zeros<Real>(4, exec);
+    ts::AssemblyStatus<Exec> status(exec);
+    status.begin_async();
+    diffusion.add_inner_residual_async(input, output, status, {}, transport::IsotropicDiffusion{gamma});
+    (void)status.check();
 }
 
 /// @brief Verifies exact discrete continuity with frozen nonorthogonal `c_f^{(k)}`, boundary fill, and u/p updates.
@@ -1667,6 +1785,9 @@ void reject_pin_duplicate_gid(const Exec& exec) {
 /// @brief Runs incompressible pressure-coupling unit, MPI, mixed-precision, and rejection tests.
 int main(int argc, char** argv) {
     const std::array cases{
+        test::Case{"face_density", test_face_density},
+        test::Case{"rhie_chow_coefficients", test_rhie_chow_coefficients},
+        test::Case{"flux_residual", test_flux_residual},
         test::Case{"rhie_chow_linear_pressure", test_rhie_chow_linear_pressure},
         test::Case{"rhie_chow_checkerboard_damping", test_rhie_chow_checkerboard_damping},
         test::Case{"rhie_chow_relaxation_transient_and_backflow", test_rhie_chow_relaxation_transient_and_backflow},
@@ -1676,6 +1797,7 @@ int main(int argc, char** argv) {
         test::Case{"pressure_coupling_mixed_conversions", test_mixed_conversions},
         test::Case{"distributed", test_distributed}};
     const std::array rejected{
+        test::Case{"reject_short_pressure_diffusivity", reject_short_pressure_diffusivity},
         test::Case{"reject_rhie_chow_bad_density", reject_rhie_chow_bad_density},
         test::Case{"reject_rhie_chow_bad_d_p", reject_rhie_chow_bad_d_p},
         test::Case{"reject_rhie_chow_bad_alpha", reject_rhie_chow_bad_alpha},

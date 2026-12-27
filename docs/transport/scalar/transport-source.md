@@ -89,6 +89,21 @@ With [solvers::scalar::Solver](../../solvers/solver-scalar.md), pass your provid
 
 In `krona_scalar_transport`, set `[scalars.<field>.source].value` for a uniform source. Use the C++ solver interface above for a custom source provider.
 
+### Several equations in one cell pass
+
+Use `fields::pack` to select independent RHS or residual views. A provider returns an indexable value with one entry per selected component, such as `Kokkos::Array<Real, 2>` or `math::Vector3<Real>`.
+
+```cpp
+const auto outputs = krona::fields::pack(first.rhs, second.rhs);
+status.begin_async();
+sources.add_components_async(outputs, status, rates);
+(void)status.check();
+```
+
+The kernel evaluates `rates(cell)` once per owned cell. It checks each sum in its own storage precision before writing any component for that cell. The views may have different strides and floating-point types. Keep them disjoint, including from the provider inputs. The pack borrows storage and uses the shortest component extent. Extra entries beyond the owned prefix remain unchanged.
+
+For an already integrated face quantity, see the [flux residual](../transport-incompressible.md#scalar-and-block-assembly). Its optional cell rate enters with a minus sign.
+
 ## 4. Completion and diagnostics
 
 - `SourceOperator(...)` validates `CellGeometry` and the owned `cell_volume` view on the host; it launches no kernels.

@@ -7,6 +7,27 @@ add_subdirectory(transient)
 if(NOT KRONA_LINALG_BACKEND STREQUAL "TRILINOS")
     return()
 endif()
+
+add_executable(krona_test_scalar_block_assembly test_block_assembly.cpp)
+target_link_libraries(krona_test_scalar_block_assembly PRIVATE krona_test_harness krona::transport_scalar krona::linalg)
+krona_add_test(
+    NAME "transport.scalar.cross_variable"
+    TARGET krona_test_scalar_block_assembly
+    CASE cross_variable
+    LABELS "transport;scalar"
+    TIMEOUT 120
+    SERIAL)
+foreach(ranks IN ITEMS 2 3)
+    krona_add_test(
+        NAME "transport.scalar.cross_variable_mpi${ranks}"
+        TARGET krona_test_scalar_block_assembly
+        CASE cross_variable
+        RANKS "${ranks}"
+        LABELS "transport;scalar;mpi"
+        TIMEOUT 120
+        SERIAL)
+endforeach()
+
 add_executable(krona_test_scalar_diffusion test_diffusion.cpp test_nonorthogonal.hpp)
 target_link_libraries(krona_test_scalar_diffusion PRIVATE krona_test_harness krona::transport_scalar krona::linalg)
 if(NOT MPIEXEC_EXECUTABLE)

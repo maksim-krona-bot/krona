@@ -5,6 +5,7 @@
 #include <krona/boundary/physical/relations.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
 #include <krona/math/vector3.hpp>
+#include <krona/transport/scalar/diffusion/detail/correction.hpp>
 
 #include <Kokkos_NumericTraits.hpp>
 
@@ -101,6 +102,24 @@ KOKKOS_INLINE_FUNCTION bool try_outlet_backflow_velocity(const Condition& condit
     if (bad || !math::isfinite(face.velocity)) return false;
     velocity_out = face.velocity;
     return true;
+}
+
+/// @brief Runs optional host validation on a velocity correction or its underlying gradients.
+/// @tparam Exec Kokkos execution space that will execute the boundary kernels.
+/// @tparam Correction Velocity correction with an optional validation hook or three scalar corrections.
+/// @param correction Correction instance to check.
+/// @param n_own Number of owned cells on this rank.
+template<class Exec, class Correction>
+void validate_velocity_correction(const Correction& correction, std::size_t n_own) {
+    if constexpr (requires { correction.template validate<Exec>(n_own); }) {
+        mpi::guarded([&] { correction.template validate<Exec>(n_own); });
+    } else if constexpr (requires { correction.x; correction.y; correction.z; }) {
+        scalar::diffusion::detail::validate_correction_data<Exec>(correction.x, n_own);
+        scalar::diffusion::detail::validate_correction_data<Exec>(correction.y, n_own);
+        scalar::diffusion::detail::validate_correction_data<Exec>(correction.z, n_own);
+    } else {
+        scalar::diffusion::detail::validate_correction_data<Exec>(correction, n_own);
+    }
 }
 
 } // namespace krona::transport::incompressible::detail

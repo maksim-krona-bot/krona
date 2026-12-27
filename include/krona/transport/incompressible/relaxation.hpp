@@ -1,6 +1,7 @@
 #pragma once
 
 #include <krona/mpi/error.hpp>
+#include <krona/diagnostics/device_flags.hpp>
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
 #include <krona/transport/scalar/detail/views.hpp>

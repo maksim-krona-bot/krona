@@ -102,7 +102,7 @@ Plan requirements:
 
 ### Assemble into CSR or BSR
 
-`make_system_view()` supports `linalg::CsrMatrix` (`component = 0`) and one diagonal component `(block, component, component)` of `linalg::BsrMatrix` (with RHS entry `cell * block_size + component`). The matrix must share `assembly.pattern()`, and the RHS must share the matrix's distribution.
+`make_system_view()` supports `linalg::CsrMatrix` (row and column zero) and any equation-variable pair of `linalg::BsrMatrix`. The single-component overload selects the same row and column. The matrix must share `assembly.pattern()`, and the RHS must share the matrix's distribution.
 
 ```cpp
 #include <krona/linalg/face_assembly.hpp>
@@ -163,6 +163,15 @@ blocks.commit();
 block_rhs.commit();
 ```
 
+For a coupling between two variables, select the equation and variable separately.
+
+```cpp
+const auto cross = ts::make_system_view(blocks, block_rhs, assembly, exec, 1, 2);
+const auto jacobian = ts::make_matrix_view(blocks, assembly, exec, 1, 2);
+```
+
+Both views select `blocks(entry, 1, 2)` for every graph entry. Only `cross` exposes an RHS, at `cell * block_size + 1`. Each index must lie in `[0, block_size)`. The slice selects storage. The caller supplies the law, sign and boundary conditions for that term and avoids adding an RHS twice.
+
 Without Trilinos, build `ts::SystemView{values, rhs, entries}` (or `ts::MatrixView{values, entries}`) directly from writable rank-1 Kokkos views. `rhs` must have extent `n_own`, and `entries` must supply `diagonal` (`n_own`), `owner_entries` (`n_inner_faces`), and `neighbour_entries` (`n_internal_faces`).
 
 ### Matrix-free residual
@@ -198,6 +207,8 @@ Pass `transport::IsotropicDiffusion{provider}`. Even though the standalone law a
 | `InterpolatedCellCoefficient{values}` | Rank-1 view covering `n_cells` (including ghosts). Harmonic mean by default (or `ArithmeticCoefficient`). Requires geometric face weight in `[0, 1]`. Uses the owner value on boundaries. |
 | `OwnerCellCoefficient{values}` | Exterior-only (`n_inner_faces == 0`). Covers `n_own`. |
 | Custom callable | Device-callable `operator()(const Context&) const` compiling for both `InteriorFaceContext` (has `owner_weight`) and `boundary::FaceContext` (no `neighbour`). |
+
+A custom provider can implement `template<class Exec, class Space> void validate(const mesh::device::MeshView<Space>& mesh) const`. Assembly invokes this host hook before launching a kernel. For a composite coefficient, call `diffusion::validate_face_coefficient<Exec>(mesh, child)` on each nested provider. Providers without a hook remain responsible for their own storage.
 
 Example spatially varying coefficient (define at namespace scope):
 
@@ -256,6 +267,8 @@ rhs.commit();
 `add_correction_async()` verifies that custom boundary matrix slopes do not depend on the correction. Rebuild the base system if coefficients change.
 
 `grad::cell_gradients(gx, gy, gz)` borrows rank-1 views (strided and mixed-precision allowed); `grad::cell_gradients(field, component)` reads the `3 * component + {0, 1, 2}` layout. Custom gradient providers may expose `validate<Exec>(count)` or `memory_space`/`size()` metadata. Custom corrections implement `interior(context, tx, ty, tz)` and `operator()(boundary_context)`.
+
+A device kernel that already computed `InteriorMetrics<Real>` can pass it to `interior_flux(metrics, law, correction, flags)`. Prepare the nonorthogonal vector with `stencil.interior<Real, true>(face, time)` when using a correction. This overload and the stencil-based overload use the same coefficient and diagnostic checks.
 
 ## 7. Split inner faces for halo overlap
 

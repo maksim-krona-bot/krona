@@ -17,6 +17,7 @@
 #include <krona/transport/incompressible/detail/assembly.hpp>
 #include <krona/transport/incompressible/detail/mass_flux.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
+#include <krona/transport/incompressible/rhie_chow_face.hpp>
 #include <krona/transport/scalar/detail/views.hpp>
 #include <krona/transport/scalar/diffusion/face_flux.hpp>
 #include <krona/transport/scalar/diffusion/stencil_data.hpp>
@@ -250,17 +251,11 @@ struct RhieChowInnerKernel {
         }
 
         const transport::InterpolatedCellCoefficient<DView, transport::ArithmeticCoefficient> d_interp{d_p, {}};
-        const auto d_law = transport::IsotropicDiffusion{d_interp};
         const Real d_bar = static_cast<Real>(d_interp(c));
-        const auto flux = scalar::diffusion::interior_flux<Real>(
-            stencil, face, d_law, numerics::gradient::GradientCorrection{grad_p}, scalar_flags, time);
-        if (!(flux.conductance > Real{0})) return;
-
-        const math::Vector3<Real> normal{c.nx, c.ny, c.nz};
-        // Combine compact two-point and nonorthogonal pressure terms with cell-gradient cancellation.
-        const Real pressure_term =
-            flux.conductance * (p_o - p_n) + flux.constant + d_bar * c.area * normal.dot(grad_p_bar);
-        Real m_f = rho_f * (c.area * u_bar.dot(normal) + pressure_term);
+        const auto relation = rhie_chow_face(metrics, rho_f, d_bar, grad_p_bar, scalar_flags);
+        if (!(relation.pressure.conductance > Real{0})) return;
+        const auto& normal = relation.normal;
+        Real m_f = relation.mass_flux(u_bar, p_o, p_n);
 
         if constexpr (!std::is_same_v<std::remove_cvref_t<Relaxation>, NoRelaxationLag>) {
             const Real alpha = static_cast<Real>(relaxation.alpha_u);
@@ -520,8 +515,7 @@ void compute_rhie_chow_mass_flux_async(mesh::device::MeshView<Space> mesh,
         detail::validate_face_coefficient<Exec>(mesh, density);
         detail::validate_relaxation_lag<Exec, Real>(mesh, relaxation);
         detail::validate_transient_lag<Exec, Real>(mesh, transient);
-        if constexpr (requires { velocity_correction.template validate<Exec>(owned); })
-            mpi::guarded([&] { velocity_correction.template validate<Exec>(owned); });
+        detail::validate_velocity_correction<Exec>(velocity_correction, owned);
 
         const auto& exec = status.execution_space_instance();
         mpi::require(boundary.execution_space() == exec,

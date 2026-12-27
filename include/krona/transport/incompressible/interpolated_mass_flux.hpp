@@ -18,8 +18,9 @@ namespace detail {
 /// @tparam Ux Readable rank-one x-velocity view (`extent >= n_cells`).
 /// @tparam Uy Readable rank-one y-velocity view (`extent >= n_cells`).
 /// @tparam Uz Readable rank-one z-velocity view (`extent >= n_cells`).
+/// @tparam Density Positive face density provider.
 /// @tparam Flags Writable device flags for `DiagnosticGroup`.
-template<class Space, class Real, class FluxOut, class Ux, class Uy, class Uz, class Flags>
+template<class Space, class Real, class FluxOut, class Ux, class Uy, class Uz, class Density, class Flags>
 struct InterpolatedInnerMassFluxKernel {
     transport::scalar::diffusion::StencilData<Space> stencil; ///< Mesh geometry and optional cached metrics.
     LocalIndex n_own;                                         ///< Number of owned cells on this rank.
@@ -28,14 +29,14 @@ struct InterpolatedInnerMassFluxKernel {
     Ux u_x;                                                   ///< Cell x-velocity with current ghosts.
     Uy u_y;                                                   ///< Cell y-velocity with current ghosts.
     Uz u_z;                                                   ///< Cell z-velocity with current ghosts.
-    Real density;                                             ///< Constant positive fluid density.
+    Density density;                                          ///< Positive face density provider.
     Flags flags;                                              ///< Batch diagnostics.
     Real time;                                                ///< Evaluation time.
 
     /// @brief Computes `rho * A_f * dot(u_bar_f, n_f)` for one interior or interface face.
     /// @param face Local face index in `[0, n_inner_faces)`.
     KOKKOS_INLINE_FUNCTION void operator()(LocalIndex face) const {
-        const auto metrics = stencil.template interior<Real, true>(face, time);
+        const auto metrics = stencil.template interior<Real, false>(face, time);
         const auto& c = metrics.context;
         if (c.owner < 0 || c.owner >= n_own || c.neighbour < 0 || c.neighbour >= n_cells ||
             !Kokkos::isfinite(c.owner_weight) || !(c.owner_weight >= Real{0} && c.owner_weight <= Real{1}) ||
@@ -46,12 +47,13 @@ struct InterpolatedInnerMassFluxKernel {
         const std::size_t o = static_cast<std::size_t>(c.owner);
         const std::size_t nb = static_cast<std::size_t>(c.neighbour);
         const auto u_bar = interpolate_velocity<Real>(u_x, u_y, u_z, o, nb, c.owner_weight);
-        if (!math::isfinite(u_bar)) {
+        const Real rho = static_cast<Real>(density(c));
+        if (!Kokkos::isfinite(rho) || !(rho > Real{0}) || !math::isfinite(u_bar)) {
             flags.set(AssemblyFlag::BadSystem);
             return;
         }
         const math::Vector3<Real> n{c.nx, c.ny, c.nz};
-        store_checked(mass_flux, static_cast<std::size_t>(face), density * c.area * u_bar.dot(n), flags);
+        store_checked(mass_flux, static_cast<std::size_t>(face), rho * c.area * u_bar.dot(n), flags);
     }
 };
 
@@ -64,9 +66,10 @@ struct InterpolatedInnerMassFluxKernel {
 /// @tparam Ux Readable rank-one x-velocity view (`extent >= n_own`).
 /// @tparam Uy Readable rank-one y-velocity view (`extent >= n_own`).
 /// @tparam Uz Readable rank-one z-velocity view (`extent >= n_own`).
+/// @tparam Density Positive face density provider.
 /// @tparam Flags Writable device flags for `DiagnosticGroup`.
 template<class Space, class Real, class CondReal, class Condition,
-         class FluxOut, class Ux, class Uy, class Uz, class Flags>
+         class FluxOut, class Ux, class Uy, class Uz, class Density, class Flags>
 struct BoundaryMassFluxKernel {
     boundary::GeometryView<Space> geometry; ///< Borrowed mesh boundary geometry.
     LocalIndex n_own;                       ///< Number of owned cells on this rank.
@@ -75,7 +78,7 @@ struct BoundaryMassFluxKernel {
     Ux u_x;                                 ///< Cell x-velocity.
     Uy u_y;                                 ///< Cell y-velocity.
     Uz u_z;                                 ///< Cell z-velocity.
-    Real density;                           ///< Constant positive fluid density.
+    Density density;                        ///< Positive face density provider.
     Flags flags;                            ///< Batch diagnostics.
     Real time;                              ///< Evaluation time passed to profile providers.
 
@@ -95,9 +98,14 @@ struct BoundaryMassFluxKernel {
             return;
         }
 
+        const Real rho = static_cast<Real>(density(c));
+        if (!Kokkos::isfinite(rho) || !(rho > Real{0})) {
+            flags.set(AssemblyFlag::BadSystem);
+            return;
+        }
         const auto f = static_cast<std::size_t>(face);
         if constexpr (is_neumann_pressure_condition<Numeric, CondReal>) {
-            store_prescribed_boundary_mass_flux(mass_flux, f, numeric, c, density, flags);
+            store_prescribed_boundary_mass_flux(mass_flux, f, numeric, c, rho, flags);
         } else if constexpr (std::is_same_v<Numeric, boundary::physical::PressureOutlet<CondReal>>) {
             const auto normal = boundary::physical::normal(c);
             const std::size_t o = static_cast<std::size_t>(c.owner);
@@ -114,9 +122,9 @@ struct BoundaryMassFluxKernel {
                     flags.set(AssemblyFlag::BadBackflow);
                     return;
                 }
-                store_checked(mass_flux, f, density * c.area * u_back.dot(normal), flags);
+                store_checked(mass_flux, f, rho * c.area * u_back.dot(normal), flags);
             } else {
-                store_checked(mass_flux, f, density * c.area * u_n, flags);
+                store_checked(mass_flux, f, rho * c.area * u_n, flags);
             }
         }
     }
@@ -133,20 +141,21 @@ struct BoundaryMassFluxKernel {
 /// @tparam Uy Readable rank-one y-velocity view.
 /// @tparam Uz Readable rank-one z-velocity view.
 /// @tparam Status Open diagnostic batch registering `DiagnosticGroup`.
+/// @tparam Density Scalar value or provider callable on inner and boundary face contexts.
 /// @param mesh Mesh view with grouped faces and attached connectivity and geometry.
 /// @param geometry Optional cached face metrics on the same mesh.
 /// @param boundary Physical boundary manager used to evaluate the outer faces.
 /// @param mass_flux Output signed mass flux for every local face.
 /// @param u_x,u_y,u_z Current velocity, including already synchronized MPI ghosts.
-/// @param density Constant positive fluid density.
+/// @param density Positive constant or the same face density provider used by Rhie-Chow.
 /// @param status Diagnostic batch on the same execution instance as the boundary manager.
 /// @param time Evaluation time for boundary profiles.
 template<class Real, class Space, class Boundary, class FluxOut, class Ux, class Uy, class Uz,
-         class Status>
+         class Status, class Density = Real>
 void compute_interpolated_mass_flux_async(
     mesh::device::MeshView<Space> mesh, mesh::device::AuxGeometryView<Space> geometry,
     const Boundary& boundary, FluxOut mass_flux, Ux u_x, Uy u_y, Uz u_z,
-    Real density, Status& status, Real time) {
+    Density density, Status& status, Real time) {
     using Exec = typename Status::execution_space;
     using CondReal = detail::boundary_real_t<Boundary>;
     using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>;
@@ -164,25 +173,35 @@ void compute_interpolated_mass_flux_async(
         scalar::detail::validate_view<Exec>(u_y, cells);
         scalar::detail::validate_view<Exec>(u_z, cells);
         scalar::detail::validate_output<Exec>(mass_flux, static_cast<std::size_t>(mesh.sizes.n_faces));
-        mpi::require(std::isfinite(density) && density > Real{0},
-                     "Incompressible mass flux: density must be finite and positive");
+        const auto provider = [&] {
+            if constexpr (std::is_arithmetic_v<Density>) {
+                const Real rho = static_cast<Real>(density);
+                mpi::require(std::isfinite(rho) && rho > Real{0},
+                             "Incompressible mass flux: density must be finite and positive");
+                return UniformCoefficient<Real>{rho};
+            } else {
+                detail::validate_face_coefficient<Exec>(mesh, density);
+                return density;
+            }
+        }();
+        using Provider = std::remove_cvref_t<decltype(provider)>;
 
         const auto flags = status.template device_flags<DiagnosticGroup>(exec);
         const scalar::diffusion::StencilData<Space> stencil(mesh, {}, geometry);
         if (mesh.sizes.n_inner_faces > 0) {
             Kokkos::parallel_for("incompressible/interpolated_inner_mass_flux",
                 Policy(exec, 0, mesh.sizes.n_inner_faces),
-                detail::InterpolatedInnerMassFluxKernel<Space, Real, FluxOut, Ux, Uy, Uz,
+                detail::InterpolatedInnerMassFluxKernel<Space, Real, FluxOut, Ux, Uy, Uz, Provider,
                                                         decltype(flags)>{
-                    stencil, mesh.sizes.n_own, mesh.sizes.n_cells, mass_flux, u_x, u_y, u_z, density, flags, time});
+                    stencil, mesh.sizes.n_own, mesh.sizes.n_cells, mass_flux, u_x, u_y, u_z, provider, flags, time});
         }
         boundary.for_each_patch([&](boundary::PatchRange range, const auto& condition) {
             using C = std::remove_cvref_t<decltype(condition)>;
             Kokkos::parallel_for("incompressible/boundary_mass_flux", Policy(exec, range.begin, range.end),
-                detail::BoundaryMassFluxKernel<Space, Real, CondReal, C, FluxOut, Ux, Uy, Uz,
+                detail::BoundaryMassFluxKernel<Space, Real, CondReal, C, FluxOut, Ux, Uy, Uz, Provider,
                                                decltype(flags)>{
                     boundary.geometry_view(), mesh.sizes.n_own, condition, mass_flux, u_x, u_y, u_z,
-                    density, flags, time});
+                    provider, flags, time});
         });
     });
 }

@@ -1,5 +1,6 @@
 #include <krona/transport/incompressible/boundary/convection_inflow.hpp>
 #include <krona/transport/incompressible/boundary/momentum_boundary.hpp>
+#include <krona/transport/incompressible/momentum_source.hpp>
 #include <krona/transport/incompressible/pressure_source.hpp>
 #include <krona/transport/incompressible/relaxation.hpp>
 #include <krona/transport/incompressible/status.hpp>
@@ -454,6 +455,58 @@ struct PrevVelocityReader {
         return Vec{u_x(cell), u_y(cell), u_z(cell)};
     }
 };
+
+/// @brief Records the number of source evaluations and returns two coupled rates.
+struct PairSource {
+    Kokkos::View<LocalIndex*, Space> calls; ///< Per-cell counter written only by the owning thread.
+
+    /// @brief Samples both equations from a single cell.
+    /// @param i Owned cell index.
+    /// @return Two source densities in the order of the destination pack.
+    KOKKOS_INLINE_FUNCTION Kokkos::Array<Real, 2> operator()(std::size_t i) const {
+        ++calls(i);
+        return {Real{2}, Real{-4}};
+    }
+};
+
+/// @brief Checks independent output strides, storage precision, sample counts and untouched tails.
+/// @param exec Execution instance shared by both batches.
+void test_component_sources(const Exec& exec) {
+    const auto fix = two_cell_box(true);
+    Attached a(fix, exec);
+    ts::SourceOperator<Exec, Real> sources(a.mesh.view(), exec);
+    Kokkos::View<float**, Kokkos::LayoutRight, Space> rows("test/source_rows", 3, 3);
+    Kokkos::deep_copy(exec, rows, 5.0f);
+    auto x = Kokkos::subview(rows, Kokkos::ALL(), 1);
+    auto y = upload<double>({7, 7, 7}, exec, "test/y");
+    auto z = upload<double>({8, 8, 8}, exec, "test/z");
+    auto calls = upload<LocalIndex>({0, 0, 0}, exec, "test/calls");
+
+    ts::AssemblyStatus<Exec> scalar_status(exec);
+    scalar_status.begin_async();
+    sources.add_components_async(fields::pack(x, y), scalar_status, PairSource{calls});
+    (void)scalar_status.check();
+
+    // The momentum adapter must also work with only the incompressible diagnostic group.
+    inc::AssemblyStatus<Exec> momentum_status(exec);
+    const auto forces = upload<Vec>({Vec{1, 2, 3}, Vec{1, 2, 3}}, exec, "test/forces");
+    momentum_status.begin_async();
+    inc::add_momentum_body_force_async<Real>(a.mesh.view(), x, y, z, VectorGradProvider{forces}, momentum_status);
+    (void)momentum_status.check();
+
+    const auto count = host_snapshot(exec, calls);
+    const auto h = host_snapshot(exec, rows);
+    const auto hy = host_snapshot(exec, y);
+    const auto hz = host_snapshot(exec, z);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const double volume = i == 2 ? 0.0 : static_cast<double>(fix.host.cell_volume[i]);
+        check(count(i) == (i == 2 ? 0 : 1), "source must be evaluated once per owned cell");
+        check(h(i, 0) == 5.0f && h(i, 2) == 5.0f, "unselected component changed");
+        test::near(static_cast<double>(h(i, 1)), 5.0 + 3.0 * volume, 0.0, "wrong strided source");
+        test::near(hy(i), 7.0 - 2.0 * volume, 0.0, "wrong second source");
+        test::near(hz(i), 8.0 + 3.0 * volume, 0.0, "wrong body force");
+    }
+}
 
 /// @brief Verifies `PressureGradientSource` and `add_pressure_source_async` against `-V_P * grad(p)_P`.
 void test_pressure_source(const Exec& exec) {
@@ -1450,6 +1503,7 @@ void reject_relaxation_fp32_overflow(const Exec& exec) {
 /// @brief Runs incompressible momentum helper unit, MPI, equivalence, or isolated rejection tests.
 int main(int argc, char** argv) {
     const std::array cases{
+        test::Case{"component_sources", test_component_sources},
         test::Case{"pressure_source", test_pressure_source},
         test::Case{"transpose_viscous", test_transpose_viscous},
         test::Case{"transpose_viscous_slip_symmetry", test_transpose_viscous_slip_symmetry},

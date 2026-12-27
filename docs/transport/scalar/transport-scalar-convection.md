@@ -186,7 +186,7 @@ if (solved.converged)
     x.copy_to_component(q, exec); // Owned values only; refresh MPI ghosts afterwards.
 ```
 
-All calls are additive — initialize `target.values` and `target.rhs` once before the batch. `assembly` must match the convection mesh's local cell and face numbering. `make_system_view()` supports CSR and a single diagonal component of BSR (equation/variable `component`), and requires the matrix to share `assembly.pattern()` and the RHS to share the matrix's distribution.
+All calls are additive — initialize `target.values` and `target.rhs` once before the batch. `assembly` must match the convection mesh's local cell and face numbering. `make_system_view()` requires the matrix to share `assembly.pattern()` and the RHS to share the matrix's distribution. CSR selects component zero. For BSR, one component selects a diagonal pair. Pass `exec, equation, variable` to select any [block entry](transport-scalar-diffusion.md) and the RHS of the equation row.
 
 To use your own backend without Trilinos, construct `ts::SystemView{values, rhs, entries}` (or `ts::MatrixView{values, entries}` for Jacobian calls) from writable rank-1 Kokkos views. `rhs` must have extent `n_own`, and `entries` must supply:
 

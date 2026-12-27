@@ -29,23 +29,19 @@ struct InteriorFlux {
     Real constant = 0;    ///< Explicit flux from the nonorthogonal gradient projection.
 };
 
-/// @brief Builds the two-point conductance and optional correction for a face shared by two cells.
-/// @tparam Real Arithmetic type of the face flux.
-/// @tparam Space Memory space of the borrowed mesh arrays.
-/// @tparam Law Diffusion law with a local face coefficient provider.
-/// @tparam Correction Gradient projection policy, or `NoCorrection`.
-/// @tparam Flags Writable device view for the current assembly batch.
-/// @param data Borrowed mesh and optional geometry cache.
-/// @param face Local ID of an interior or interface face.
-/// @param law Provider of the material coefficient at that face.
-/// @param correction Provider of the gradient projection on the nonorthogonal area vector.
+/// @brief Evaluates diffusion using already prepared face metrics.
+/// @tparam Real Arithmetic type of the metrics and returned flux.
+/// @tparam Law Diffusion law with a local coefficient provider.
+/// @tparam Correction Projection of the gradient, or NoCorrection.
+/// @tparam Flags Device writer for the scalar diagnostic group.
+/// @param metrics Face context and geometry. Include the nonorthogonal vector for corrected fluxes.
+/// @param law Material law sampled at this face.
+/// @param correction Provider of the explicit nonorthogonal increment.
 /// @param flags Shared batch diagnostics.
-/// @param time Time passed to the face providers.
-/// @return Conductance and explicit correction flux; zeros when an error flag is set.
-template<class Real, class Space, class Law, class Correction, class Flags>
-KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const StencilData<Space>& data, LocalIndex face,
-                                                        const Law& law, const Correction& correction, Flags flags, Real time) {
-    auto metrics = data.template interior<Real, detail::corrected<Correction>>(face, time);
+/// @return Conductance and explicit correction flux, or zeros after reporting an error.
+template<class Real, class Law, class Correction, class Flags>
+KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const InteriorMetrics<Real>& metrics, const Law& law,
+                                                        const Correction& correction, Flags flags) {
     const auto& c = metrics.context;
     using Coefficient = std::remove_cvref_t<decltype(law.coefficient)>;
     if constexpr (needs_geometric_weight<Coefficient>) {
@@ -77,6 +73,26 @@ KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const StencilData<Space>
         }
     }
     return {a, constant};
+}
+
+/// @brief Builds the two-point conductance and optional correction for a face shared by two cells.
+/// @tparam Real Arithmetic type of the face flux.
+/// @tparam Space Memory space of the borrowed mesh arrays.
+/// @tparam Law Diffusion law with a local face coefficient provider.
+/// @tparam Correction Gradient projection policy, or `NoCorrection`.
+/// @tparam Flags Writable device view for the current assembly batch.
+/// @param data Borrowed mesh and optional geometry cache.
+/// @param face Local ID of an interior or interface face.
+/// @param law Provider of the material coefficient at that face.
+/// @param correction Provider of the gradient projection on the nonorthogonal area vector.
+/// @param flags Shared batch diagnostics.
+/// @param time Time passed to the face providers.
+/// @return Conductance and explicit correction flux; zeros when an error flag is set.
+template<class Real, class Space, class Law, class Correction, class Flags>
+KOKKOS_INLINE_FUNCTION InteriorFlux<Real> interior_flux(const StencilData<Space>& data, LocalIndex face,
+                                                        const Law& law, const Correction& correction, Flags flags, Real time) {
+    const auto metrics = data.template interior<Real, detail::corrected<Correction>>(face, time);
+    return interior_flux(metrics, law, correction, flags);
 }
 
 /// @brief Outward boundary flux in the form `owner * phi_owner + constant`.

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/boundary/scalar/conditions.hpp>
+#include <krona/boundary/scalar/face_value.hpp>
 #include <krona/boundary/scalar/diagnostic_group.hpp>
 
 namespace krona::boundary::scalar::detail {
@@ -25,22 +25,7 @@ struct FillBoundary {
     /// @details On invalid relation or output, records a flag and skips the write.
     template<class Condition>
     KOKKOS_INLINE_FUNCTION void operator()(const FaceContext<Real>& c, const Condition& condition) const {
-        using Value = typename ComponentView::non_const_value_type;
-        Real next;
-        if constexpr (is_fixed_value<Condition>) {
-            // A prescribed face value needs only one sample of the constant or profile.
-            next = static_cast<Real>(profile::sample(condition.value, c));
-        } else {
-            const auto increment = static_cast<Real>(correction(c));
-            const auto relation = make_relation(condition, c, increment, law);
-            if (!Kokkos::isfinite(increment) || !finite(relation)) { flags.set(BadRelation); return; }
-            // Read the owner only when its value contributes to the face value.
-            const Real owner = relation.value_owner == Real{0} ? Real{0} : static_cast<Real>(field(static_cast<std::size_t>(c.owner)));
-            next = relation.face_value(owner);
-        }
-        const Value stored = static_cast<Value>(next);
-        if (!Kokkos::isfinite(next) || !Kokkos::isfinite(stored)) { flags.set(BadOutput); return; }
-        field(c.extended_index) = stored;
+        fill_face_value<BadRelation, BadOutput>(c, condition, field, law, correction, flags);
     }
 };
 

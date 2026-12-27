@@ -147,7 +147,7 @@ void fill_velocity_boundary_async(
         scalar::detail::validate_output<Exec>(u_y, required);
         scalar::detail::validate_output<Exec>(u_z, required);
         const auto owned = boundary.layout().owned_cells();
-        detail::validate_correction<Exec>(correction, owned);
+        detail::validate_velocity_correction<Exec>(correction, owned);
 
         const auto flags = status.template device_flags<DiagnosticGroup>(exec);
         const auto geometry = boundary.geometry_view();

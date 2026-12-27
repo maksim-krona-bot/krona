@@ -30,4 +30,19 @@ void validate_gradients(const Gradients& gradients, std::size_t count) {
     }
 }
 
+/// @brief Checks the cells read by an explicit correction, including custom providers.
+/// @tparam Exec Execution space that will evaluate the correction.
+/// @tparam Correction Policy with gradients or an optional storage check.
+/// @param correction Correction to validate.
+/// @param count Number of cells read by the caller.
+template<class Exec, class Correction>
+void validate_correction_data(const Correction& correction, std::size_t count) {
+    if constexpr (corrected<Correction>) {
+        if constexpr (requires { correction.gradients; })
+            validate_gradients<Exec>(correction.gradients, count);
+        else if constexpr (requires { correction.template validate<Exec>(count); })
+            mpi::guarded([&] { correction.template validate<Exec>(count); });
+    }
+}
+
 } // namespace krona::transport::scalar::diffusion::detail

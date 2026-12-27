@@ -72,7 +72,7 @@ target_link_libraries(krona_test_incompressible_momentum PRIVATE
     krona::transport_transient
     krona::mesh_device)
 
-foreach(case IN ITEMS pressure_source transpose_viscous transpose_viscous_slip_symmetry relaxation shared_matrix_equivalence mixed_conversions)
+foreach(case IN ITEMS component_sources pressure_source transpose_viscous transpose_viscous_slip_symmetry relaxation shared_matrix_equivalence mixed_conversions)
     krona_add_test(
         NAME "transport.incompressible.${case}"
         TARGET krona_test_incompressible_momentum
@@ -154,6 +154,9 @@ target_link_libraries(krona_test_incompressible_pressure_coupling PRIVATE
 
 foreach(case IN ITEMS
     rhie_chow_linear_pressure
+    rhie_chow_coefficients
+    face_density
+    flux_residual
     rhie_chow_checkerboard_damping
     rhie_chow_relaxation_transient_and_backflow
     continuity_source
@@ -181,6 +184,7 @@ foreach(ranks IN ITEMS 2 3 4)
 endforeach()
 
 set(pressure_reject_cases
+    reject_short_pressure_diffusivity
     reject_rhie_chow_bad_density
     reject_rhie_chow_bad_d_p
     reject_rhie_chow_bad_alpha
@@ -197,6 +201,7 @@ set(pressure_reject_cases
     reject_pin_mismatched_entries
     reject_pin_duplicate_gid)
 set(pressure_reject_messages
+    "invalid component extent or storage"
     "nonfinite or unrepresentable matrix/RHS contribution"
     "nonfinite or unrepresentable matrix/RHS contribution"
     "alpha_u must be finite"

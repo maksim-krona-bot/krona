@@ -41,6 +41,26 @@ template<class Real = ComputeReal, class GradP>
     return {grad_p, component};
 }
 
+namespace detail {
+
+/// @brief Returns all three negated pressure-gradient components from a single cell read.
+/// @tparam Real Arithmetic type of the source operator.
+/// @tparam GradP Device reader of the three pressure-gradient components.
+template<class Real, class GradP>
+struct PressureForce {
+    GradP gradient; ///< Borrowed pressure-gradient reader.
+
+    /// @brief Evaluates the pressure force per unit volume.
+    /// @param cell Owned cell index.
+    /// @return Negated gradient in Cartesian order.
+    KOKKOS_INLINE_FUNCTION Kokkos::Array<Real, 3> operator()(std::size_t cell) const {
+        const auto g = gradient(cell);
+        return {-static_cast<Real>(g[0]), -static_cast<Real>(g[1]), -static_cast<Real>(g[2])};
+    }
+};
+
+} // namespace detail
+
 /// @brief Adds `-V_P * grad(p)_P` for all three Cartesian momentum components via `SourceOperator`.
 /// @tparam Exec Kokkos execution space bound to `source_op` and `status`.
 /// @tparam Real Floating-point type used by `source_op` to multiply source density by cell volume.
@@ -67,9 +87,8 @@ void add_pressure_source_async(const scalar::SourceOperator<Exec, Real>& source_
         mpi::require(rhs_y.extent(0) == owned && rhs_z.extent(0) == owned,
                      "Incompressible pressure source: RHS component extents must match");
         detail::validate_gradients<Exec>(grad_p, owned);
-        source_op.add_async(rhs_x, status, pressure_gradient_source<Real>(0, grad_p));
-        source_op.add_async(rhs_y, status, pressure_gradient_source<Real>(1, grad_p));
-        source_op.add_async(rhs_z, status, pressure_gradient_source<Real>(2, grad_p));
+        source_op.add_components_async(fields::pack(rhs_x, rhs_y, rhs_z), status,
+                                       detail::PressureForce<Real, GradP>{grad_p});
     });
 }
 

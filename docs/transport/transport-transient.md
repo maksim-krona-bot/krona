@@ -211,7 +211,7 @@ For pseudo-time stabilization (or combined physical + pseudo-time), call the pro
 - **Full BSR block (`Components × Components`):** pass `make_block_assembly_view(matrix, assembly, exec)` and the RHS pack separately to `add_system_async(matrix_view, rhs, status, derivative, mass, history)`. The same diagonal coefficient $w_0 m_i$ is added to every diagonal entry `(block, c, c)`.
 - **Custom target:** supply a struct with `values` (rank-1) or `blocks` (rank-3, `Components × Components`) and `entries.diagonal` (exact extent `owned`, unique in-bounds indices).
 
-All updates are additive and never touch off-diagonal entries.
+The full-block overload adds only to the block diagonal. A scalar slice can also target `(equation, variable)` in each diagonal block through [the two-index assembly overload](scalar/transport-scalar-diffusion.md). The RHS follows the equation index. All updates are additive.
 
 ## 8. Completion and diagnostics
 

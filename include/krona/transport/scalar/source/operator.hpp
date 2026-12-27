@@ -2,6 +2,7 @@
 
 #include <krona/mesh/device/mesh_view.hpp>
 #include <krona/transport/scalar/source/providers.hpp>
+#include <krona/transport/scalar/source/detail/components.hpp>
 #include <krona/transport/scalar/source/detail/kernels.hpp>
 
 namespace krona::transport::scalar {
@@ -45,6 +46,19 @@ public:
             Kokkos::parallel_for("transport/add_source", Policy(exec_, 0, owned_),
                 detail::AddSource<Real, Volumes, Output, Source, decltype(flags)>{volumes_, output, source, flags});
         });
+    }
+
+    /// @brief Adds several volume sources in one pass, sampling source(cell) once.
+    /// @tparam Components Writable floating-point descriptors created by fields::pack.
+    /// @tparam Status Diagnostic batch registering the scalar group.
+    /// @tparam Source Device provider returning an indexable value with one entry per component.
+    /// @param output Disjoint, initialized components covering all owned cells.
+    /// @param status Open batch using the operator's execution instance.
+    /// @param source Provider of densities in pack order. Keep its data and the output views alive until completion.
+    template<class... Components, class Status, class Source>
+    void add_components_async(fields::ComponentPack<Components...> output, Status& status, Source source) const {
+        const auto flags = status.template device_flags<DiagnosticGroup>(exec_);
+        detail::add_component_sources<Real, detail::BadSource>(exec_, volumes_, owned_, output, source, flags);
     }
 
 private:

@@ -1,0 +1,185 @@
+# Incompressible SIMPLE solver
+
+`krona::solvers::incompressible::SimpleSolver` solves the constant-density incompressible Navier-Stokes equations with a segregated SIMPLE loop on a static, partitioned 3D mesh. `ThermalCoupling` adds an optional constant-$c_p$ energy equation by reusing [`solvers::scalar::Solver`](solver-scalar.md).
+
+Include `<krona/solvers/incompressible/solver.hpp>` and link `krona::solver_incompressible` in a build with Trilinos enabled. For the underlying kernels and sign conventions, see [incompressible transport](../transport/transport-incompressible.md).
+
+## Contents
+
+- [1. Ownership and inputs](#1-ownership-and-inputs)
+- [2. Options and MPI tags](#2-options-and-mpi-tags)
+- [3. Steady and transient setup](#3-steady-and-transient-setup)
+- [4. One SIMPLE iteration](#4-one-simple-iteration)
+- [5. Convergence, diagnostics, and output state](#5-convergence-diagnostics-and-output-state)
+- [6. Thermal coupling](#6-thermal-coupling)
+
+## 1. Ownership and inputs
+
+`SimpleSolver` owns the momentum and pressure-correction CSR matrices, Krylov solvers, residual/gradient/reconstruction workspaces, halo exchangers, and transient history. It updates two caller-owned fields in place:
+
+| Field | Type | Minimum extent |
+| --- | --- | --- |
+| `velocity` | `FieldView<Storage, 3, Space, Layout>` | `n_cells` (owned + MPI ghosts), or `required_field_size()` when `options.needs_velocity_boundary_samples()` is true. |
+| `pressure` | `FieldView<Storage, 1, Space, Layout>` | Owned cells, ghosts, and boundary-face slots (at least `GradientOperator::required_input_size()`). |
+
+`Real` (default `ComputeReal`) controls transport, Rhie-Chow, and time arithmetic and must match the physical boundary manager's `real_type`. `Storage` (default `StorageReal`) controls the stored velocity, pressure, flux, diffusivity, and gradient arrays. Matrices, RHS vectors, linear solutions, and residuals use `SolverReal`.
+
+Keep the mesh storage, `CellFaces` connectivity, auxiliary geometry cache, halo plan, communicator, and both field allocations alive for the life of the solver. Use a finalized [physical boundary manager](../boundary/boundary-physical.md) built on the same mesh, `Real`, and execution instance.
+
+- Attach grouped faces, `FaceCells`, `CellGeometry`, `FaceGeometry`, `MeshData::Halo`, and complete owned `CellFaces`.
+- Attach the auxiliary metrics required by `options.gradient` (see [gradients](../numerics/numerics-gradient.md)) and `options.diffusion_geometry`.
+- On nonorthogonal meshes, set `options.nonorthogonal_correction = true` and `options.diffusion_geometry.require_orthogonal = false`.
+- The solver assumes constant density ($\mathrm d\rho/\mathrm dt = 0$) and a single connected mesh domain.
+
+## 2. Options and MPI tags
+
+Key fields of `krona::solvers::incompressible::Options`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `density` | `1.0` | Constant positive fluid density $\rho$. |
+| `convection` | `true` | Enable momentum convection (centroid quadrature only). |
+| `transpose_viscous` | `false` | Add explicit $\nabla\cdot(\tau - \mu\nabla\mathbf u)$ (useful for variable viscosity). |
+| `bulk_viscosity` | `0.0` | Bulk viscosity $\zeta \ge 0$ (used only when `transpose_viscous` is true). |
+| `nonorthogonal_correction` | `false` | Apply explicit nonorthogonal diffusion corrections to momentum and $p'$. |
+| `nonorthogonal_correctors` | `0` | Extra Poisson RHS passes when `nonorthogonal_correction` is true (`poisson_passes() = 1 + nonorthogonal_correctors`). |
+| `diffusion_geometry` | default | Distance and orthogonality checks for diffusion stencils. |
+| `gradient` | default | Cell gradient method shared by pressure and velocity derivatives. |
+| `reconstruction` | default (`Upwind`) | Momentum convection scheme (`Linear`, `MusclKappa` with $|\kappa|\le 1$, `Tvd`, or `Quadratic`) and cell limiter (`None`, `BarthJespersen`, or `Venkatakrishnan`). |
+| `time_scheme`, `time_step` | `Steady`, `0.01` | `Steady`, `BackwardEuler`, or `Bdf2` with fixed physical step size $\Delta t > 0$. |
+| `velocity_relaxation` | `0.7` | Implicit Patankar under-relaxation $\alpha_u \in (0, 1]$. |
+| `pressure_relaxation` | `0.3` | Pressure update under-relaxation $\alpha_p \in (0, 1]$. |
+| `max_iterations` | `200` | Maximum SIMPLE iterations per steady solve or transient step. |
+| `momentum_tolerance`, `continuity_tolerance` | `1e-8`, `1e-8` | Relative stopping targets for delta-form momentum and pre-correction continuity residuals. |
+| `absolute_tolerance` | `0.0` | Absolute floor combined via `max(abs_tol, rel_tol * ref)`. |
+| `transient_rhie_chow_lag` | `true` | Include Choi/Majumdar transient history lag in Rhie-Chow fluxes. |
+| `extrapolate_inlet_pressure` | `true` | Linearly extrapolate static `p` to `VelocityInlet` slots when using the default pressure projection. |
+| `compatibility` | default | Pure-Neumann compatibility tolerances and failure policy. |
+| `momentum_linear` | `FGMRES` + `RELAXATION` | [Linear solver](../linalg/linalg.md) settings for the shared momentum CSR matrix. |
+| `pressure_linear` | `CG` + `AMG` | Linear solver settings for the SPD pressure-correction CSR matrix. |
+
+The solver uses 8 separate halo exchanges. All tags must be nonnegative and pairwise distinct:
+
+| Field | Default tag | Exchanges |
+| --- | --- | --- |
+| `velocity_tag` | `91` | `(u_x, u_y, u_z)` |
+| `pressure_tag` | `92` | `p` |
+| `pressure_correction_tag` | `93` | `p'` |
+| `diffusivity_tag` | `94` | `d_P` |
+| `pressure_gradient_tag` | `95` | `grad(p)` |
+| `pressure_correction_gradient_tag` | `96` | `grad(p')` across nonorthogonal passes |
+| `velocity_derivative_tag` | `97` | `grad(u)`, quadratic fits, and cell limiters |
+| `pressure_pin_tag` | `98` | Pure-Neumann pin mask setup |
+
+Helper queries on `Options`: `reconstructs()`, `needs_velocity_gradients()`, `needs_velocity_boundary_samples()`, `poisson_passes()`, and `mpi_tags()`.
+
+## 3. Steady and transient setup
+
+Initialize the owned cells of `velocity` and `pressure` before calling the solver. All setup, `solve_steady()`, and `advance()` calls are blocking and collective — run them in the same order on every rank.
+
+```cpp
+#include <krona/solvers/incompressible/solver.hpp>
+
+namespace si = krona::solvers::incompressible;
+namespace tp = krona::transport;
+
+si::Options options;
+options.density = 1.0;
+options.velocity_relaxation = 0.7;
+options.pressure_relaxation = 0.3;
+
+si::SimpleSolver<Exec, Real> solver(
+    host, mesh, connectivity, geometry, halo_plan,
+    velocity.view(), pressure.view(), options, comm, exec);
+
+const tp::UniformCoefficient<Real> mu{Real{0.01}};
+const auto result = solver.solve_steady(boundary, mu);
+```
+
+- **Viscosity provider:** any face dynamic viscosity provider ($\mu \ge 0$) accepted by `DiffusionOperator`, `add_momentum_boundary_async()`, and `add_transpose_viscous_async()` (constant, cell-interpolated, or face-valued).
+- **Optional `body_force`:** third argument to `solve_steady()` or `advance()`. Pass a device-callable returning `math::Vector3<...>` per owned cell (defaults to zero).
+- **Optional `pressure_boundary`:** fourth argument to `solve_steady()` or `advance()`. Pass a finalized `boundary::scalar::Manager` or `PressureProjectionView` to override how physical `p` face slots are filled (for example, `NormalGradient{rho * dot(g, n)}` under gravity). When supplied, `extrapolate_inlet_pressure` is skipped so your patch bindings stay intact. The pressure-correction solve for `p'` always uses `pressure_correction_boundary_view(boundary)`.
+- **Mass flux initialization:** `solve_steady()` automatically exchanges velocity ghosts and runs `initialize_mass_flux()` if needed. Call `reset_mass_flux()` after manually overwriting `velocity` if you want the next steady solve to reinitialize `mass_flux` from it.
+
+### Transient stepping
+
+Set `options.time_scheme` to `BackwardEuler` or `Bdf2` and `options.time_step > 0`. Call `initialize_history(boundary, initial_time)` once, then call `advance()` per step. Use `next_time()` to bind time-dependent viscosity or body-force providers before calling `advance()`.
+
+```cpp
+options.time_scheme = krona::transport::scalar::TimeScheme::Bdf2;
+options.time_step = 0.01;
+// ... construct solver ...
+solver.initialize_history(boundary, Real{0});
+
+for (int step = 0; step < num_steps; ++step) {
+    const auto t = solver.next_time();
+    const auto res = solver.advance(boundary, make_viscosity(t), make_force(t));
+    // res.time is the accepted time; res.scheme is BackwardEuler on step 0, then Bdf2.
+}
+```
+
+- `Bdf2` uses `BackwardEuler` on the first step (`hist_size == 1`), then switches to `Bdf2` once two accepted levels are stored.
+- `initialize_history()` and each accepted step store both `velocity` (owned + ghosts) and `mass_flux`.
+
+## 4. One SIMPLE iteration
+
+Each outer iteration inside `solve_steady()` or `advance()` runs the following sequence:
+
+1. **Snapshot and prepare fields.** Exchange `velocity` ghosts and copy `velocity` and `mass_flux` into the previous-iterate lag buffers. Fill `pressure` boundary slots (with optional inlet extrapolation), compute `grad(p)`, and exchange `grad(p)`. On `iter == 0`, this pass runs twice when `nonorthogonal_correction` is enabled or when default inlet extrapolation is active. If velocity gradients, quadratic fits, or cell limiters are enabled, fill velocity boundary slots and compute derivatives/fits (quadratic fits use real cells only; limiters run a second boundary fill under `nonorthogonal_correction` with `grad(u)`). Velocity derivatives exchange right away when reconstruction is off, or after cell limiters are computed when reconstruction is on.
+2. **Assemble shared momentum system.** Build one CSR matrix and three delta-form residuals `(r_x, r_y, r_z)` in $(A + D)\,\delta\mathbf u = \mathbf b - A\mathbf u^k$:
+   - Optional transient diagonal and residual (`BackwardEuler` or `Bdf2`).
+   - Convection upwind Jacobian and residual (with active reconstruction/limiter and `velocity_inflow()`).
+   - Inner viscous diffusion Jacobian and residual (with optional nonorthogonal correction).
+   - Boundary viscous terms via `IdentityDiagonal` scratch buffer merged once via `merge_momentum_boundary_diagonal_async()`.
+   - `-V_P * grad(p)_P`, optional `transpose_viscous`, and optional `body_force`.
+3. **Relax and solve momentum.** Measure the global L2 residual norms, apply `apply_momentum_relaxation_async()` to form $a_P^{\mathrm{eff}} = a_P / \alpha_u$ and $d_P = V_P / a_P^{\mathrm{eff}}$, exchange `d_P`, solve each velocity component from zero (`u^* = u^k + du`), and exchange `velocity`.
+4. **Compute Rhie-Chow flux.** Call `compute_rhie_chow_mass_flux_async()` to produce $m_f^*$, including relaxation lag when $\alpha_u < 1$ and transient history lag when enabled in transient mode.
+5. **Assemble and check pressure correction.** Open a fresh [diagnostic batch](../diagnostics/diagnostics.md) (so `HasAnchor` reflects only the Poisson BCs), assemble the SPD matrix with `pressure_diffusivity(rho, d_p)` and `pressure_correction_boundary_view(boundary)`, and compute `base_p_rhs` via `add_continuity_source_async()`. Run `check_pressure_compatibility()` before pinning.
+   - When unanchored (no `PressureOutlet` anywhere), the solver verifies two bounds separately: outer-boundary mass balance with rounding allowance `4 * max(eps<Real>, eps<Storage>) * sum(|m_boundary|)`, and RHS assembly defect (`imbalance + boundary_flux`) with allowance `1024 * max(eps<SolverReal>, eps<AccumulationReal>) * sum(|m_all|)`. Either fails via `mpi::fatal` when `compatibility.fail_on_incompatible` is true.
+   - Unanchored systems are pinned symmetrically once on pass `0` with a lazily built pin mask (`select_pressure_pin()` + `build_pin_mask_from_halo()`).
+6. **Solve Poisson passes and correct fluxes.** Run `poisson_passes()` solves from zero. Passes after `0` add the explicit nonorthogonal correction using the previous pass's `grad(p')` and zero the pinned RHS entry. After each solve, exchange `p'`, apply `correct_face_fluxes_async()` on the last pass using the frozen `grad(p')`, fill `p'` boundary slots, recompute `grad(p')`, and exchange `grad(p')` if another pass remains.
+7. **Update fields and check continuity.** Apply `u <- u^* - d_P * grad(p')` and `p <- p + alpha_p * p'`, then compute the post-correction continuity residual and net outward boundary mass imbalance.
+
+Boundary profiles and providers evaluate at time `0` during `solve_steady()` and at `next_time()` during `advance()`.
+
+## 5. Convergence, diagnostics, and output state
+
+The solver stops when both conditions hold (or when `max_iterations` is reached):
+
+$$\|r_{\mathrm{mom}}\|_2 \le \max(\mathrm{abs\_tol},\; \mathrm{momentum\_tol}\cdot r_{\mathrm{mom,ref}}), \qquad
+  \|r_{\mathrm{cont}}\|_2 \le \max(\mathrm{abs\_tol},\; \mathrm{continuity\_tol}\cdot r_{\mathrm{cont,ref}}).$$
+
+Here `r_mom_ref` and `r_cont_ref` are the running maxima of `total_momentum_residual` and `continuity_residual` across iterations so far.
+
+- **`SolveResult`:** `converged`, `iterations`, `pressure_anchored`, and `history` (one `IterationRecord` per iteration).
+- **`IterationRecord`:** `iteration`, `momentum_residual[3]`, `total_momentum_residual`, `momentum_relative_residual`, `continuity_residual`, `continuity_relative_residual`, `post_correction_continuity_residual`, `boundary_mass_imbalance`, `momentum_linear_iterations[3]`, `pressure_linear_iterations` (summed across Poisson passes), `pressure_anchored`, and `pressure_compatibility_imbalance`.
+- **`StepResult<Real>`:** `time`, `scheme` (actual scheme used), and `solve` (`SolveResult`).
+- **Failure behavior:** hitting `max_iterations` returns `converged == false` (and `advance()` still accepts the last valid iterate). Linear nonconvergence, incompatible pure-Neumann systems (when `fail_on_incompatible` is true), and device diagnostic flags abort the MPI job.
+- **Output state:** owned `velocity` and `pressure` are current on return. `pressure` ghosts and boundary slots may still hold pre-update values; `velocity` ghosts are exchanged during `advance()`, not after the final update of `solve_steady()`.
+- **Accessors:** `options()`, `mass_flux()`, `mass_flux_provider()` (for passing to `ConvectionOperator`), `pressure_anchored()`, `accepted_steps()`, `reset_mass_flux()`, `quadratic_degree_counts()`, and `next_time()`.
+
+The solver owns one `diagnostics::Status` combining `transport::scalar::DiagnosticGroup`, `transport::balance::DiagnosticGroup`, `transport::transient::DiagnosticGroup`, and `transport::incompressible::DiagnosticGroup`.
+
+## 6. Thermal coupling
+
+`ThermalCoupling<Exec, Real, Storage, Layout>` (`thermal.hpp`) couples a constant-$c_p$ temperature equation (`T`) to `SimpleSolver` without duplicating scalar discretization code. It wraps [`solvers::scalar::Solver`](solver-scalar.md), scales `flow_solver.mass_flux()` by $c_p$ via `ScaledFaceMassFlux` (so convection uses enthalpy units $\rho c_p u T$ and `boundary::scalar::FixedFlux` takes heat-flux density directly), and stores cell heat capacity $\rho c_p V_P$ for transient runs.
+
+- **`ThermalOptions`:** `heat_capacity = 1.0` (must be finite and positive) and `scalar` (`solvers::scalar::Options`, defaulting to `Steady`, `field_tag = 101`, `gradient_tag = 102`).
+- `scalar.convection_quadrature` must be `Centroid`.
+- The thermal MPI tags must be nonnegative, distinct, and must not collide with any of the 8 flow solver tags.
+
+```cpp
+si::ThermalOptions thermal_options;
+thermal_options.heat_capacity = 1005.0;
+
+si::ThermalCoupling<Exec, Real> thermal(
+    host, mesh, connectivity, geometry, halo_plan,
+    temperature.view(), thermal_options, options, comm, exec);
+
+const tp::UniformCoefficient<Real> k{Real{0.025}};
+const auto res = thermal.solve_steady(solver, temp_boundary, k);
+```
+
+- Pass a finalized [scalar boundary manager](../boundary/boundary-scalar.md) for `temp_boundary`, a conductivity provider $\lambda \ge 0$ (wrapped internally in `IsotropicDiffusion`), and an optional volumetric heat-source density provider ($q'''$, defaulting to zero).
+- For transient runs, set `thermal_options.scalar.time_scheme` and `time_step`, call `thermal.initialize_history(initial_time)` once, and call `thermal.advance(solver, temp_boundary, k, source)` after each flow step.
+- Use `scalar_solver()` for direct access to the wrapped `solvers::scalar::Solver`, and `heat_capacity()` to read $c_p$.

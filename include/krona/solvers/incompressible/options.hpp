@@ -2,7 +2,7 @@
 
 #include <krona/linalg/solver_options.hpp>
 #include <krona/solvers/scalar/options.hpp>
-#include <krona/transport/incompressible/continuity.hpp>
+#include <krona/transport/incompressible/config.hpp>
 #include <krona/transport/scalar/config.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
 
@@ -105,6 +105,78 @@ private:
         return opt;
     }
 };
+
+namespace detail {
+
+/// @brief Copies the controls for one Krylov solve into the linear algebra interface.
+/// @param input Parsed controls for momentum or pressure correction.
+/// @return Independent solver options with any unspecified backend overrides left unset.
+[[nodiscard]] inline linalg::SolverOptions linear_options(const transport::incompressible::LinearOptions& input) {
+    linalg::SolverOptions options;
+    options.method = input.method;
+    options.preconditioner = input.preconditioner;
+    options.relative_tolerance = input.relative_tolerance;
+    options.absolute_tolerance = input.absolute_tolerance;
+    options.maximum_iterations = input.maximum_iterations;
+    options.restart_length = input.restart_length;
+    options.verify_residual = input.verify_residual;
+    using Side = transport::incompressible::PreconditioningSide;
+    switch (input.side) {
+        case Side::Automatic: options.side = linalg::PreconditioningSide::Automatic; break;
+        case Side::Left: options.side = linalg::PreconditioningSide::Left; break;
+        case Side::Right: options.side = linalg::PreconditioningSide::Right; break;
+    }
+    options.trilinos.orthogonalization = input.trilinos.orthogonalization;
+    options.trilinos.relaxation_type = input.trilinos.relaxation_type;
+    options.trilinos.relaxation_sweeps = input.trilinos.relaxation_sweeps;
+    options.trilinos.relaxation_damping = input.trilinos.relaxation_damping;
+    options.trilinos.rbiluk_level_of_fill = input.trilinos.rbiluk_level_of_fill;
+    options.trilinos.preconditioner_update_every = input.trilinos.preconditioner_update_every;
+    return options;
+}
+
+} // namespace detail
+
+/// @brief Copies the numerical controls for a SIMPLE solve.
+/// @param config Parsed `[flow]` settings.
+/// @return Solver options independent of the configuration lifetime.
+/// @details The caller supplies viscosity and body force providers at solve time and
+/// handles initialization, the number of physical steps and snapshot output.
+[[nodiscard]] inline Options make_options(const transport::incompressible::Configuration& config) {
+    Options options;
+    options.density = config.density;
+    options.convection = config.convection;
+    options.transpose_viscous = config.transpose_viscous;
+    options.bulk_viscosity = config.bulk_viscosity;
+    options.nonorthogonal_correction = config.nonorthogonal_correction;
+    options.nonorthogonal_correctors = config.nonorthogonal_correctors;
+    options.diffusion_geometry = config.diffusion_geometry;
+    options.gradient = config.gradient;
+    options.reconstruction = config.reconstruction;
+    options.convection_quadrature = config.convection_quadrature;
+    options.time_scheme = config.time_scheme;
+    options.time_step = config.time_step;
+    options.velocity_relaxation = config.velocity_relaxation;
+    options.pressure_relaxation = config.pressure_relaxation;
+    options.max_iterations = config.max_iterations;
+    options.momentum_tolerance = config.momentum_tolerance;
+    options.continuity_tolerance = config.continuity_tolerance;
+    options.absolute_tolerance = config.absolute_tolerance;
+    options.transient_rhie_chow_lag = config.transient_rhie_chow_lag;
+    options.extrapolate_inlet_pressure = config.extrapolate_inlet_pressure;
+    options.compatibility = config.compatibility;
+    options.momentum_linear = detail::linear_options(config.momentum_linear);
+    options.pressure_linear = detail::linear_options(config.pressure_linear);
+    options.velocity_tag = config.velocity_tag;
+    options.pressure_tag = config.pressure_tag;
+    options.pressure_correction_tag = config.pressure_correction_tag;
+    options.diffusivity_tag = config.diffusivity_tag;
+    options.pressure_gradient_tag = config.pressure_gradient_tag;
+    options.pressure_correction_gradient_tag = config.pressure_correction_gradient_tag;
+    options.velocity_derivative_tag = config.velocity_derivative_tag;
+    options.pressure_pin_tag = config.pressure_pin_tag;
+    return options;
+}
 
 /// @brief Options for coupling an optional constant-`cp` energy equation (`T`) via `solvers::scalar`.
 struct ThermalOptions {

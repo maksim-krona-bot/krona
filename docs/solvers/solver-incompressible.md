@@ -33,6 +33,20 @@ Keep the mesh storage, `CellFaces` connectivity, auxiliary geometry cache, halo 
 
 ## 2. Options and MPI tags
 
+Construct `Options` directly or copy the numerical controls from flow configuration
+
+```cpp
+#include <krona/transport/incompressible/config.hpp>
+#include <krona/solvers/incompressible/options.hpp>
+
+namespace inc = krona::transport::incompressible;
+namespace si = krona::solvers::incompressible;
+const auto config = inc::read_config("flow.toml", comm);
+const si::Options options = si::make_options(config);
+```
+
+The copy includes both linear solvers and all halo tags. The caller uses `config.dynamic_viscosity` and `config.body_force` to construct providers and handles `config.initial`, `config.steps` and `config.output` separately.
+
 Key fields of `krona::solvers::incompressible::Options`:
 
 | Field | Default | Meaning |

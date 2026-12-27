@@ -828,6 +828,14 @@ target_link_libraries(krona_transport_compressible_config
     #================================
     #=== INCOMPRESSIBLE TRANSPORT ===
     #================================
+add_library(krona_transport_incompressible_config STATIC src/transport/incompressible/config.cpp)
+add_library(krona::transport_incompressible_config ALIAS krona_transport_incompressible_config)
+krona_public_headers(krona_transport_incompressible_config PUBLIC)
+target_compile_features(krona_transport_incompressible_config PUBLIC cxx_std_20)
+target_link_libraries(krona_transport_incompressible_config
+    PUBLIC krona::gradient krona::mpi
+    PRIVATE krona::warnings krona::toml_config)
+
 krona_interface(transport_incompressible
     krona::transport_balance
     krona::transport_scalar_diffusion
@@ -846,7 +854,8 @@ krona_interface(transport_incompressible
 if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
     krona_interface(solver_scalar krona::transport_scalar krona::time_derivative krona::linalg krona::mesh_host
                     krona::face_quadrature)
-    krona_interface(solver_incompressible krona::transport_incompressible krona::transport_scalar
+    krona_interface(solver_incompressible krona::transport_incompressible_config
+                    krona::transport_incompressible krona::transport_scalar
                     krona::solver_scalar krona::time_derivative krona::linalg krona::mesh_host
                     krona::face_quadrature)
     krona_interface(solver_compressible krona::transport_compressible_config krona::transport_euler

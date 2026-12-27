@@ -3,27 +3,15 @@
 #include <krona/mesh/device/mesh_view.hpp>
 #include <krona/mpi/collectives.hpp>
 #include <krona/transport/detail/views.hpp>
+#include <krona/transport/incompressible/compatibility_options.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <span>
 
 namespace krona::transport::incompressible {
-
-/// @brief Tolerances and failure policy for the global pure-Neumann RHS compatibility check.
-/// @details Compatibility requires `|sum(rhs)| <= absolute_tolerance + relative_tolerance * scale`.
-/// If `rhs` or `mass_flux` uses narrower storage than `AccumulationReal` (such as `StorageReal` in `MIXED`),
-/// size `relative_tolerance` to match that narrower storage precision.
-struct CompatibilityOptions {
-    AccumulationReal relative_tolerance =
-        std::max(static_cast<AccumulationReal>(1.0e-10),
-                 static_cast<AccumulationReal>(1024) * std::numeric_limits<AccumulationReal>::epsilon()); ///< Relative tolerance against `scale`.
-    AccumulationReal absolute_tolerance = AccumulationReal{0};                                            ///< Absolute tolerance on global imbalance.
-    bool fail_on_incompatible = true;                                                                     ///< Abort cleanly via `mpi::fatal` when incompatible.
-};
 
 /// @brief Result of the global pure-Neumann anchor and compatibility check performed before pinning.
 struct CompatibilityReport {

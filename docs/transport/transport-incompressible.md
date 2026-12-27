@@ -2,7 +2,7 @@
 
 `krona::transport::incompressible` provides the finite-volume building blocks for segregated incompressible solvers (such as SIMPLE): boundary adapters, Rhie-Chow face mass fluxes, pressure-correction coupling, pure-Neumann compatibility and pinning, momentum relaxation helpers, body forces, and the explicit transpose viscous term.
 
-It is header-only and does not depend on Trilinos. Link `krona::transport_incompressible` in CMake. For shared boundary managers and projected views, see [patch managers and projections](../boundary/boundary.md).
+The operators are header-only and do not depend on Trilinos. Link `krona::transport_incompressible` for the operators and `krona::transport_incompressible_config` for the optional TOML reader. For shared boundary managers and projected views, see [patch managers and projections](../boundary/boundary.md).
 
 ## Contents
 
@@ -13,6 +13,7 @@ It is header-only and does not depend on Trilinos. Link `krona::transport_incomp
 - [5. Momentum helpers](#5-momentum-helpers)
 - [6. Typical SIMPLE iteration order](#6-typical-simple-iteration-order)
 - [7. Diagnostics and completion](#7-diagnostics-and-completion)
+- [8. Flow configuration](#8-flow-configuration)
 
 ## 1. Signs, storage, and headers
 
@@ -263,3 +264,25 @@ Completion rules:
 | `*_async()` functions | Validate host inputs and queue kernels on `status.execution_space_instance()`; no fence, halo exchange, or commit. |
 | `status.check()` | Copies flags, fences the execution instance, and aborts via `mpi::require` on error. Failed batches are not rolled back. |
 | `check_pressure_compatibility()`, `has_global_diffusion_anchor()`, `select_pressure_pin()`, `build_pin_mask_*()` | Blocking MPI collectives. Call on every rank in `comm`. |
+
+## 8. Flow configuration
+
+Include `<krona/transport/incompressible/config.hpp>` to read the `[flow]` table. The reader works with `KRONA_LINALG_BACKEND=NONE`.
+
+```cpp
+namespace inc = krona::transport::incompressible;
+const inc::Configuration config = inc::read_config("flow.toml", comm);
+```
+
+Call `read_config` on every rank. Rank zero reads the file and broadcasts its text. Use `parse_config(text)` for a local TOML string. The returned configuration owns its values.
+
+| Section under `flow` | Purpose |
+| --- | --- |
+| `physics`, `transport` | Constant density, force per unit volume, dynamic and bulk viscosity, and transpose viscous terms. |
+| `initial` | Uniform gauge pressure and velocity or a field snapshot. Omit both uniform fields when using `snapshot`. |
+| `numerics` | Convection, reconstruction, gradients and diffusion. Momentum uses centroid quadrature. Enabling nonorthogonal correction disables the orthogonality requirement by default. |
+| `time` | Choose `steady`, `backward_euler` or `bdf2`. Only transient runs accept `dt` and `steps`. |
+| `simple`, `compatibility` | Iteration limit, relaxation, residual tolerances and pure-Neumann mass balance. |
+| `linear_solver.momentum`, `linear_solver.pressure` | Independent Krylov controls and optional `trilinos` overrides. An omitted relative tolerance keeps the precision-dependent backend default. |
+| `mpi` | Eight nonnegative, distinct halo tags. |
+| `output` | Snapshot directory and interval. An interval of zero selects the final field only. |

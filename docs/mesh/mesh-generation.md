@@ -187,6 +187,21 @@ Along an axis with N cells, the generator computes **N + 1 node coordinates**: `
 | `"tanh_start"` | `delta > 0`: dimensionless clustering strength | Near the start, `s = 0` | Larger delta gives stronger clustering |
 | `"tanh_end"` | `delta > 0`: dimensionless clustering strength | Near the end, `s = 1` | Larger delta gives stronger clustering |
 | `"tanh_both"` | `delta > 0`: dimensionless, symmetric clustering strength | Near both ends, `s = 0` and `s = 1` | Larger delta makes the end cells smaller relative to the central cells |
+| `"tanh_shifted_start"` | `delta > 0`: dimensionless clustering strength; requires `grading_shift` | Near the start, `s = 0`, for `shift >= 1` | Larger delta gives stronger clustering |
+| `"tanh_shifted_end"` | `delta > 0`: dimensionless clustering strength; requires `grading_shift` for a non-default shape | Near the end, `s = 1`, for `shift >= 1` | Larger delta gives stronger clustering |
+| `"sinh_start"` | `delta > 0`: dimensionless clustering strength | Near the start, `s = 0` | Larger delta gives stronger clustering |
+| `"sinh_end"` | `delta > 0`: dimensionless clustering strength | Near the end, `s = 1` | Larger delta gives stronger clustering |
+| `"cosine"` | `0 < beta <= 1`: blend between uniform and cosine spacing | Near both ends | `beta = 1` is pure cosine; `beta` near 0 is almost uniform |
+
+### `grading_shift`
+
+Optional per-axis array, default `[1.0, 1.0, 1.0]`. Used only by the shifted tanh types. It sets the position of the tanh inflection point (the widest cells) in the normalized coordinate `s`:
+
+- `tanh_shifted_start`: the inflection point is at `s = shift`;
+- `tanh_shifted_end`: the inflection point is at `s = 1 - shift`.
+
+`shift = 1` reproduces `tanh_start` / `tanh_end`. Values above 1 move the inflection point outside the block and weaken the clustering for the same `delta`. For
+`tanh_shifted_start`, `shift = 0.5` is equivalent to `tanh_both` with half the `delta`.
 
 **For geometric grading, r is the ratio of the last and first cell widths.** For N > 1, consecutive cell widths have ratio `alpha = r^(1 / (N - 1))`.
 

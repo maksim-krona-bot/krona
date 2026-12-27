@@ -143,9 +143,9 @@ void MacroTopology::build_blocks(const GeneratorConfig &config) {
             product(static_cast<std::size_t>(product(blk.cells[0] - 1, blk.cells[1] - 1)), blk.cells[2] - 1));
 
         // creating distributions along edges
-        bt.dist_x = Grading::compute_distribution(blk.cells[0], blk.grading_type[0], blk.grading[0]);
-        bt.dist_y = Grading::compute_distribution(blk.cells[1], blk.grading_type[1], blk.grading[1]);
-        bt.dist_z = Grading::compute_distribution(blk.cells[2], blk.grading_type[2], blk.grading[2]);
+        bt.dist_x = Grading::compute_distribution(blk.cells[0], blk.grading_type[0], blk.grading[0], blk.grading_shift[0]);
+        bt.dist_y = Grading::compute_distribution(blk.cells[1], blk.grading_type[1], blk.grading[1], blk.grading_shift[1]);
+        bt.dist_z = Grading::compute_distribution(blk.cells[2], blk.grading_type[2], blk.grading[2], blk.grading_shift[2]);
     } // end loop over all macro blocks
 }
 

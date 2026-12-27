@@ -69,13 +69,14 @@ void read_mesh(const toml::table &root, GeneratorConfig &result) {
     const toml_config::TomlReader reader{"Mesh generator blocks[" + std::to_string(index) + "]"};
     const auto *table = node.as_table();
     if (!table) reader.error("entry must be a table");
-    reader.check_keys(*table, {"name", "vertices", "cells", "grading_type", "grading"});
+    reader.check_keys(*table, {"name", "vertices", "cells", "grading_type", "grading", "grading_shift"});
 
     MacroBlock block;
     block.name = reader.string(*table, "name", "block_" + std::to_string(index));
     block.vertices = read_indices<8>(reader, reader.array(*table, "vertices"), "vertices");
     block.cells = read_indices<3>(reader, reader.array(*table, "cells"), "cells");
     block.grading = reader.vector(*table, "grading", block.grading);
+    block.grading_shift = reader.vector(*table, "grading_shift", block.grading_shift);
 
     // Missing grading types keep the block's uniform defaults.
     if (table->contains("grading_type")) {

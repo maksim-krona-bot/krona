@@ -69,6 +69,6 @@ relaxation_damping = 1.0                                # Positive relaxation da
 preconditioner_update_every = 1                         # Refresh the preconditioner after each matrix revision.
 
 # Omit directory to disable output. --outdir can set the directory for a run.
-# [flow.output]
-# directory = "out/vtk"
-# every = 0                                             # Accepted steps between snapshots. Zero writes only the final field.
+[flow.output]
+directory = "snapshots"
+every = 0                                               # Accepted steps between snapshots. Zero writes only the final field.

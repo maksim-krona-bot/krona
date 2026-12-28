@@ -69,5 +69,5 @@ relaxation_damping = 1.0                                # Positive relaxation da
 preconditioner_update_every = 1                         # Refresh the preconditioner after each matrix revision.
 
 [flow.output]
-directory = "out/results"                               # Override with --outdir for a separate run.
+directory = "snapshots"                                 # Override with --outdir for a separate run.
 every = 20                                              # Save every 30 accepted steps and the final state.

@@ -58,7 +58,7 @@ extrapolate_inlet_pressure = true                       # Linearly extrapolate p
 [flow.linear_solver.momentum]
 method = "FGMRES"                                       # Krylov solver for the shared momentum matrix. Default: "FGMRES".
 preconditioner = "RELAXATION"                           # Backend-specific name ("NONE" disables). Default: "RELAXATION".
-# relative_tolerance = 1e-10                            # Unset uses 1e-5 in float and 1e-10 in double solver precision.
+relative_tolerance = 1e-2                               # Unset uses 1e-5 in float and 1e-10 in double solver precision.
 absolute_tolerance = 0.0                                # Nonnegative absolute tolerance. Default: 0.0.
 maximum_iterations = 500                                # Max iterations per linear solve. Default: 500.
 restart_length = 50                                     # Krylov subspace size for restarted methods. Default: 50.
@@ -76,7 +76,7 @@ preconditioner_update_every = 1                         # Matrix revisions betwe
 [flow.linear_solver.pressure]
 method = "CG"                                           # Krylov solver for the SPD pressure-correction Poisson system. Default: "CG".
 preconditioner = "AMG"                                  # Backend-specific name suited for CG. Default: "AMG".
-# relative_tolerance = 1e-10                            # Unset uses 1e-5 in float and 1e-10 in double solver precision.
+relative_tolerance = 1e-2                               # Unset uses 1e-5 in float and 1e-10 in double solver precision.
 absolute_tolerance = 0.0                                # Nonnegative absolute tolerance. Default: 0.0.
 maximum_iterations = 500                                # Max iterations per Poisson solve. Default: 500.
 restart_length = 50                                     # Used by restarted methods (CG has no restart). Default: 50.
@@ -143,5 +143,5 @@ velocity_derivative_tag = 97                            # Velocity gradients, qu
 pressure_pin_tag = 98                                   # Pure-Neumann pressure pin mask. Default: 98.
 
 [flow.output]
-directory = "out/heated_duct"                           # Snapshot directory. Omit to disable output unless --outdir is passed.
+directory = "snapshots"                                 # Snapshot directory. Omit to disable output unless --outdir is passed.
 every = 0                                               # Accepted steps between snapshots. Zero writes only incompressible.h5. Default: 0.

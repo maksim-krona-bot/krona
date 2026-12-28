@@ -28,6 +28,9 @@ venv/
 env/
 __pycache__/
 
-# Krona initial fields snapshots and mesh (for tests)
-initial*.h5
-mesh*.h5
+# Input and output files (except .toml)
+*.h5
+*.cgns
+*.vtk
+*.cas
+*.dat

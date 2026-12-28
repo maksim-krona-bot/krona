@@ -11,11 +11,11 @@
 
 ## 1. Ownership and inputs
 
-The solver owns the CSR matrix, RHS, linear solver, halo exchanges, gradient and limiter workspace, and accepted time levels. It updates a borrowed, writable scalar `FieldView`. The caller can allocate this field with `FieldsManager` or a standalone `FieldStorage`. Keep the field allocation, mesh data and partition communicator alive for the life of the solver. Initialize the owned values before the first solve.
+The solver owns the CSR matrix, RHS, linear solver, halo exchanges, gradient operator and limiter workspace, and accepted time levels. It updates two independent writable views for the scalar and its gradient. The caller can allocate each field with `FieldsManager` or a standalone `FieldStorage`. Keep both field allocations, mesh data and partition communicator alive for the life of the solver. Initialize the owned values before the first solve.
 
-The field contains owned cells followed by MPI ghosts. Append one slot per boundary face when `options.needs_gradients()` is true or convection uses a cell limiter. During outer passes with explicit corrections, the solver exchanges the scalar ghosts and fills the boundary slots required by the selected operators. Only the owned scalar is guaranteed current on return. Ghosts and boundary samples may still hold values from before the last update.
+Allocate both fields at `FieldLocation::CellExtnd` with `boundary.required_field_size()` rows. Owned cells precede MPI ghosts and one slot per boundary face. The solver initializes the gradient to zero. Each solve or accepted step refreshes all rows of both fields, including for upwind and quadratic convection. The last gradient becomes the starting point for the next deferred correction. The application can save [both fields](../io/solver-fields.md#application-snapshots).
 
-Construct the solver with the host partition, matching device mesh and cell-to-face incidence, auxiliary geometry view and halo plan. When gradients are needed, attach the metrics selected by `numerics::gradient::requirements()`. Diffusion can compute face normal distances and area-to-distance ratios from the mesh or reuse cached values. The same applies to the face interpolation weights and nonorthogonality vectors used by its correction.
+Construct the solver with the host partition, matching device mesh and cell-to-face incidence, auxiliary geometry view and halo plan. Attach the metrics selected by `numerics::gradient::requirements()`. Diffusion can compute face normal distances and area-to-distance ratios from the mesh or reuse cached values. The same applies to the face interpolation weights and nonorthogonality vectors used by its correction.
 
 The finalized scalar boundary manager or projected scalar view must use the same mesh and execution instance. Use matching halo tags across neighbour ranks and distinct tags for exchange groups that can be active simultaneously.
 
@@ -43,17 +43,17 @@ options.time_scheme = ts::TimeScheme::Bdf2;
 options.time_step = 0.01;
 
 ss::Solver solver(host, mesh, connectivity, geometry, halo_plan,
-                  phi, options, comm, exec);
+                  phi, grad_phi, options, comm, exec);
 solver.initialize_history(initial_mass);
 
 for (int step = 0; step < steps; ++step) {
     auto source = make_source(solver.next_time());
     const auto result = solver.advance(boundary, flux, diffusion, mass, source);
-    // Owned values in phi are ready. result.time is the accepted time.
+    // phi and grad_phi are current on all extended rows at result.time.
 }
 ```
 
-The example assumes `phi` is a writable one-component `FieldView`. The caller supplies the providers and the prepared mesh and boundary objects.
+The example assumes `phi` and `grad_phi` are writable views with one and three components respectively. The caller supplies the providers and the prepared mesh and boundary objects.
 
 ## 3. Assembly and outer updates
 
@@ -76,11 +76,11 @@ Here $M=\rho V$ is the integrated cell mass and the time weights $w_j$ include t
 
 For each outer pass with explicit corrections, the solver prepares fields in this order.
 
-1. Exchange the current scalar ghosts. Fill boundary samples when the gradient operator or cell limiter needs them.
-2. Compute owned cell gradients or fit the owned quadratic polynomials, as required by the active schemes. Quadratic fitting weights are built once from the mesh centroids, cell moments and face neighbours.
+1. Exchange the current scalar ghosts. Fill the scalar boundary samples.
+2. Compute owned cell gradients. For quadratic reconstruction, also fit the owned polynomials. Quadratic fitting weights are built once from the mesh centroids, cell moments and face neighbours.
 3. Compute active limiter factors and exchange the derivatives and factors used across MPI interfaces.
 
-For nonorthogonal diffusion, the first boundary samples use the gradient left by the previous preparation, including across solve calls. The workspace starts at zero when the solver is constructed. When cell limiting is also active, the solver fills the boundary samples a second time with the new gradient, then computes the limiter factors. The new gradient also supplies the explicit diffusion correction.
+For nonorthogonal diffusion, the first boundary samples use the gradient left by the previous preparation, including across solve calls. The gradient starts at zero when the solver is constructed. When cell limiting is also active, the solver fills the boundary samples a second time with the new gradient, then computes the limiter factors. The new gradient also supplies the explicit diffusion correction.
 
 The solver restores the base RHS and adds the convection and diffusion corrections using the prepared fields. The matrix stays fixed during the outer passes. When the active operators use only the base system, the solver skips field preparation and correction assembly.
 
@@ -90,7 +90,7 @@ The solver restores the base RHS and adds the convection and diffusion correctio
 
 Each linear solve starts from the current owned scalar. When the RHS has no explicit corrections, the solver solves the base system once and applies the full update. With explicit corrections, the solver runs `options.outer.iterations` passes and applies `options.outer.relaxation` after each solve. It requires linear convergence for each frozen system. The full residual with corrections re-evaluated at the final field is outside that check. In particular, `options.linear.verify_residual` checks the frozen linear system.
 
-After the final pass, a transient solve saves the updated owned field and its cell masses in the accepted history and advances the time. The result reports the evaluation time and one linear iteration count per solve that was performed. A steady diffusion problem with only prescribed fluxes or gradients requires the caller to provide a reference or handle the constant nullspace.
+After the final update, the solver exchanges scalar ghosts, evaluates boundary samples and recomputes the owned gradients. It exchanges gradient ghosts and evaluates the corrected face values and derivatives together. A transient solve then saves the updated owned field and its cell masses in the accepted history and advances the time. The result reports the evaluation time and one linear iteration count per solve that was performed. A steady diffusion problem with only prescribed fluxes or gradients requires the caller to provide a reference or handle the constant nullspace.
 
 ## 4. Execution and synchronization
 

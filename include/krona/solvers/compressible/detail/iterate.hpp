@@ -13,7 +13,11 @@ template<class Exec, class Real, class Properties, class EOS, class Storage>
 template<class Boundary>
 IterationResult Solver<Exec, Real, Properties, EOS, Storage>::iterate(const Boundary& boundary) {
     mpi::require(!history_, "Flow: iterate requires steady options");
-    return evaluate_iteration(boundary, StepContext{}, [](double) { return true; });
+    const auto result = evaluate_iteration(boundary, StepContext{}, [](double) { return true; });
+    prepare_cell_fields(boundary, Real{0});
+    derivative_halo_.exchange();
+    finish_boundary(boundary, Real{0});
+    return result;
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
@@ -77,6 +81,7 @@ SolveResult Solver<Exec, Real, Properties, EOS, Storage>::solve_iterations(const
             result.converged = residual_norm <= tolerance;
             return !result.converged && result.updates < control.maximum_iterations;
         });
+        if (!iteration.linear_iterations) finish_boundary(boundary, step.time);
         observe(result.updates, iteration);
         if (!iteration.linear_iterations) return result;
         ++result.updates;
@@ -94,7 +99,7 @@ IterationResult Solver<Exec, Real, Properties, EOS, Storage>::evaluate_iteration
 
     const auto evaluate = [&](const auto& rule) {
         with_face_reconstruction(rule, [&](const auto& reconstruction) {
-            if (timer.active() && (gradient_ || quadratic_)) exec_.fence("Flow: field preparation complete");
+            if (timer.active()) exec_.fence("Flow: field preparation complete");
             result.timings.prepare_fields = timer.lap();
 
             assemble_residual(boundary, reconstruction, rule, step, result);

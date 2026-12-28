@@ -46,6 +46,7 @@ struct IterationOptions {
 
 /// @brief Controls where and when the application writes field snapshots.
 struct OutputOptions {
+    bool gradients = false;          ///< Include Cartesian gradients in field snapshots.
     std::filesystem::path directory; ///< Destination for HDF5 snapshots.
     int every = 0;                   ///< Accepted transient steps between snapshots. Zero writes only the final field.
 };
@@ -95,7 +96,6 @@ struct Configuration {
     double source = 0;                                  ///< Configured source per unit cell volume.
     bool convection_enabled = true;                     ///< Include convection in the equation.
     bool diffusion_enabled = true;                      ///< Include diffusion in the equation.
-    bool gradient_enabled = true;                       ///< True when numerics.gradient.method is not "none".
     numerics::gradient::Options gradient;               ///< Scheme and geometry options for cell gradients.
     ReconstructionOptions reconstruction;               ///< Convection face reconstruction and limiters.
     FaceQuadrature convection_quadrature = FaceQuadrature::Centroid; ///< Face integration rule for convection.
@@ -108,19 +108,6 @@ struct Configuration {
     IterationOptions outer;                             ///< Outer iteration and relaxation settings.
     LinearOptions linear;                               ///< Linear solver and preconditioner settings.
     OutputOptions output;                               ///< Snapshot destination and frequency.
-
-    /// @brief Reports whether the standalone gradient operator is needed.
-    /// @return True for nonorthogonal diffusion correction or gradient-based convection reconstruction.
-    [[nodiscard]] bool needs_gradients() const noexcept {
-        return nonorthogonal_correction || (convection_enabled && reconstruction.method != ReconstructionMethod::Upwind &&
-                                            reconstruction.method != ReconstructionMethod::Quadratic);
-    }
-
-    /// @brief Reports whether the scalar field needs physical-face slots.
-    /// @return True when gradients or a convective cell limiter are active.
-    [[nodiscard]] bool needs_boundary_samples() const noexcept {
-        return needs_gradients() || (convection_enabled && reconstruction.cell_limiter != CellLimiter::None);
-    }
 };
 
 /// @brief Parses only the selected scalar table from TOML text.

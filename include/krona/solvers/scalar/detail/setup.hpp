@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/solvers/detail/field_update.hpp>
 #include <krona/solvers/scalar/detail/solver_declaration.hpp>
 
 namespace krona::solvers::scalar {
@@ -8,12 +9,16 @@ template<class Exec, class Real, class Storage, class Layout>
 Solver<Exec, Real, Storage, Layout>::Solver(
     const mesh::host::MeshPart& host, Mesh mesh, mesh::device::AuxConnectivityView<Space> connectivity,
     mesh::device::AuxGeometryView<Space> geometry, mesh::host::HaloPlanView halo_plan,
-    Field field, Options options, mpi::CommView comm, Exec exec)
+    Field field, Gradient gradients, Options options, mpi::CommView comm, Exec exec)
     : exec_(exec), options_(checked(std::move(options))), field_(field),
       owned_(static_cast<std::size_t>(mesh.sizes.n_own)), sources_(mesh, exec), temporal_(owned_, exec),
       assembly_(host, comm, exec), matrix_(assembly_.pattern()),
       rhs_(matrix_.distribution()), solution_(matrix_.distribution()), linear_(matrix_, options_.linear),
-      status_(exec), field_halo_(mesh, halo_plan, comm, options_.field_tag, exec) {
+      status_(exec), field_halo_(mesh, halo_plan, comm, options_.field_tag, exec),
+      gradient_(mesh, connectivity, geometry, options_.gradient, exec), gradients_(gradients),
+      derivative_halo_(mesh, halo_plan, comm, options_.gradient_tag, exec) {
+    solvers::detail::validate_fields<Exec>(field_, gradients_, gradient_.required_input_size());
+    Kokkos::deep_copy(exec, gradients_.kokkos_view(), Storage{0});
     const std::size_t cells = static_cast<std::size_t>(mesh.sizes.n_cells);
     if (options_.convection) {
         cv::ConvectionPlan<Exec, Real> plan{mesh, connectivity, comm, exec};
@@ -32,36 +37,27 @@ Solver<Exec, Real, Storage, Layout>::Solver(
     field_halo_.add_field(field_);
     field_halo_.prepare();
 
-    if (options_.needs_gradients()) {
-        gradient_.emplace(mesh, connectivity, geometry, options_.gradient, exec);
-        mpi::require(field_.size() >= gradient_->required_input_size(), "Scalar solver: missing boundary slots");
-        gradients_.emplace("scalar_solver/gradients", cells, fields::FieldLocation::Cell, exec);
-        gradients_->fill_async(exec, Storage{0});
-    }
-    if (options_.needs_gradients() || options_.reconstructs()) {
-        base_rhs_ = decltype(base_rhs_)("scalar_solver/base_rhs", owned_);
-        derivative_halo_.emplace(mesh, halo_plan, comm, options_.gradient_tag, exec);
-        if (gradients_)
-            derivative_halo_->add_field(gradients_->view());
-        if (options_.reconstructs()) {
-            stencil_.emplace(mesh);
-            if (options_.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
-                mpi::require(host.n_own == mesh.sizes.n_own && host.n_cells == mesh.sizes.n_cells,
-                             "Scalar solver: quadratic host and device cell counts differ");
-                quadratic_.emplace(host, exec);
-                derivative_halo_->add_field(quadratic_->derivative_fields()[0]);
-            }
-            factors_.emplace("scalar_solver/limiter", cells, fields::FieldLocation::Cell, exec);
-            factors_->fill_async(exec, Storage{1});
-            if (options_.reconstruction.cell_limiter != ts::CellLimiter::None) {
-                cell_stencil_.emplace(mesh, connectivity);
-                mpi::require(field_.size() >= cell_stencil_->required_value_entries(),
-                             "Scalar solver: missing boundary slots for cell limiter");
-                derivative_halo_->add_field(factors_->view());
-            }
+    if (options_.deferred()) base_rhs_ = decltype(base_rhs_)("scalar_solver/base_rhs", owned_);
+    derivative_halo_.add_field(gradients_);
+    
+    if (options_.reconstructs()) {
+        stencil_.emplace(mesh);
+        if (options_.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
+            mpi::require(host.n_own == mesh.sizes.n_own && host.n_cells == mesh.sizes.n_cells,
+                         "Scalar solver: quadratic host and device cell counts differ");
+            quadratic_.emplace(host, exec);
+            derivative_halo_.add_field(quadratic_->derivative_fields()[0]);
         }
-        derivative_halo_->prepare();
+        factors_.emplace("scalar_solver/limiter", cells, fields::FieldLocation::Cell, exec);
+        factors_->fill_async(exec, Storage{1});
+        if (options_.reconstruction.cell_limiter != ts::CellLimiter::None) {
+            cell_stencil_.emplace(mesh, connectivity);
+            mpi::require(field_.size() >= cell_stencil_->required_value_entries(),
+                         "Scalar solver: missing boundary slots for cell limiter");
+            derivative_halo_.add_field(factors_->view());
+        }
     }
+    derivative_halo_.prepare();
 
     if (options_.time_scheme != ts::TimeScheme::Steady) {
         history_.emplace(owned_, exec, options_.time_scheme == ts::TimeScheme::Bdf2 ? 2 : 1);

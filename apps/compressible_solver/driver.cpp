@@ -123,9 +123,7 @@ int solve(const Options& options, mpi::CommView comm) {
     if (write_output) create_snapshot_directory(output_directory, comm);
 
     // build host auxiliary geometry and connectivity
-    const bool extended = settings.needs_boundary_samples();
-    const bool needs_gradients = settings.needs_gradients();
-    const auto geometry_mask = needs_gradients ? gr::requirements(settings.gradient).geometry : mesh::AuxGeomType::None;
+    const auto geometry_mask = gr::requirements(settings.gradient).geometry;
     const auto host_geometry = mesh::host::build_aux_geometry(host, geometry_mask);
     const auto host_connectivity = mesh::host::build_aux_connectivity(host, mesh::AuxConnType::CellFaces);
 
@@ -143,17 +141,20 @@ int solve(const Options& options, mpi::CommView comm) {
     ph::configure_tabulated(boundary, bc_config, host, comm);
     boundary.finalize();
 
-    const std::size_t cells = static_cast<std::size_t>(mesh_view.sizes.n_cells);
-    const std::size_t field_size = extended ? boundary.required_field_size() : cells;
-    const auto location = extended ? fields::FieldLocation::CellExtnd : fields::FieldLocation::Cell;
+    const auto field_size = boundary.required_field_size();
+    constexpr auto location = fields::FieldLocation::CellExtnd;
 
-    // allocate primitive values (on devece)
+    // allocate primitive values (on device)
     fields::FieldStorage<StorageReal, 1, Exec> pressure("pressure", field_size, location, exec);
     fields::FieldStorage<StorageReal, 3, Exec> velocity("velocity", field_size, location, exec);
     fields::FieldStorage<StorageReal, 1, Exec> temperature("temperature", field_size, location, exec);
+    fields::FieldStorage<StorageReal, 3, Exec> grad_p("pressure_gradient", field_size, location, exec);
+    fields::FieldStorage<StorageReal, 9, Exec> grad_u("velocity_gradient", field_size, location, exec);
+    fields::FieldStorage<StorageReal, 3, Exec> grad_t("temperature_gradient", field_size, location, exec);
+    const auto gradients = fields::pack(grad_p.view(), grad_u.view(), grad_t.view());
     const auto primitives = fields::pack(pressure.view(), velocity.view(), temperature.view());
 
-    // allocate conservative values (on devece)
+    // allocate conservative values (on device)
     constexpr auto own = fields::FieldLocation::OwnCell;
     fields::FieldStorage<Real, 1, Exec> density("density", owned, own, exec);
     fields::FieldStorage<Real, 3, Exec> momentum("momentum", owned, own, exec);
@@ -178,7 +179,7 @@ int solve(const Options& options, mpi::CommView comm) {
     }
 
     Solver solver(host, mesh_view, connectivity.view(), geometry.view(), device.halo_plan(),
-                  conserved, primitives, gas, properties, settings, comm, exec);
+                  conserved, primitives, gradients, gas, properties, settings, comm, exec);
 
     const bool root = comm.rank() == 0;
     const char* flow_name = config.viscous_enabled ? "navier_stokes" : "euler";
@@ -200,12 +201,15 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto observe = [&](int index, const cs::IterationResult& iteration) {
         if (settings.measure_iteration_time) report_iteration(index, iteration, comm);
     };
+    SnapshotWriter snapshot(exec, block);
+    if (write_output)
+        register_solution(snapshot, primitives, grad_p.view(), grad_u.view(), grad_t.view(), config.output_gradients);
+
     const std::string final_name = std::string{flow_name} + ".h5";
     if (!settings.time) {
         const auto result = solver.solve_steady(boundary, observe);
         if (write_output)
-            write_solution(exec, output_directory / final_name, primitives, conserved, block,
-                           {static_cast<std::uint64_t>(result.updates), 0, 0}, comm);
+            snapshot.write(output_directory / final_name, {static_cast<std::uint64_t>(result.updates), 0, 0}, comm);
         if (root)
             std::fprintf(stderr, "KRONA %s: %s after %d updates, spatial residual %.9e -> %.9e\n",
                          program, result.converged ? "converged" : "iteration limit reached", result.updates,
@@ -238,10 +242,8 @@ int solve(const Options& options, mpi::CommView comm) {
         }
         const bool final = index + 1 == steps;
         const auto path = snapshot_path(output_directory, final_name, every, accepted, final);
-        if (!path.empty()) {
-            write_solution(exec, path, primitives, conserved, block,
-                           {accepted, step.time, settings.time->dt}, comm);
-        }
+        if (!path.empty())
+            snapshot.write(path, {accepted, step.time, settings.time->dt}, comm);
     }
     if (root)
         std::fprintf(stderr, "KRONA %s: completed %d physical step(s) at t=%.17g, %llu accepted at the iteration limit\n",

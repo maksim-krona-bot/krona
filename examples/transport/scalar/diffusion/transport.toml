@@ -39,7 +39,7 @@ cell_limiter = "none"                                   # High-order schemes als
                                                         # regularization = 0.0 # For "venkatakrishnan" only, nonnegative and in scalar units.
 
 [scalars.phi.numerics.diffusion]
-nonorthogonal_correction = false                        # Requires diffusion and a gradient method when enabled.
+nonorthogonal_correction = false                        # Requires diffusion when enabled.
 require_orthogonal = true                               # Defaults to true for uncorrected diffusion and false for corrected diffusion.
 orthogonality_tolerance = 1e-06                         # In [0, 1). Used when require_orthogonal is true.
 
@@ -72,5 +72,6 @@ type = "constant"                                       # The only supported TOM
 value = 0.0                                             # Source per unit volume.
 
 [scalars.phi.output]
+gradients = false                                       # Save Cartesian derivatives on cells and boundary faces.
 directory = "out/diffusion/vtk"                         # Relative to the working directory.
 every = 10                                              # Use 0 (default) to write only the final solution.

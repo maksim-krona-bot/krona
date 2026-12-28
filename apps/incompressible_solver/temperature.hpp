@@ -33,7 +33,7 @@ struct TemperatureRange {
 /// @brief Solves one energy equation and checks the resulting absolute temperatures.
 /// @tparam Boundary Physical boundary manager with thermal data.
 /// @param energy Coupled scalar solver.
-/// @param flow SIMPLE solver supplying the corrected face mass rates.
+/// @param scheme Physical time scheme shared by flow and energy.
 /// @param boundary Finalized manager shared with the flow solve.
 /// @param thermal Material and heat source data.
 /// @param field Temperature field updated by the energy solver.
@@ -43,16 +43,16 @@ struct TemperatureRange {
 /// @param exec Execution instance shared with SIMPLE.
 template<class Boundary>
 void solve_temperature(solvers::incompressible::ThermalCoupling<>& energy,
-                       const solvers::incompressible::SimpleSolver<>& flow, const Boundary& boundary,
+                       transport::scalar::TimeScheme scheme, const Boundary& boundary,
                        const transport::incompressible::ThermalConfiguration& thermal,
                        solvers::incompressible::ThermalCoupling<>::Field field, ComputeReal time,
                        Verbosity verbosity, mpi::CommView comm, const execution::ExecutionSpace& exec) {
     const auto projected = transport::incompressible::temperature_boundary_view(boundary);
     const transport::UniformCoefficient<ComputeReal> conductivity{thermal.conductivity};
     const transport::balance::UniformSource<ComputeReal> source{thermal.source};
-    const auto result = flow.options().time_scheme == transport::scalar::TimeScheme::Steady
-        ? energy.solve_steady(flow, projected, conductivity, source)
-        : energy.advance(flow, projected, conductivity, source);
+    const auto result = scheme == transport::scalar::TimeScheme::Steady
+        ? energy.solve_steady(projected, conductivity, source)
+        : energy.advance(projected, conductivity, source);
     mpi::require(result.time == time, "Incompressible flow: temperature and velocity times differ");
 
     TemperatureRange::Reducer::value_type range;

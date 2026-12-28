@@ -138,6 +138,24 @@ std::vector<double> to_doubles(const Exec& exec, const View& view) {
     return out;
 }
 
+/// @brief Owns separate derivative and flux allocations for a single solver test.
+/// @tparam T Storage precision under test.
+template<class T>
+struct FlowWorkspace {
+    fields::FieldStorage<T, 9, Exec> grad_u;    ///< Extended velocity derivatives.
+    fields::FieldStorage<T, 3, Exec> grad_p;    ///< Extended pressure derivatives.
+    fields::FieldStorage<T, 1, Exec> flux;      ///< Corrected face mass flux.
+
+    /// @brief Allocates the same independent arrays as the application.
+    /// @param size Local extended field extent.
+    /// @param faces Local face count.
+    /// @param exec Execution instance used by the solver.
+    FlowWorkspace(std::size_t size, LocalIndex faces, const Exec& exec)
+        : grad_u("test/grad_u", size, fields::FieldLocation::CellExtnd, exec),
+          grad_p("test/grad_p", size, fields::FieldLocation::CellExtnd, exec),
+          flux("test/flux", faces, fields::FieldLocation::Face, exec) {}
+};
+
 /// @brief Verifies steady Poiseuille parabolic profile, linear pressure drop, and `alpha_u` independence.
 void test_poiseuille_steady(const Exec& exec) {
     const mpi::CommView comm = mpi::CommView::world();
@@ -167,9 +185,11 @@ void test_poiseuille_steady(const Exec& exec) {
         exec.fence("test init");
 
         const auto opt = make_poiseuille_options(rho, alpha_u, 0.3, 1.0e-9, 500);
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{mu}});
         check(res.converged, "steady Poiseuille did not converge");
         check(res.pressure_anchored, "Poiseuille with PressureOutlet must be anchored");
@@ -204,9 +224,11 @@ void test_poiseuille_steady(const Exec& exec) {
     p.fill_async(exec, Storage{0});
     exec.fence("test init");
     const auto opt = make_poiseuille_options(rho, 0.7, 0.3, 1.0e-9, 500);
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{mu}});
     check(res.converged, "steady Poiseuille reference run did not converge");
 
@@ -277,9 +299,11 @@ void test_poiseuille_transient(const Exec& exec) {
     opt.time_scheme = ts::TimeScheme::Bdf2;
     opt.time_step = 0.25;
 
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     solver.initialize_history(mgr, Real{0});
 
     double prev_err = std::numeric_limits<double>::infinity();
@@ -335,9 +359,11 @@ void test_lid_driven_cavity(const Exec& exec) {
 
         auto opt = make_poiseuille_options(rho, 0.7, 0.3, 1.0e-9, 600);
         opt.convection = false;
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
         check(res.converged, "Stokes lid-driven cavity did not converge");
         check(!res.pressure_anchored, "lid-driven cavity must exercise pure-Neumann pinning");
@@ -372,9 +398,11 @@ void test_lid_driven_cavity(const Exec& exec) {
         exec.fence("test init");
 
         auto opt = make_poiseuille_options(rho, 0.7, 0.3, 1.0e-8, 800);
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{0.01}});
         check(res.converged, "Re=100 lid-driven cavity did not converge");
         check(!res.pressure_anchored, "Re=100 cavity must be unanchored (pure Neumann)");
@@ -443,9 +471,11 @@ void test_taylor_green_temporal(const Exec& exec) {
         auto opt = make_poiseuille_options(rho, 0.7, 0.3, 1.0e-10, 400);
         opt.time_scheme = scheme;
         opt.time_step = t_end / static_cast<double>(steps);
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         solver.initialize_history(mgr, Real{0});
         for (int s = 0; s < steps; ++s) {
             const auto sr = solver.advance(mgr, transport::UniformCoefficient<Real>{Real{rho * nu}});
@@ -511,9 +541,11 @@ void test_nonorthogonal_poiseuille(const Exec& exec) {
     opt.nonorthogonal_correctors = 2;
     opt.diffusion_geometry.require_orthogonal = false;
 
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{mu}});
     check(res.converged, "nonorthogonal Poiseuille did not converge");
     check(res.history.back().post_correction_continuity_residual <= precision_tol(1.0e-8, 10.0, 4096.0),
@@ -573,9 +605,11 @@ void test_variable_viscosity_and_thermal(const Exec& exec) {
 
     auto opt = make_poiseuille_options(rho, 0.65, 0.3, 1.0e-8, 500);
     opt.transpose_viscous = true;
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     const auto res = solver.solve_steady(mgr, mu_law);
     check(res.converged, "variable-viscosity transpose-viscous Poiseuille did not converge");
     check(res.history.back().post_correction_continuity_residual <= precision_tol(1.0e-8, 10.0, 4096.0),
@@ -607,10 +641,11 @@ void test_variable_viscosity_and_thermal(const Exec& exec) {
     t_opt.scalar.time_scheme = ts::TimeScheme::Steady;
     t_opt.scalar.linear.method = "FGMRES";
     t_opt.scalar.linear.preconditioner = "RELAXATION";
+    fields::FieldStorage<Storage, 3, Exec> grad_t("test/grad_t", temp.view().size(), fields::FieldLocation::CellExtnd, exec);
     si::ThermalCoupling<Exec, Real, Storage> thermal(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), temp.view(), t_opt, opt, comm, exec);
-    const auto t_res = thermal.solve_steady(solver, t_mgr, transport::UniformCoefficient<Real>{Real{lambda}});
+        fix.halo_plan(), temp.view(), grad_t.view(), work.flux.view(), t_opt, opt, comm, exec);
+    const auto t_res = thermal.solve_steady(t_mgr, transport::UniformCoefficient<Real>{Real{lambda}});
     check(!t_res.linear_iterations.empty(), "thermal steady solve returned no iteration count");
 
     const auto tv = to_doubles(exec, temp.view().component(0));
@@ -643,9 +678,11 @@ void test_mixed_fp32_smoke(const Exec& exec) {
     exec.fence("test init");
 
     auto opt = make_poiseuille_options(1.0, 0.7, 0.3, 1.0e-4, 400);
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{0.2}});
     check(res.converged, "precision smoke test did not converge");
     const auto flux = to_doubles(exec, solver.mass_flux());
@@ -687,9 +724,11 @@ void test_distributed(const Exec& exec) {
         exec.fence("test init");
 
         const auto opt = make_poiseuille_options(rho, 0.7, 0.3, 1.0e-8, 500);
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{mu}});
         check(res.converged, "MPI Poiseuille did not converge");
         check(res.pressure_anchored, "MPI Poiseuille must be globally anchored on every rank");
@@ -725,9 +764,11 @@ void test_distributed(const Exec& exec) {
 
         auto opt = make_poiseuille_options(1.0, 0.7, 0.3, 1.0e-8, 500);
         opt.convection = false;
+        FlowWorkspace<Storage> work(p.view().size(), cfix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             cfix.host, cdev.mesh.view(), cdev.connectivity.view(), cdev.geometry.view(),
-            cfix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            cfix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
         check(res.converged, "MPI pure-Neumann cavity did not converge");
         check(!res.pressure_anchored, "MPI cavity must be unanchored on every rank");
@@ -747,9 +788,11 @@ void run_option_reject(const Exec& exec, const si::Options& opt) {
                                              fields::FieldLocation::CellExtnd, exec);
     fields::FieldStorage<Storage, 1, Exec> p("test/p_rej", dev.layout.required_field_size(),
                                              fields::FieldLocation::CellExtnd, exec);
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, mpi::CommView::world(), exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, mpi::CommView::world(), exec);
     (void)solver;
 }
 
@@ -805,9 +848,11 @@ void reject_incompatible_neumann(const Exec& exec) {
     exec.fence("test init");
 
     si::Options opt;
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, mpi::CommView::world(), exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, mpi::CommView::world(), exec);
     (void)solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
 }
 
@@ -823,9 +868,11 @@ void reject_steady_on_transient(const Exec& exec) {
                                              fields::FieldLocation::CellExtnd, exec);
     si::Options opt;
     opt.time_scheme = ts::TimeScheme::BackwardEuler;
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, mpi::CommView::world(), exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, mpi::CommView::world(), exec);
     (void)solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
 }
 
@@ -841,9 +888,11 @@ void reject_advance_without_history(const Exec& exec) {
                                              fields::FieldLocation::CellExtnd, exec);
     si::Options opt;
     opt.time_scheme = ts::TimeScheme::BackwardEuler;
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, mpi::CommView::world(), exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, mpi::CommView::world(), exec);
     (void)solver.advance(mgr, transport::UniformCoefficient<Real>{Real{1}});
 }
 
@@ -855,9 +904,11 @@ void reject_thermal_tag_collision(const Exec& exec) {
     si::Options opt;
     si::ThermalOptions t_opt;
     t_opt.scalar.field_tag = opt.velocity_tag;
+    fields::FieldStorage<Storage, 1, Exec> flux("test/flux", fix.host.n_faces, fields::FieldLocation::Face, exec);
+    fields::FieldStorage<Storage, 3, Exec> grad_t("test/grad_t", temp.view().size(), fields::FieldLocation::CellExtnd, exec);
     si::ThermalCoupling<Exec, Real, Storage> thermal(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), temp.view(), t_opt, opt, mpi::CommView::world(), exec);
+        fix.halo_plan(), temp.view(), grad_t.view(), flux.view(), t_opt, opt, mpi::CommView::world(), exec);
     (void)thermal;
 }
 
@@ -910,9 +961,11 @@ void check_balanced_third_split(const Exec& exec, const test_incompressible::Mes
     opt.density = 1.0;
     opt.max_iterations = 2;
 
+    FlowWorkspace<FieldStorage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, FluxReal, FieldStorage> solver(
         fix.host, fdev.mesh.view(), fdev.connectivity.view(), fdev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<FluxReal>{FluxReal{1}});
     check(!res.pressure_anchored && res.iterations >= 1,
           "compatible unit-flux pure-Neumann box with FP32 rounding must pass default tolerances");
@@ -922,9 +975,8 @@ void check_balanced_third_split(const Exec& exec, const test_incompressible::Mes
     }
 }
 
-/// @brief Regression: `Quadratic` without a limiter accepts a velocity field of size exactly `n_cells`
-/// and runs real iterations without writing extended boundary slots.
-void test_quadratic_without_limiter_cell_sized_velocity(const Exec& exec) {
+/// @brief Checks that unlimited quadratic fits leave independent physical gradients and traces available.
+void test_quadratic_without_limiter_extended_fields(const Exec& exec) {
     const mpi::CommView comm = mpi::CommView::world();
     constexpr int nx = 4;
     constexpr int ny = 4;
@@ -936,7 +988,8 @@ void test_quadratic_without_limiter_cell_sized_velocity(const Exec& exec) {
 
     const std::size_t n_cells = static_cast<std::size_t>(fix.host.n_cells);
     check(n_cells == 16, "expected 16 cells on 4x4 mesh");
-    fields::FieldStorage<Storage, 3, Exec> u("test/u_quad_cell", n_cells, fields::FieldLocation::Cell, exec);
+    fields::FieldStorage<Storage, 3, Exec> u("test/u_quad", dev.layout.required_field_size(),
+                                             fields::FieldLocation::CellExtnd, exec);
     fields::FieldStorage<Storage, 1, Exec> p("test/p_quad_cell", dev.layout.required_field_size(),
                                              fields::FieldLocation::CellExtnd, exec);
     u.fill_async(exec, Storage{0});
@@ -953,14 +1006,11 @@ void test_quadratic_without_limiter_cell_sized_velocity(const Exec& exec) {
     opt.max_iterations = 3;
     opt.compatibility.relative_tolerance = std::max(1.0e-10, precision_tol(1.0e-10, 1.0, 4096.0));
     check(opt.reconstructs(), "Quadratic reconstruction must be active");
-    check(!opt.needs_velocity_gradients(), "Quadratic without nonorth/transpose must not need grad(u)");
-    check(!opt.needs_velocity_boundary_samples(),
-          "Quadratic without limiter/grad(u) must not need velocity boundary slots");
-    check(u.view().size() == n_cells, "velocity field must have extent exactly n_cells");
-
+    FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
     const auto counts = solver.quadratic_degree_counts();
     check(counts[0] + counts[1] + counts[2] == static_cast<std::size_t>(fix.host.n_own),
           "QuadraticWorkspace degree counts must cover every owned cell");
@@ -974,6 +1024,17 @@ void test_quadratic_without_limiter_cell_sized_velocity(const Exec& exec) {
         check(std::isfinite(ux[i]) && std::isfinite(uy[i]), "Quadratic velocity must remain finite");
         max_ux = std::max(max_ux, std::abs(ux[i]));
     }
+    check(solver.mass_flux().data() == work.flux.view().component(0).data(), "SIMPLE must use the caller's face flux");
+    const auto du_dy = to_doubles(exec, work.grad_u.view().component(1));
+    const auto dp_dx = to_doubles(exec, work.grad_p.view().component(0));
+    double cell_slope = 0.0;
+    double face_slope = 0.0;
+    for (std::size_t i = 0; i < dev.layout.required_field_size(); ++i) {
+        check(std::isfinite(du_dy[i]) && std::isfinite(dp_dx[i]), "nonfinite physical derivative");
+        auto& slope = i < n_cells ? cell_slope : face_slope;
+        slope = std::max(slope, std::abs(du_dy[i]));
+    }
+    check(cell_slope > 0.1 && face_slope > 0.1, "missing cell or boundary gradient in quadratic run");
     check(max_ux > 0.1, "Quadratic Poiseuille iterations must develop nontrivial flow");
 }
 
@@ -1006,9 +1067,11 @@ void reject_small_imbalance_fp32_storage(const Exec& exec) {
     opt.compatibility.relative_tolerance = 1.0e-10;
     opt.compatibility.fail_on_incompatible = true;
 
+    FlowWorkspace<float> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, float> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-        fix.halo_plan(), u.view(), p.view(), opt, mpi::CommView::world(), exec);
+        fix.halo_plan(), u.view(), p.view(),
+        work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, mpi::CommView::world(), exec);
     (void)solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
 }
 
@@ -1049,9 +1112,11 @@ void test_compatibility_fp32_storage(const Exec& exec) {
         opt.compatibility.relative_tolerance = 1.0e-10;
         opt.compatibility.fail_on_incompatible = true;
 
+        FlowWorkspace<float> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, float> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
         check(!res.pressure_anchored, "closed cavity must remain unanchored");
         check(res.iterations >= 1, "closed cavity must execute at least one iteration");
@@ -1085,9 +1150,11 @@ void test_compatibility_fp32_storage(const Exec& exec) {
             opt.compatibility.relative_tolerance = 1.0e-10;
             opt.compatibility.fail_on_incompatible = false;
 
+            FlowWorkspace<float> work(p.view().size(), fix.host.n_faces, exec);
             si::SimpleSolver<Exec, Real, float> solver(
                 fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-                fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+                fix.halo_plan(), u.view(), p.view(),
+                work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
             const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
             check(!res.pressure_anchored, "imbalanced closed box must remain unanchored");
             check(std::abs(res.history[0].pressure_compatibility_imbalance) >= 4.0e-5,
@@ -1111,9 +1178,11 @@ void test_compatibility_fp32_storage(const Exec& exec) {
             opt.compatibility.relative_tolerance = 1.0e-10;
             opt.compatibility.fail_on_incompatible = true;
 
+            FlowWorkspace<float> work(p.view().size(), fix.host.n_faces, exec);
             si::SimpleSolver<Exec, Real, float> solver(
                 fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-                fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+                fix.halo_plan(), u.view(), p.view(),
+                work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
             const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}});
             check(!res.pressure_anchored && res.iterations == 1,
                   "user absolute_tolerance must allow imbalances within the requested bound");
@@ -1180,9 +1249,11 @@ void test_hydrostatic_body_force(const Exec& exec) {
         opt.momentum_tolerance = std::max(1.0e-12, tol);
         opt.continuity_tolerance = std::max(1.0e-12, tol);
 
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}}, gravity, p_bc);
         check(!res.pressure_anchored, "closed hydrostatic box must keep pure-Neumann p' projection");
         check(res.history[0].total_momentum_residual <= tol,
@@ -1220,9 +1291,11 @@ void test_hydrostatic_body_force(const Exec& exec) {
         opt.momentum_tolerance = std::max(1.0e-12, tol);
         opt.continuity_tolerance = std::max(1.0e-12, tol);
 
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         solver.initialize_history(mgr, Real{0});
         const auto sr = solver.advance(mgr, transport::UniformCoefficient<Real>{Real{1}}, gravity, p_bc);
         check(!sr.solve.pressure_anchored, "transient hydrostatic box must keep pure-Neumann p' projection");
@@ -1242,9 +1315,11 @@ void test_hydrostatic_body_force(const Exec& exec) {
         opt.density = 1.0;
         opt.max_iterations = 1;
 
+        FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
         si::SimpleSolver<Exec, Real, Storage> solver(
             fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
-            fix.halo_plan(), u.view(), p.view(), opt, comm, exec);
+            fix.halo_plan(), u.view(), p.view(),
+            work.grad_u.view(), work.grad_p.view(), work.flux.view(), opt, comm, exec);
         const auto res = solver.solve_steady(mgr, transport::UniformCoefficient<Real>{Real{1}}, gravity);
         check(res.iterations == 1, "default hydrostatic comparison expects one iteration");
         const auto uy = to_doubles(exec, u.view().component(1));
@@ -1273,7 +1348,7 @@ int main(int argc, char** argv) {
         test::Case{"nonorthogonal_poiseuille", with_runtime<test_nonorthogonal_poiseuille>},
         test::Case{"variable_viscosity_and_thermal", with_runtime<test_variable_viscosity_and_thermal>},
         test::Case{"mixed_fp32_smoke", with_runtime<test_mixed_fp32_smoke>},
-        test::Case{"quadratic_without_limiter_cell_sized_velocity", with_runtime<test_quadratic_without_limiter_cell_sized_velocity>},
+        test::Case{"quadratic_without_limiter_extended_fields", with_runtime<test_quadratic_without_limiter_extended_fields>},
         test::Case{"compatibility_fp32_storage", with_runtime<test_compatibility_fp32_storage>},
         test::Case{"hydrostatic_body_force", with_runtime<test_hydrostatic_body_force>},
         test::Case{"distributed", with_runtime<test_distributed>},

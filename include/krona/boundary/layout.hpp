@@ -26,8 +26,8 @@ public:
     /// @param host Grouped host mesh supplying the patch names and face ranges.
     /// @param view Device view of the same local mesh, with FaceCells and Geometry attached.
     /// @param exec Execution instance used for validation and later boundary submissions.
-    BoundaryLayout(const mesh::host::MeshPart& host,
-        mesh::device::MeshView<memory_space> view, Exec exec = {}) : catalog_(host), exec_(exec) {
+    BoundaryLayout(const mesh::host::MeshPart& host, 
+                   mesh::device::MeshView<memory_space> view, Exec exec = {}) : catalog_(host), exec_(exec) {
         execution::require_kokkos();
         const auto& s = view.sizes;
         mpi::require(s.faces_grouped && s.n_own == host.n_own && s.n_cells == host.n_cells &&
@@ -36,10 +36,10 @@ public:
 
         // An extended field stores all local cells first, then one entry per boundary face.
         const std::size_t cells = static_cast<std::size_t>(s.n_cells);
-        const std::size_t boundary_faces = static_cast<std::size_t>(s.n_faces-s.n_inner_faces);
+        const std::size_t boundary_faces = static_cast<std::size_t>(s.n_faces - s.n_inner_faces);
         mpi::require(cells <= std::numeric_limits<std::size_t>::max()-boundary_faces,
                      "Boundary layout: extended size overflows size_t");
-        required_size_ = cells+boundary_faces;
+        required_size_ = cells + boundary_faces;
         owned_ = static_cast<std::size_t>(s.n_own);
         mpi::guarded([&] {
             execution::complete(exec_, [&] { geometry_ = detail::attach_geometry<Real>(exec_, view); });

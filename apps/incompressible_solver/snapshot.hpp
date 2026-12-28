@@ -2,6 +2,7 @@
 
 #include "../field_snapshot.hpp"
 #include "../flow_snapshot.hpp"
+#include "../snapshot_writer.hpp"
 
 #include <krona/fields/pack.hpp>
 #include <krona/transport/incompressible/config.hpp>
@@ -68,36 +69,6 @@ io::solver_fields::Step initialize_fields(const Exec& exec, const transport::inc
     Kokkos::deep_copy(exec, u, hu);
     fields::copy_from_dofs(exec, u, velocity);
     return step;
-}
-
-/// @brief Writes corrected owned pressure and Cartesian velocity without stale ghost or boundary values.
-/// @tparam Exec Execution space of the solution fields.
-/// @tparam Pressure Scalar field view.
-/// @tparam Velocity Three-component field view.
-/// @param exec Execution instance shared with SIMPLE.
-/// @param path Destination HDF5 file.
-/// @param block Local block of the imported mesh.
-/// @param comm Communicator of the mesh.
-/// @param pressure Static pressure field.
-/// @param velocity Cartesian velocity field.
-/// @param temperature Optional absolute temperature field.
-/// @param step Accepted physical step or steady iteration metadata.
-template<class Exec, class Pressure, class Velocity>
-void write_solution(const Exec& exec, const std::filesystem::path& path, const io::solver_mesh::BlockLayout& block,
-                    mpi::CommView comm, Pressure pressure, Velocity velocity,
-                    std::optional<Pressure> temperature, io::solver_fields::Step step) {
-    using namespace io::solver_fields;
-    const auto count = static_cast<std::size_t>(block.owned_cells.count);
-    auto p = stage_owned(exec, pressure.component(0), count);
-    std::optional<decltype(p)> t;
-    if (temperature) t.emplace(stage_owned(exec, temperature->component(0), count));
-    const auto u = stage_velocity(exec, fields::pack(velocity), count);
-    std::vector<WriteField> output{
-        WriteField{"pressure", Location::OwnedCells, 1, host_values(p)},
-        WriteField{"velocity", Location::OwnedCells, 3, host_values(u)},
-    };
-    if (t) output.push_back({"temperature", Location::OwnedCells, 1, host_values(*t)});
-    export_fields_hdf5(path, block, comm, step, output);
 }
 
 } // namespace krona::apps::incompressible_solver

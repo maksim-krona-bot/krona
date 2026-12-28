@@ -1,5 +1,7 @@
 #pragma once
 
+#include <krona/solvers/detail/field_update.hpp>
+
 #include <krona/solvers/incompressible/detail/solver_declaration.hpp>
 
 #include <algorithm>
@@ -16,6 +18,7 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(
     mesh::host::HaloPlanView halo_plan,
     VelocityField velocity,
     PressureField pressure,
+    VelocityGradient grad_u, PressureGradient grad_p, MassFlux mass_flux,
     Options options,
     mpi::CommView comm,
     Exec exec)
@@ -29,6 +32,7 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(
       halo_plan_(halo_plan),
       velocity_(velocity),
       pressure_(pressure),
+      grad_u_(grad_u), grad_p_(grad_p), mass_flux_(mass_flux.component(0)),
       owned_(static_cast<std::size_t>(mesh.sizes.n_own)),
       cells_(static_cast<std::size_t>(mesh.sizes.n_cells)),
       faces_(static_cast<std::size_t>(mesh.sizes.n_faces)),
@@ -49,16 +53,14 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(
                                                    options_.diffusion_geometry}),
       p_diffusion_(df::DiffusionPlan<Exec, Real>{mesh, connectivity, geometry, comm, exec,
                                                  options_.diffusion_geometry}),
-      pressure_gradient_(mesh, connectivity, geometry, options_.gradient, exec),
+      gradient_(mesh, connectivity, geometry, options_.gradient, exec),
       velocity_prev_("incompressible_solver/u_prev", cells_, fields::FieldLocation::Cell, exec),
-      p_prime_("incompressible_solver/p_prime", pressure_gradient_.required_input_size(),
+      p_prime_("incompressible_solver/p_prime", gradient_.required_input_size(),
                fields::FieldLocation::CellExtnd, exec),
       d_p_("incompressible_solver/d_p", cells_, fields::FieldLocation::Cell, exec),
-      grad_p_("incompressible_solver/grad_p", cells_, fields::FieldLocation::Cell, exec),
       grad_p_prime_("incompressible_solver/grad_p_prime", cells_, fields::FieldLocation::Cell, exec),
       mom_r_("incompressible_solver/mom_r", owned_, fields::FieldLocation::OwnCell, exec),
       bc_diag_(Kokkos::view_alloc(exec, "incompressible_solver/bc_diag"), owned_),
-      mass_flux_(Kokkos::view_alloc(exec, "incompressible_solver/mass_flux"), faces_),
       mass_flux_star_(Kokkos::view_alloc(exec, "incompressible_solver/mass_flux_star"), faces_),
       mass_flux_prev_(Kokkos::view_alloc(exec, "incompressible_solver/mass_flux_prev"), faces_),
       base_p_rhs_(Kokkos::view_alloc(exec, "incompressible_solver/base_p_rhs"), owned_),
@@ -68,12 +70,15 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(
       p_prime_halo_(mesh, halo_plan, comm, options_.pressure_correction_tag, exec),
       d_p_halo_(mesh, halo_plan, comm, options_.diffusivity_tag, exec),
       grad_p_halo_(mesh, halo_plan, comm, options_.pressure_gradient_tag, exec),
-      grad_p_prime_halo_(mesh, halo_plan, comm, options_.pressure_correction_gradient_tag, exec) {
-    extended_cells_ = pressure_gradient_.required_input_size();
-    mpi::require(pressure_.size() >= extended_cells_,
-                 "Incompressible solver: pressure field is missing boundary-face slots");
-    mpi::require(velocity_.size() >= cells_,
-                 "Incompressible solver: velocity field must cover owned and ghost cells");
+      grad_p_prime_halo_(mesh, halo_plan, comm, options_.pressure_correction_gradient_tag, exec),
+      vel_deriv_halo_(mesh, halo_plan, comm, options_.velocity_derivative_tag, exec) {
+    const auto values = fields::pack(velocity_, pressure_);
+    const auto gradients = fields::pack(grad_u_, grad_p_);
+    solvers::detail::validate_fields<Exec>(values, gradients, gradient_.required_input_size());
+    mpi::require(mass_flux_.extent(0) == faces_ && (!faces_ || mass_flux_.data()),
+                 "Incompressible solver: expected one mass flux per face");
+    transport::detail::reject_exact_alias(values, fields::pack(mass_flux_));
+    transport::detail::reject_exact_alias(gradients, fields::pack(mass_flux_));
 
     if (options_.convection)
         convection_.emplace(cv::ConvectionPlan<Exec, Real>{mesh, connectivity, comm, exec});
@@ -81,7 +86,8 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(
     velocity_prev_.fill_async(exec_, Storage{0});
     p_prime_.fill_async(exec_, Storage{0});
     d_p_.fill_async(exec_, Storage{0});
-    grad_p_.fill_async(exec_, Storage{0});
+    Kokkos::deep_copy(exec_, grad_p_.kokkos_view(), Storage{0});
+    Kokkos::deep_copy(exec_, grad_u_.kokkos_view(), Storage{0});
     grad_p_prime_.fill_async(exec_, Storage{0});
     mom_r_.fill_async(exec_, SolverReal{0});
 
@@ -93,41 +99,31 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(
     p_prime_halo_.prepare();
     d_p_halo_.add_field(d_p_.view());
     d_p_halo_.prepare();
-    grad_p_halo_.add_field(grad_p_.view());
+    grad_p_halo_.add_field(grad_p_);
     grad_p_halo_.prepare();
     grad_p_prime_halo_.add_field(grad_p_prime_.view());
     grad_p_prime_halo_.prepare();
 
-    if (options_.needs_velocity_gradients()) {
-        velocity_gradient_.emplace(mesh, connectivity, geometry, options_.gradient, exec);
-        mpi::require(velocity_.size() >= velocity_gradient_->required_input_size(),
-                     "Incompressible solver: velocity field is missing boundary-face slots");
-        grad_u_.emplace("incompressible_solver/grad_u", cells_, fields::FieldLocation::Cell, exec);
-        grad_u_->fill_async(exec_, Storage{0});
-    }
-    if (options_.needs_velocity_gradients() || options_.reconstructs()) {
-        vel_deriv_halo_.emplace(mesh, halo_plan, comm, options_.velocity_derivative_tag, exec);
-        if (grad_u_) vel_deriv_halo_->add_field(grad_u_->view());
-        if (options_.reconstructs()) {
-            stencil_.emplace(mesh);
-            if (options_.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
-                mpi::require(host.n_own == mesh.sizes.n_own && host.n_cells == mesh.sizes.n_cells,
-                             "Incompressible solver: quadratic host and device cell counts differ");
-                quadratic_.emplace(host, exec);
-                for (auto& field : quadratic_->derivative_fields())
-                    vel_deriv_halo_->add_field(field);
-            }
-            factors_.emplace("incompressible_solver/limiter", cells_, fields::FieldLocation::Cell, exec);
-            factors_->fill_async(exec_, Storage{1});
-            if (options_.reconstruction.cell_limiter != ts::CellLimiter::None) {
-                cell_stencil_.emplace(mesh, connectivity);
-                mpi::require(velocity_.size() >= cell_stencil_->required_value_entries(),
-                             "Incompressible solver: velocity field is missing boundary slots for cell limiter");
-                vel_deriv_halo_->add_field(factors_->view());
-            }
+    vel_deriv_halo_.add_field(grad_u_);
+    if (options_.reconstructs()) {
+        stencil_.emplace(mesh);
+        if (options_.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
+            mpi::require(host.n_own == mesh.sizes.n_own && host.n_cells == mesh.sizes.n_cells,
+                         "Incompressible solver: quadratic host and device cell counts differ");
+            quadratic_.emplace(host, exec);
+            for (auto& field : quadratic_->derivative_fields())
+                vel_deriv_halo_.add_field(field);
         }
-        vel_deriv_halo_->prepare();
+        factors_.emplace("incompressible_solver/limiter", cells_, fields::FieldLocation::Cell, exec);
+        factors_->fill_async(exec_, Storage{1});
+        if (options_.reconstruction.cell_limiter != ts::CellLimiter::None) {
+            cell_stencil_.emplace(mesh, connectivity);
+            mpi::require(velocity_.size() >= cell_stencil_->required_value_entries(),
+                         "Incompressible solver: velocity field is missing boundary slots for cell limiter");
+            vel_deriv_halo_.add_field(factors_->view());
+        }
     }
+    vel_deriv_halo_.prepare();
 
     if (options_.time_scheme != ts::TimeScheme::Steady) {
         hist_capacity_ = options_.time_scheme == ts::TimeScheme::Bdf2 ? 2 : 1;

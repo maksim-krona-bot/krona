@@ -16,16 +16,14 @@ struct FaceContext {
     std::size_t boundary_index = 0; ///< Index in a boundary-only array, starting at the first boundary face.
     std::size_t extended_index = 0; ///< Index in an extended field, after owned and MPI ghost cells.
 
-    // Face centroid and outward unit normal in Cartesian coordinates.
-    Real x = 0, y = 0, z = 0;
-    Real nx = 0, ny = 0, nz = 0;
+    Real x = 0, y = 0, z = 0;       // Face centroid.
+    Real nx = 0, ny = 0, nz = 0;    // Face outward unit normal.
 
-    Real distance = 0; ///< Owner-centre-to-face displacement projected onto the outward normal.
-    Real area = 0;     ///< Face area for converting a flux density to a flux through the face.
-    Real time = 0;     ///< Time supplied by the caller for this evaluation.
+    Real distance = 0;              ///< Owner-centre-to-face displacement projected onto the outward normal.
+    Real area = 0;                  ///< Face area for converting a flux density to a flux through the face.
+    Real time = 0;                  ///< Time supplied by the caller for this evaluation.
 
-    // Tangential part of the owner-centre-to-face displacement, used for gradient correction.
-    Real tx = 0, ty = 0, tz = 0;
+    Real tx = 0, ty = 0, tz = 0;    // Tangential part of the owner-centre-to-face displacement, used for gradient correction.
 };
 
 } // namespace krona::boundary

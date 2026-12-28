@@ -58,20 +58,6 @@ struct Options {
         return convection && reconstruction.method != transport::scalar::ReconstructionMethod::Upwind;
     }
 
-    /// @brief Reports whether cell velocity gradients must be computed every SIMPLE iteration.
-    /// @return True for transpose viscous terms, nonorthogonal correction, or gradient-based reconstruction.
-    [[nodiscard]] bool needs_velocity_gradients() const noexcept {
-        return transpose_viscous || nonorthogonal_correction ||
-               (reconstructs() && reconstruction.method != transport::scalar::ReconstructionMethod::Quadratic);
-    }
-
-    /// @brief Reports whether the velocity field must carry extended boundary-face slots.
-    /// @return True when velocity gradients or cell limiters read boundary values.
-    [[nodiscard]] bool needs_velocity_boundary_samples() const noexcept {
-        return needs_velocity_gradients() ||
-               (reconstructs() && reconstruction.cell_limiter != transport::scalar::CellLimiter::None);
-    }
-
     /// @brief Returns the number of Poisson solves performed per SIMPLE iteration.
     /// @return `1 + nonorthogonal_correctors` when `nonorthogonal_correction` is enabled, else `1`.
     [[nodiscard]] int poisson_passes() const noexcept {

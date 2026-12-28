@@ -10,6 +10,7 @@
 namespace krona::boundary::profile {
 
 namespace detail {
+
 /// @brief Identifies a Cartesian vector that can be used directly as a constant profile.
 /// @tparam T Parameter type to inspect.
 template<class T> inline constexpr bool is_vector = false;
@@ -24,6 +25,7 @@ bool finite(const T& value) {
     if constexpr (std::is_arithmetic_v<T>) return std::isfinite(value);
     else return math::isfinite(value);
 }
+
 } // namespace detail
 
 /// @brief Wraps a scalar or Cartesian vector that has the same value on every face and at every time.
@@ -63,7 +65,7 @@ struct PatchValues {
     template<class Context>
     KOKKOS_INLINE_FUNCTION T operator()(const Context& c) const {
         KOKKOS_ASSERT(c.face >= range.begin && c.face < range.end);
-        return values(static_cast<std::size_t>(c.face-range.begin));
+        return values(static_cast<std::size_t>(c.face - range.begin));
     }
 
     /// @brief Checks that the patch range matches and every local face has one array entry.

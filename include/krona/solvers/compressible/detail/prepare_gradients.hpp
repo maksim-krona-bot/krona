@@ -38,6 +38,18 @@ auto boundary_correction(const Gradients& output) {
         output.template component<3 * C + 1>(), output.template component<3 * C + 2>())};
 }
 
+/// @brief Projects the primitive gradients onto the tangential offsets at boundary faces.
+/// @tparam Gradients Pack containing the Cartesian derivatives.
+/// @param output Current primitive gradients.
+/// @return Corrections in pressure, velocity and temperature order.
+template<class Gradients>
+auto primitive_corrections(const Gradients& output) {
+    namespace ph = boundary::physical;
+    const ph::VectorCorrection velocity{boundary_correction<1>(output), boundary_correction<2>(output),
+                                        boundary_correction<3>(output)};
+    return ph::Corrections{boundary_correction<0>(output), velocity, boundary_correction<4>(output)};
+}
+
 /// @brief Fills physical boundary slots and computes gradients on owned cells.
 /// Viscous runs update the boundary slots using the first gradient and recompute the gradient.
 /// The caller exchanges gradient ghosts before assembling interface fluxes.
@@ -76,9 +88,7 @@ void prepare_gradients(const Boundary& boundary, Primitive primitive, const Grad
 
     const transport::viscous::WallHeatFlux heat{q, properties};
     evaluate(heat, ph::Corrections<>{});
-    const ph::VectorCorrection velocity{boundary_correction<1>(output), boundary_correction<2>(output),
-                                        boundary_correction<3>(output)};
-    evaluate(heat, ph::Corrections{boundary_correction<0>(output), velocity, boundary_correction<4>(output)});
+    evaluate(heat, primitive_corrections(output));
 }
 
 } // namespace krona::solvers::compressible::detail

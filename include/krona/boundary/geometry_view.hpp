@@ -49,9 +49,9 @@ struct GeometryView {
         c.nz = static_cast<Real>(normal_z(f));
 
         // Split the centre-to-face displacement into normal and tangential parts.
-        const math::Vector3<Real> displacement{
-            c.x-static_cast<Real>(cell_x(i)), c.y-static_cast<Real>(cell_y(i)),
-            c.z-static_cast<Real>(cell_z(i))};
+        const math::Vector3<Real> displacement{c.x-static_cast<Real>(cell_x(i)), 
+                                               c.y-static_cast<Real>(cell_y(i)),
+                                               c.z-static_cast<Real>(cell_z(i))};
         const math::Vector3<Real> normal{c.nx, c.ny, c.nz};
         c.distance = displacement.dot(normal);
         const auto tangent = displacement-normal*c.distance;

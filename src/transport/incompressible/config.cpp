@@ -387,8 +387,9 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     read_mpi(config, reader.table(flow, "mpi"), reader);
 
     const auto& output = reader.table(flow, "output");
-    reader.check_keys(output, {"directory", "every"}, "flow.output");
+    reader.check_keys(output, {"directory", "every", "gradients"}, "flow.output");
     if (output.contains("directory")) config.output.directory = reader.nonempty_string(output, "directory");
+    config.output.gradients = reader.boolean(output, "gradients", false);
     config.output.every = reader.integer(output, "every", config.output.every);
     if (config.output.every < 0) reader.error("flow.output.every must be nonnegative");
     return config;

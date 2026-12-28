@@ -13,4 +13,4 @@ mpirun -np 2 krona_compressible_solver mesh.h5 flow.toml bc.toml --outdir snapsh
 ```
 
 The final field snapshot is `snapshots/euler.h5`. Use a fresh output directory for repeat runs.
-Plot pressure or density in the extrusion midplane to see the shock (use scripts/mesh_converters for converting custom h5 format).
+Plot pressure in the extrusion midplane to see the shock. Use `scripts/mesh_converters` to convert the snapshot. For density, divide pressure by the product of temperature and the specific gas constant from `flow.toml`.

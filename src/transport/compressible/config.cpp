@@ -195,8 +195,9 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     }
 
     const auto& output = reader.table(flow, "output");
-    reader.check_keys(output, {"directory", "every"}, section + ".output");
+    reader.check_keys(output, {"directory", "every", "gradients"}, section + ".output");
     if (output.contains("directory")) config.output_directory = reader.nonempty_string(output, "directory");
+    config.output_gradients = reader.boolean(output, "gradients", false);
     config.output_every = reader.integer(output, "every", config.output_every);
     if (config.output_every < 0) reader.error(section + ".output.every must be nonnegative");
     return config;

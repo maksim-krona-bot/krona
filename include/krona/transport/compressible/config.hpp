@@ -35,11 +35,6 @@ struct ReconstructionOptions {
     bool skew_correction = true; ///< Moves line-based MUSCL and TVD profiles to the face centroid.
 
     [[nodiscard]] bool reconstructs() const noexcept { return method != ReconstructionMethod::FirstOrder; }
-
-    /// @brief Reports whether the standalone gradient operator supplies this formula.
-    [[nodiscard]] bool needs_gradients() const noexcept {
-        return reconstructs() && method != ReconstructionMethod::Quadratic;
-    }
 };
 
 enum class ViscosityModel { Constant, Sutherland };
@@ -117,6 +112,7 @@ struct Configuration {
     ReconstructionOptions reconstruction;
     numerics::gradient::Options gradient;
     std::filesystem::path output_directory;
+    bool output_gradients = false;               ///< Include primitive gradients in snapshots.
     int output_every = 0;                        ///< Interval between transient snapshots; zero writes only the final state.
     FaceQuadrature quadrature = FaceQuadrature::Centroid;
 };

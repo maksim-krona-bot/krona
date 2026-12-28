@@ -29,12 +29,9 @@ void read_numerics(Configuration& c, const toml::table& n, const toml_config::To
     reader.check_keys(g, {"method", "interpolation", "pivot_tolerance"}, "gradient");
     using GS = numerics::gradient::Scheme;
     using GI = numerics::gradient::Interpolation;
-    const auto method = reader.nonempty_string(g, "method", "least_squares_face");
-    c.gradient_enabled = method != "none";
-    if (c.gradient_enabled)
-        c.gradient.scheme = reader.choice<GS>(g, "method", "least_squares_face", {
-            {"green_gauss_cell", GS::GreenGaussCell}, {"green_gauss_face", GS::GreenGaussFace},
-            {"least_squares_face", GS::LeastSquaresFace}});
+    c.gradient.scheme = reader.choice<GS>(g, "method", "least_squares_face", {
+        {"green_gauss_cell", GS::GreenGaussCell}, {"green_gauss_face", GS::GreenGaussFace},
+        {"least_squares_face", GS::LeastSquaresFace}});
     c.gradient.interpolation = reader.choice<GI>(g, "interpolation", "arithmetic", {
         {"arithmetic", GI::Arithmetic}, {"auxiliary_weights", GI::AuxiliaryWeights}});
     c.gradient.pivot_tolerance = reader.number(g, "pivot_tolerance", c.gradient.pivot_tolerance);
@@ -86,8 +83,6 @@ void read_numerics(Configuration& c, const toml::table& n, const toml_config::To
         reader.error("diffusion.orthogonality_tolerance must be in [0, 1)");
     if (c.nonorthogonal_correction && !c.diffusion_enabled)
         reader.error("diffusion correction requires enabled diffusion");
-    if (c.needs_gradients() && !c.gradient_enabled)
-        reader.error("reconstruction and diffusion correction require a gradient method");
 }
 
 /// @brief Decodes one scalar table and validates the settings the application will consume.
@@ -201,8 +196,9 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     c.source = reader.number(s, "value", c.source);
 
     const auto& output = reader.table(t, "output");
-    reader.check_keys(output, {"directory", "every"}, "output");
+    reader.check_keys(output, {"directory", "every", "gradients"}, "output");
     if (output.contains("directory")) c.output.directory = reader.nonempty_string(output, "directory");
+    c.output.gradients = reader.boolean(output, "gradients", false);
     c.output.every = reader.integer(output, "every", c.output.every);
     if (c.output.every < 0) reader.error("output.every must be nonnegative");
     return c;

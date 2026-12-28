@@ -46,8 +46,8 @@ namespace nt = numerics::time;
 /// @tparam EOS Device-copyable calorically perfect equation of state. Supplies checked
 /// acoustic conversions in (p,T) and (rho,e), rho-e derivatives and constant cv().
 /// @tparam Storage Value type of the primitive and reconstruction fields.
-/// @details Owns the compact block system, linear solver and derivative workspaces.
-/// Borrows the writable conservative and primitive fields.
+/// @details Owns the compact block system, linear solver and reconstruction workspace.
+/// Borrows the writable conservative fields, primitives and primitive gradients.
 /// Keep the communicator, mesh and fields alive. Call collective methods in the same order
 /// on every rank. Steady boundary profiles use time zero; transient profiles use the new time level.
 template<class Exec, class Real, class Properties, class EOS = thermodynamics::IdealGas<Real>,
@@ -77,8 +77,10 @@ class Solver {
     };
 
 public:
-    /// @brief Writable p, u, v, w and T in owned, ghost and optional boundary order.
+    /// @brief Writable p, u, v, w and T in owned, ghost and boundary order.
     using PrimitivePack = Pack<Storage, 5>;
+    /// @brief Writable Cartesian triples in primitive order on the same extended rows.
+    using GradientPack = Pack<Storage, 15>;
     /// @brief Writable density, momentum and total energy density for owned cells.
     using ConservativePack = Pack<Real, 5>;
 
@@ -89,16 +91,15 @@ public:
     /// @param geometry Auxiliary metrics required by the chosen gradient scheme.
     /// @param halo_plan Peer ranges of the mesh's cell halo.
     /// @param conserved Writable owned-cell components rho,rho*u,rho*v,rho*w,rho*E.
-    /// @param primitives Writable components p,u,v,w,T, including ghosts. Include the
-    /// physical boundary slots when options.needs_boundary_samples() is true. Initialize the
-    /// owned primitive and conservative values consistently before solving.
+    /// @param primitives Extended p,u,v,w,T fields initialized consistently with the conservative state.
+    /// @param gradients Independent extended xyz triples in primitive component order.
     /// @param eos Equation of state consistent with the physical boundary model.
     /// @param properties Molecular transport model. Evaluated when viscous transport is enabled.
     /// @param options Numerical settings shared by all ranks.
     /// @param comm Communicator of the partition.
     /// @param exec Execution instance also used by the boundary manager.
     Solver(const mesh::host::MeshPart& host, Mesh mesh, Connectivity connectivity, Geometry geometry,
-           mesh::host::HaloPlanView halo_plan, ConservativePack conserved, PrimitivePack primitives,
+           mesh::host::HaloPlanView halo_plan, ConservativePack conserved, PrimitivePack primitives, GradientPack gradients,
            EOS eos, Properties properties, Options options,
            mpi::CommView comm, Exec exec = {});
 
@@ -117,7 +118,7 @@ public:
     /// @tparam Boundary Finalized physical boundary manager for the solver mesh.
     /// @param boundary Finalized physical boundary manager using the same mesh, EOS and execution instance.
     /// @return Residual norms and diagnostics of the input iterate, linear iteration count and timings.
-    /// On return, the owned conservative and primitive fields contain the updated state.
+    /// On return, owned conservative fields, extended primitives and gradients contain the updated state.
     /// Primitive ghosts and boundary samples may still contain values from the input iterate.
     template<class Boundary>
     [[nodiscard]] IterationResult iterate(const Boundary& boundary);
@@ -175,7 +176,7 @@ private:
     Mesh mesh_;                                                              ///< Borrowed mesh for the local partition.
     Connectivity connectivity_;                                              ///< Borrowed cell-to-face incidence for the pseudo-time scale.
     ConservativePack conserved_;                                             ///< Borrowed owned conservative state.
-    PrimitivePack field_;                                                    ///< Borrowed primitive state, including ghost cells and optional boundary slots.
+    PrimitivePack field_;                                                    ///< Borrowed primitive state, including ghost cells and boundary slots.
     EOS eos_;                                                                ///< Thermodynamic closure shared by the flow operators.
     Properties properties_;                                                  ///< Molecular transport properties used for viscosity and heat conduction.
     Euler euler_;                                                            ///< Assembles the inviscid residual and compact Jacobian.
@@ -197,12 +198,12 @@ private:
     double initial_time_ = 0;                                                ///< Starting time of this run, including a restart offset.
     double time_ = 0;                                                        ///< Time at the last accepted layer.
     std::uint64_t steps_ = 0;                                                ///< Physical steps accepted in this run.
-    std::optional<gr::GradientOperator<Exec>> gradient_;                     ///< Standalone gradient operator for the active schemes.
-    std::optional<fields::FieldStorage<Storage, 15, Exec>> gradients_;       ///< Owned and ghost gradients, with three axes per primitive.
+    gr::GradientOperator<Exec> gradient_;                                    ///< Cell gradient operator shared across primitives.
+    GradientPack gradients_;                                                 ///< Caller-owned primitive gradients.
     std::optional<FactorStorage> factors_;                                   ///< Limiter factors shared by the residual and boundary Jacobian.
     std::optional<solvers::detail::QuadraticWorkspace<Exec, PrimitivePack::components, Storage>> quadratic_;///< Fitting weights and derivative workspace for quadratic convection.
     halo::Exchange<Storage, Exec> field_halo_;                               ///< Exchanges primitive ghost cells.
-    std::optional<halo::Exchange<Storage, Exec>> derivative_halo_;           ///< Exchanges the active derivatives and limiter factors.
+    halo::Exchange<Storage, Exec> derivative_halo_;                          ///< Exchanges the active derivatives and limiter factors.
 
     /// @brief Validates settings before allocating the solver workspace.
     /// @param options Settings supplied by the caller.
@@ -236,6 +237,13 @@ private:
     /// @param time Physical time used to evaluate boundary conditions.
     template<class Boundary>
     void prepare_cell_fields(const Boundary& boundary, Real time);
+
+    /// @brief Completes the physical traces and face gradients of the accepted solution.
+    /// @tparam Boundary Physical boundary manager.
+    /// @param boundary Conditions attached to the mesh.
+    /// @param time Physical time of the accepted state.
+    template<class Boundary>
+    void finish_boundary(const Boundary& boundary, Real time);
 
     /// @brief Passes the inner and boundary traces selected by the reconstruction settings.
     /// @tparam Visit Host callable receiving the two trace bindings.

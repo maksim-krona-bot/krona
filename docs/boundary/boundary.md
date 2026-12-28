@@ -73,3 +73,30 @@ In SIMPLE, `pressure_boundary_view(manager)` maps a pressure outlet to its presc
 - `for_each_patch(visitor)` invokes `visitor(range, condition)` synchronously on the host. For each nonempty range a projection calls its mapping as `mapping(condition, range, emit)` or `mapping(condition, emit)`. Call `emit(mapped)` exactly once. The view validates mapped providers against the original range. Keep MPI collectives outside these callbacks because ranks can visit different patches.
 - `for_each_face_async(sink, time)` submits one kernel per active patch. The device receives a face context and the concrete condition. The variant, mapping and host visitor stay on the host. Use a provider for data that varies with the face or time. Copy mapped conditions into kernels by value.
 - Keep the source at a fixed address for the lifetime of its views. This also applies when projecting another named view. Finish outstanding work before rebinding or releasing the layout, mesh, fields or any borrowed profile data. A projection only translates conditions on the same mesh. Transfer between different interface meshes requires a separate spatial mapping.
+
+## Gradients on boundary faces
+
+Each boundary face has the same extended index in the solution and its gradient. The gradient entries are Cartesian triples in component order. Exchange the cell values, evaluate provisional traces, compute the owned gradients and exchange those gradients before completing the physical traces.
+
+Both finalized managers expose `apply_gradient_async`. It writes only the boundary suffix of the gradient field. Scalar or primitive values, owned gradients and ghost gradients remain unchanged. The caller opens and checks the diagnostic batch.
+
+| Manager | Call | Inputs required before submission |
+| --- | --- | --- |
+| Scalar | `boundary.apply_gradient_async(phi, grad_phi, status, law, time)` | Extended scalar view, current owner values and gradients. The manager evaluates the normal derivative from the condition. The flux law is required for fixed fluxes. |
+| Physical | `boundary.apply_gradient_async(values, gradients, status)` | Extended field or component pack with current physical face samples and one xyz gradient triple per component. The method reads the resolved traces directly. |
+
+For example, after applying the physical conditions with the current corrections, a thermal flow can extend all five primitive gradients in one launch.
+
+```cpp
+const auto values = krona::fields::pack(p.view(), u.view(), t.view());
+const auto gradients = krona::fields::pack(grad_p.view(), grad_u.view(), grad_t.view());
+status.begin_async();
+boundary.apply_gradient_async(values.as_const(), gradients, status);
+status.check();
+```
+
+A scalar solver that needs both the trace and its gradient can use `boundary::scalar::fill_gradient_async` directly. This also works with a projected temperature view. Its default template argument `WriteValue = true` enables the combined write. The scalar manager delegates with `WriteValue = false` and accepts a read-only scalar view.
+
+For an owner gradient $g$, outward unit normal $n$ and prescribed normal derivative $b$, `boundary::face_gradient` keeps the tangential part and sets the normal projection to $b$. The scalar kernel `boundary::scalar::fill_gradient_async` evaluates the face value and normal derivative from the same corrected relation. This preserves prescribed fluxes even if rounding hides a small temperature difference.
+
+For coupled traces, first apply the physical conditions with current tangential corrections. For each component, `boundary::fill_gradients_async` uses the face value $q_f$, owner value $q_P$, projected distance $d$ and tangential displacement $t$ to recover $b = (q_f - q_P - g \cdot t)/d$. This gives a gradient consistent with the stored centroid trace. Numerical fluxes and quadrature traces retain their own boundary treatment.

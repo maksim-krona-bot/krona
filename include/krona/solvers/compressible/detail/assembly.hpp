@@ -25,7 +25,7 @@ void Solver<Exec, Real, Properties, EOS, Storage>::assemble_residual(const Bound
                                        eu::EvaluatedExterior<>{}, step.time, {}, rule);
 
     if (viscous_)
-        viscous_->add_residual_async(field_, fields::pack(gradients_->view()), output, boundary, status_, step.time);
+        viscous_->add_residual_async(field_, gradients_, output, boundary, status_, step.time);
     std::visit([&](const auto& derivative) {
         using Derivative = std::remove_cvref_t<decltype(derivative)>;
         if constexpr (!std::is_same_v<Derivative, std::monostate>) {
@@ -66,7 +66,7 @@ void Solver<Exec, Real, Properties, EOS, Storage>::assemble_jacobian(const Bound
         else return derivative.weights[0];
     }, step.derivative);
     if (viscous_) {
-        viscous_->add_jacobian_async(values, fields::pack(gradients_->view()), target, boundary, status_, step.time);
+        viscous_->add_jacobian_async(values, gradients_, target, boundary, status_, step.time);
         const detail::DiffusiveScale scale{properties_, static_cast<Real>(eos_.cv()),
                                            static_cast<Real>(options_.bulk_viscosity)};
         temporal_.add_jacobian_async(target, status_,

@@ -16,16 +16,21 @@ Include `<krona/solvers/incompressible/solver.hpp>` and link `krona::solver_inco
 
 ## 1. Ownership and inputs
 
-`SimpleSolver` owns the momentum and pressure-correction CSR matrices, Krylov solvers, residual/gradient/reconstruction workspaces, halo exchangers, and transient history. It updates two caller-owned fields in place:
+`SimpleSolver` owns the momentum and pressure-correction CSR matrices, Krylov solvers, workspaces for residuals, pressure correction and reconstruction, halo exchanges and transient history. It updates five caller-owned fields in place.
 
-| Field | Type | Minimum extent |
+| Field | View type | Layout |
 | --- | --- | --- |
-| `velocity` | `FieldView<Storage, 3, Space, Layout>` | `n_cells` (owned + MPI ghosts), or `required_field_size()` when `options.needs_velocity_boundary_samples()` is true. |
-| `pressure` | `FieldView<Storage, 1, Space, Layout>` | Owned cells, ghosts, and boundary-face slots (at least `GradientOperator::required_input_size()`). |
+| `velocity` | `VelocityField` | Three components per extended row. |
+| `pressure` | `PressureField` | One component per extended row. |
+| `grad_u` | `VelocityGradient` | Three xyz triples per extended row. |
+| `grad_p` | `PressureGradient` | One xyz triple per extended row. |
+| `mass_flux` | `MassFlux` | One signed mass flow rate per local face. |
+
+Allocate the first four fields independently with `FieldLocation::CellExtnd` and `boundary.required_field_size()` rows. Each contains owned cells, MPI ghosts and a slot for each boundary face in that order. The solver initializes both gradient fields to zero. Pass the fifth field at `FieldLocation::Face`. The first flow solve or history initialization sets its values. After a pressure correction the field contains the conservative flux, including the Rhie–Chow corrections. Reading a boundary velocity and multiplying by density and area cannot generally recover it.
 
 `Real` (default `ComputeReal`) controls transport, Rhie-Chow, and time arithmetic and must match the physical boundary manager's `real_type`. `Storage` (default `StorageReal`) controls the stored velocity, pressure, flux, diffusivity, and gradient arrays. Matrices, RHS vectors, linear solutions, and residuals use `SolverReal`.
 
-Keep the mesh storage, `CellFaces` connectivity, auxiliary geometry cache, halo plan, communicator, and both field allocations alive for the life of the solver. Use a finalized [physical boundary manager](../boundary/boundary-physical.md) built on the same mesh, `Real`, and execution instance.
+Keep the mesh storage, `CellFaces` connectivity, auxiliary geometry cache, halo plan, communicator, and all field allocations alive for the life of the solver. Use a finalized [physical boundary manager](../boundary/boundary-physical.md) built on the same mesh, `Real`, and execution instance.
 
 - Attach grouped faces, `FaceCells`, `CellGeometry`, `FaceGeometry`, `MeshData::Halo`, and complete owned `CellFaces`.
 - Attach the auxiliary metrics required by `options.gradient` (see [gradients](../numerics/numerics-gradient.md)) and `options.diffusion_geometry`.
@@ -90,7 +95,7 @@ The solver uses 8 separate halo exchanges. All tags must be nonnegative and pair
 | `velocity_derivative_tag` | `97` | `grad(u)`, quadratic fits, and cell limiters |
 | `pressure_pin_tag` | `98` | Pure-Neumann pin mask setup |
 
-Helper queries on `Options`: `reconstructs()`, `needs_velocity_gradients()`, `needs_velocity_boundary_samples()`, `poisson_passes()`, and `mpi_tags()`.
+Helper queries on `Options`: `reconstructs()`, `poisson_passes()`, and `mpi_tags()`.
 
 ## 3. Steady and transient setup
 
@@ -107,9 +112,11 @@ options.density = 1.0;
 options.velocity_relaxation = 0.7;
 options.pressure_relaxation = 0.3;
 
+krona::fields::FieldStorage<krona::StorageReal, 1, Exec> mass_flux(
+    "mass_flux", host.n_faces, krona::fields::FieldLocation::Face, exec);
 si::SimpleSolver<Exec, Real> solver(
     host, mesh, connectivity, geometry, halo_plan,
-    velocity.view(), pressure.view(), options, comm, exec);
+    velocity.view(), pressure.view(), grad_u.view(), grad_p.view(), mass_flux.view(), options, comm, exec);
 
 const tp::UniformCoefficient<Real> mu{Real{0.01}};
 const auto result = solver.solve_steady(boundary, mu);
@@ -144,7 +151,7 @@ for (int step = 0; step < num_steps; ++step) {
 
 Each outer iteration inside `solve_steady()` or `advance()` runs the following sequence:
 
-1. **Snapshot and prepare fields.** Exchange `velocity` ghosts and copy `velocity` and `mass_flux` into the previous-iterate lag buffers. Fill `pressure` boundary slots (with optional inlet extrapolation), compute `grad(p)`, and exchange `grad(p)`. On `iter == 0`, this pass runs twice when `nonorthogonal_correction` is enabled or when default inlet extrapolation is active. If velocity gradients, quadratic fits, or cell limiters are enabled, fill velocity boundary slots and compute derivatives/fits (quadratic fits use real cells only; limiters run a second boundary fill under `nonorthogonal_correction` with `grad(u)`). Velocity derivatives exchange right away when reconstruction is off, or after cell limiters are computed when reconstruction is on.
+1. **Snapshot and prepare fields.** Exchange `velocity` ghosts and copy `velocity` and `mass_flux` into the previous-iterate lag buffers. Fill `pressure` boundary slots (with optional inlet extrapolation), compute `grad(p)`, and exchange `grad(p)`. On `iter == 0`, this pass runs twice when `nonorthogonal_correction` is enabled or when default inlet extrapolation is active. Fill velocity samples and compute the velocity gradient. Quadratic fits use cell data only. Cell limiters use a second boundary fill when nonorthogonal correction is active. Velocity derivatives exchange right away when reconstruction is off, or after cell limiters are computed when reconstruction is on.
 2. **Assemble shared momentum system.** Build one CSR matrix and three delta-form residuals `(r_x, r_y, r_z)` in $(A + D)\,\delta\mathbf u = \mathbf b - A\mathbf u^k$:
    - Optional transient diagonal and residual (`BackwardEuler` or `Bdf2`).
    - Convection upwind Jacobian and residual (with active reconstruction/limiter and `velocity_inflow()`).
@@ -174,7 +181,7 @@ Here `r_mom_ref` and `r_cont_ref` are the running maxima of `total_momentum_resi
 - **`IterationRecord`:** `iteration`, `momentum_residual[3]`, `total_momentum_residual`, `momentum_relative_residual`, `continuity_residual`, `continuity_relative_residual`, `post_correction_continuity_residual`, `boundary_mass_imbalance`, `momentum_linear_iterations[3]`, `pressure_linear_iterations` (summed across Poisson passes), `pressure_anchored`, and `pressure_compatibility_imbalance`.
 - **`StepResult<Real>`:** `time`, `scheme` (actual scheme used), and `solve` (`SolveResult`).
 - **Failure behavior:** hitting `max_iterations` returns `converged == false` (and `advance()` still accepts the last valid iterate). Linear nonconvergence, incompatible pure-Neumann systems (when `fail_on_incompatible` is true), and device diagnostic flags abort the MPI job.
-- **Output state:** owned `velocity` and `pressure` are current on return. `pressure` ghosts and boundary slots may still hold pre-update values; `velocity` ghosts are exchanged during `advance()`, not after the final update of `solve_steady()`.
+- **Output state** includes current velocity, pressure and their gradients on owned cells, ghosts and boundary faces. The shared mass flux keeps the conservative SIMPLE correction.
 - **Accessors:** `options()`, `mass_flux()`, `mass_flux_provider()` (for passing to `ConvectionOperator`), `pressure_anchored()`, `accepted_steps()`, `reset_mass_flux()`, `quadratic_degree_counts()`, and `next_time()`.
 
 Use `solver.set_iteration_observer(callback)` to report convergence during a run. Each rank calls its own host callback with a `const si::IterationRecord&` after each completed iteration, including the last. The residuals are already global. Register only on rank zero for local printing and pass `{}` to remove the callback.
@@ -183,29 +190,31 @@ The solver owns one `diagnostics::Status` combining `transport::scalar::Diagnost
 
 ## 6. Thermal coupling
 
-`ThermalCoupling<Exec, Real, Storage, Layout>` (`thermal.hpp`) couples a constant-$c_p$ temperature equation (`T`) to `SimpleSolver` without duplicating scalar discretization code. It wraps [`solvers::scalar::Solver`](solver-scalar.md), scales `flow_solver.mass_flux()` by $c_p$ via `ScaledFaceMassFlux` (so convection uses enthalpy units $\rho c_p u T$ and `boundary::scalar::FixedFlux` takes heat-flux density directly), and stores cell heat capacity $\rho c_p V_P$ for transient runs.
+`ThermalCoupling<Exec, Real, Storage, Layout>` (`thermal.hpp`) couples a constant-$c_p$ temperature equation (`T`) to `SimpleSolver` without duplicating scalar discretization code. It wraps [`solvers::scalar::Solver`](solver-scalar.md), scales the shared `mass_flux` view by $c_p$ via `ScaledFaceMassFlux` (so convection uses enthalpy units $\rho c_p u T$ and `boundary::scalar::FixedFlux` takes heat-flux density directly), and stores cell heat capacity $\rho c_p V_P$ for transient runs.
 
 - **`ThermalOptions`:** `heat_capacity = 1.0` (must be finite and positive) and `scalar` (`solvers::scalar::Options`, defaulting to `Steady`, `field_tag = 101`, `gradient_tag = 102`).
 - `scalar.convection_quadrature` must be `Centroid`.
+- Allocate temperature and its three-component gradient independently on `CellExtnd`. Complete the flow correction before calling the energy solver. The energy solver reads the face field directly and leaves it unchanged.
 - The thermal MPI tags must be nonnegative, distinct, and must not collide with any of the 8 flow solver tags.
 
 ```cpp
+// Both the energy equation and SIMPLE borrow the same face field.
 si::ThermalOptions thermal_options;
 thermal_options.heat_capacity = 1005.0;
 
 si::ThermalCoupling<Exec, Real> thermal(
     host, mesh, connectivity, geometry, halo_plan,
-    temperature.view(), thermal_options, options, comm, exec);
+    temperature.view(), grad_t.view(), mass_flux.view(), thermal_options, options, comm, exec);
 
 const tp::UniformCoefficient<Real> k{Real{0.025}};
 // thermal_boundary is a finalized physical manager with temperature data.
 const auto temp_boundary = inc::temperature_boundary_view(thermal_boundary);
-const auto res = thermal.solve_steady(solver, temp_boundary, k);
+const auto res = thermal.solve_steady(temp_boundary, k);
 ```
 
 - The projection borrows the physical manager. Keep it alive for each solve. Inlets and isothermal walls supply fixed temperatures, heat-flux walls supply outward heat flux, and adiabatic walls, symmetry and slip walls have zero normal gradient. A pressure outlet has zero diffusive gradient in either direction. Only incoming mass samples its prescribed backflow temperature. Rejected or missing backflow data trigger the convection diagnostics.
 - A finalized [scalar boundary manager](../boundary/boundary-scalar.md) also works as `temp_boundary`. Pass a conductivity provider $\lambda \ge 0$ (wrapped internally in `IsotropicDiffusion`), and an optional volumetric heat-source density provider ($q'''$, defaulting to zero).
-- For transient runs, set `thermal_options.scalar.time_scheme` and `time_step`, call `thermal.initialize_history(initial_time)` once, and call `thermal.advance(solver, temp_boundary, k, source)` after each flow step.
+- For transient runs, set `thermal_options.scalar.time_scheme` and `time_step`, call `thermal.initialize_history(initial_time)` once, and call `thermal.advance(temp_boundary, k, source)` after each flow step.
 - Use `scalar_solver()` for direct access to the wrapped `solvers::scalar::Solver`, and `heat_capacity()` to read $c_p$.
 
 ## 7. Command-line application
@@ -220,7 +229,7 @@ Use the same MPI size as the mesh partition. The application reads physical patc
 
 - `-v` reports the mesh, physical steps, stopping decisions and residual norms. `-vv` also reports each SIMPLE iteration and the Krylov counts for the three velocity components and pressure correction. Reaching the SIMPLE limit keeps the last valid state and returns success.
 - `--outdir` overrides `[flow.output].directory`. Without either setting, no snapshots are written. Steady solves and transient runs with `every = 0` write `incompressible.h5`. For `every > 0`, transient runs write `step_N.h5` at multiples of the interval and at the final step.
-- A snapshot contains owned-cell `pressure`, three-component `velocity` and, for thermal runs, `temperature`. `[flow.initial].snapshot` replaces all uniform initial fields. A thermal restart requires a positive temperature field in the snapshot. Use the same decomposition. A steady snapshot starts physical time and step numbering at zero. A transient snapshot continues both, and `steps` counts additional steps.
+- A [snapshot](../io/solver-fields.md#application-snapshots) contains pressure, velocity and, for thermal runs, temperature on owned cells and boundary faces. The same groups can include their gradients. `[flow.initial].snapshot` replaces all uniform initial fields. A thermal restart requires a positive temperature field in the snapshot. Use the same decomposition. A steady snapshot starts physical time and step numbering at zero. A transient snapshot continues both, and `steps` counts additional steps.
 - Restart reconstructs mass fluxes from velocity and begins with one history level. BDF2 therefore uses backward Euler on the first step after restart. The reconstructed flux and missing older level can change the trajectory compared with an uninterrupted run.
 
 ### Thermal runs

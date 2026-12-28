@@ -94,6 +94,22 @@ public:
         apply_component_async(field.component(0), status, law, correction, time);
     }
 
+    /// @brief Fills only the boundary gradients using the scalar relation and current owner gradients.
+    /// @tparam Field Single-component field view, which may be read-only.
+    /// @tparam Gradient Writable three-component field view.
+    /// @tparam Status Open batch with scalar boundary diagnostics.
+    /// @tparam Law Converts prescribed flux density to an outward normal derivative.
+    /// @param field Extended scalar. Only owner values are read.
+    /// @param gradient Extended Cartesian derivatives. Cell and ghost entries are preserved.
+    /// @param status Diagnostics checked by the caller after submission.
+    /// @param law Conversion law required for prescribed fluxes.
+    /// @param time Evaluation time for boundary profiles.
+    template<class Field, class Gradient, class Status, class Law = NoFluxLaw>
+    void apply_gradient_async(Field field, Gradient gradient, Status& status, Law law = {}, Real time = 0) const {
+        static_assert(Field::components == 1);
+        fill_gradient_async<false>(*this, field.component(0), gradient, status, law, time);
+    }
+
     /// @brief Queues writes to the boundary slots of a selected scalar component.
     /// @tparam View Writable rank-one Kokkos view. Strided component subviews are supported.
     /// @tparam Law Converts prescribed flux density to a normal derivative when needed.

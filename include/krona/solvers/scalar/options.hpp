@@ -32,12 +32,9 @@ struct Options {
         return convection && reconstruction.method != transport::scalar::ReconstructionMethod::Upwind;
     }
 
-    /// @brief Reports whether the standalone gradient operator is needed.
-    /// @return True for nonorthogonal diffusion correction or gradient-based reconstruction.
-    [[nodiscard]] bool needs_gradients() const noexcept {
-        return nonorthogonal_correction ||
-               (reconstructs() && reconstruction.method != transport::scalar::ReconstructionMethod::Quadratic);
-    }
+    /// @brief Reports whether the implicit right-hand side needs deferred updates.
+    /// @return True for corrected diffusion or reconstructed convection.
+    [[nodiscard]] bool deferred() const noexcept { return nonorthogonal_correction || reconstructs(); }
 };
 
 /// @brief Result of one steady solve or accepted transient step.

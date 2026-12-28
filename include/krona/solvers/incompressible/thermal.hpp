@@ -15,7 +15,7 @@ namespace krona::solvers::incompressible {
 /// @brief Scales a face-integrated mass flow rate view by a constant specific heat capacity `c_p`.
 /// @tparam View Readable rank-one view of signed face mass flow rates (`extent >= n_faces`).
 /// @tparam Real Floating-point type used for the scaling product.
-/// @details Adapts `SimpleSolver::mass_flux()` directly to `solvers::scalar::Solver` in enthalpy units
+/// @details Adapts the shared face field directly to `solvers::scalar::Solver` in enthalpy units
 /// (`rho * c_p * u * T`), so `boundary::scalar::FixedFlux` accepts physical heat-flux density directly.
 template<class View, class Real = ComputeReal>
 struct ScaledFaceMassFlux {
@@ -38,7 +38,7 @@ struct ScaledFaceMassFlux {
 /// @tparam Storage Value type stored in the temperature field.
 /// @tparam Layout Kokkos layout of the borrowed temperature `FieldView`.
 /// @details Wraps `solvers::scalar::Solver` with zero duplicated discretization code, coupling to
-/// `SimpleSolver::mass_flux()` via `ScaledFaceMassFlux` (`c_p * m_f`) and constant cell heat capacity
+/// the shared face field via `ScaledFaceMassFlux` (`c_p * m_f`) and constant cell heat capacity
 /// `rho * c_p * V_P`. Requires MPI tags disjoint from the flow solver's tags.
 template<class Exec = execution::ExecutionSpace, class Real = ComputeReal,
          class Storage = StorageReal, class Layout = Kokkos::LayoutLeft>
@@ -47,6 +47,7 @@ class ThermalCoupling {
 
 public:
     using scalar_solver_type = solvers::scalar::Solver<Exec, Real, Storage, Layout>; ///< Reused scalar solver type.
+    using MassFlux = fields::FieldView<const Storage, 1, Space, Layout>; ///< Shared signed face flux in local mesh order.
     using Field = typename scalar_solver_type::Field;                                ///< Borrowed writable temperature field view.
 
     /// @brief Constructs the coupled energy solver and checks tag separation against `flow_options`.
@@ -55,7 +56,9 @@ public:
     /// @param connectivity Device `CellFaces` auxiliary connectivity.
     /// @param geometry Device auxiliary geometry metrics.
     /// @param halo_plan Host halo peer plan matching `mesh`.
-    /// @param temperature Writable temperature field (include boundary slots if gradients/limiters need them).
+    /// @param temperature Extended temperature field.
+    /// @param gradient Independent extended temperature gradient.
+    /// @param mass_flux Shared face flux updated by the flow equation before every energy solve.
     /// @param thermal_options Heat capacity and scalar solver controls.
     /// @param flow_options Flow solver options used to verify MPI tags do not overlap.
     /// @param comm Communicator of the partition.
@@ -65,16 +68,20 @@ public:
                     mesh::device::AuxConnectivityView<Space> connectivity,
                     mesh::device::AuxGeometryView<Space> geometry,
                     mesh::host::HaloPlanView halo_plan,
-                    Field temperature,
-                    ThermalOptions thermal_options,
+                    Field temperature, typename scalar_solver_type::Gradient gradient,
+                    MassFlux mass_flux, ThermalOptions thermal_options,
                     const Options& flow_options,
                     mpi::CommView comm,
                     Exec exec = {})
         : cp_(static_cast<Real>(thermal_options.heat_capacity)),
           rho_(static_cast<Real>(flow_options.density)),
-          volumes_(mesh.geometry.cell_volume),
-          solver_(host, mesh, connectivity, geometry, halo_plan, temperature,
-                  checked(std::move(thermal_options), flow_options), comm, exec) {}
+          volumes_(mesh.geometry.cell_volume), flux_{mass_flux.component(0), cp_},
+          solver_(host, mesh, connectivity, geometry, halo_plan, temperature, gradient,
+                  checked(std::move(thermal_options), flow_options), comm, exec) {
+        mpi::require(mass_flux.size() == static_cast<std::size_t>(mesh.sizes.n_faces) &&
+                         (!mass_flux.size() || mass_flux.component(0).data()),
+                     "Thermal coupling: expected one mass flux per face");
+    }
 
     ThermalCoupling(const ThermalCoupling&) = delete;
     ThermalCoupling& operator=(const ThermalCoupling&) = delete;
@@ -88,44 +95,38 @@ public:
         solver_.initialize_history(mass, initial_time);
     }
 
-    /// @brief Solves the steady energy equation using the latest corrected mass flux from `flow_solver`.
-    /// @tparam FlowSolver Instantiation of `SimpleSolver`.
+    /// @brief Solves the steady energy equation using the latest corrected mass flux.
     /// @tparam Boundary Finalized scalar boundary manager or `temperature_boundary_view`.
     /// @tparam Conductivity Face thermal conductivity provider (`lambda >= 0`).
     /// @tparam Source Device-callable volumetric heat-source density provider (`q'''`).
-    /// @param flow_solver Flow solver whose `mass_flux()` supplies the convective field.
     /// @param boundary Scalar temperature conditions for diffusion and incoming convection.
     /// @param conductivity Thermal conductivity provider wrapped in `transport::IsotropicDiffusion`.
     /// @param source Volumetric heat-source density provider (defaults to zero).
     /// @return Evaluation time and linear iteration counts from `solvers::scalar::Solver`.
-    template<class FlowSolver, class Boundary, class Conductivity,
+    template<class Boundary, class Conductivity,
              class Source = transport::balance::UniformSource<Real>>
     [[nodiscard]] solvers::scalar::StepResult<Real> solve_steady(
-        const FlowSolver& flow_solver, const Boundary& boundary,
+        const Boundary& boundary,
         const Conductivity& conductivity, const Source& source = {}) {
-        const ScaledFaceMassFlux<decltype(flow_solver.mass_flux()), Real> flux{flow_solver.mass_flux(), cp_};
-        return solver_.solve_steady(boundary, flux, transport::IsotropicDiffusion{conductivity}, source,
+        return solver_.solve_steady(boundary, flux_, transport::IsotropicDiffusion{conductivity}, source,
                                     transport::incompressible::TemperatureBoundaryInflow{});
     }
 
-    /// @brief Advances the transient energy equation one fixed step using `flow_solver`'s latest mass flux.
-    /// @tparam FlowSolver Instantiation of `SimpleSolver`.
+    /// @brief Advances the transient energy equation one fixed step using the latest mass flux.
     /// @tparam Boundary Finalized scalar boundary manager or `temperature_boundary_view`.
     /// @tparam Conductivity Face thermal conductivity provider (`lambda >= 0`).
     /// @tparam Source Device-callable volumetric heat-source density provider (`q'''`).
-    /// @param flow_solver Flow solver whose `mass_flux()` supplies the step's convective field.
     /// @param boundary Scalar temperature conditions for diffusion and incoming convection.
     /// @param conductivity Thermal conductivity provider wrapped in `transport::IsotropicDiffusion`.
     /// @param source Volumetric heat-source density provider (defaults to zero).
     /// @return Accepted time and linear iteration counts from `solvers::scalar::Solver`.
-    template<class FlowSolver, class Boundary, class Conductivity,
+    template<class Boundary, class Conductivity,
              class Source = transport::balance::UniformSource<Real>>
     [[nodiscard]] solvers::scalar::StepResult<Real> advance(
-        const FlowSolver& flow_solver, const Boundary& boundary,
+        const Boundary& boundary,
         const Conductivity& conductivity, const Source& source = {}) {
-        const ScaledFaceMassFlux<decltype(flow_solver.mass_flux()), Real> flux{flow_solver.mass_flux(), cp_};
         const transport::transient::DensityVolumeMass<decltype(volumes_), Real> mass{volumes_, rho_ * cp_};
-        return solver_.advance(boundary, flux, transport::IsotropicDiffusion{conductivity}, mass, source,
+        return solver_.advance(boundary, flux_, transport::IsotropicDiffusion{conductivity}, mass, source,
                                transport::incompressible::TemperatureBoundaryInflow{});
     }
 
@@ -145,6 +146,7 @@ private:
     Real cp_;                                           ///< Constant positive specific heat capacity `c_p`.
     Real rho_;                                          ///< Constant positive density `rho` shared with the flow solver.
     Kokkos::View<const GeometryReal*, Space> volumes_;  ///< Borrowed cell volume view used for `rho * c_p * V_P`.
+    ScaledFaceMassFlux<typename MassFlux::view_type, Real> flux_; ///< Reads the shared flux without copying face data.
     scalar_solver_type solver_;                         ///< Reused scalar transport solver for temperature.
 
     /// @brief Validates heat capacity, quadrature mode, and MPI tag separation from `flow_options`.

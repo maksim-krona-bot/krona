@@ -70,5 +70,6 @@ preconditioner_update_every = 1                         # Refresh the preconditi
 
 # Omit directory to disable output. --outdir can set the directory for a run.
 # [flow.output]
+# gradients = false                                       # Save Cartesian derivatives on cells and boundary faces.
 # directory = "out/vtk"
 # every = 0                                             # Accepted steps between snapshots. Zero writes only the final field.

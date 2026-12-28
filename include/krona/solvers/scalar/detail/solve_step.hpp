@@ -1,5 +1,7 @@
 #pragma once
 
+#include <krona/solvers/detail/field_update.hpp>
+
 #include <krona/boundary/scalar/fill.hpp>
 #include <krona/numerics/gradient/correction.hpp>
 #include <krona/solvers/scalar/detail/reconstruction.hpp>
@@ -30,7 +32,7 @@ void Solver<Exec, Real, Storage, Layout>::assemble_base_system(const Boundary& b
     sources_.add_async(target.rhs, status_, source);
 
     (void)status_.check();
-    if (derivative_halo_) Kokkos::deep_copy(exec_, base_rhs_, target.rhs);
+    if (options_.deferred()) Kokkos::deep_copy(exec_, base_rhs_, target.rhs);
     matrix_.commit();
     rhs_.commit();
 }
@@ -40,55 +42,61 @@ template<class Boundary, class Flux, class Law>
 StepResult<Real> Solver<Exec, Real, Storage, Layout>::solve_updates(const Boundary& boundary, const Flux& flux,
                                                                     const Law& law, Real time) {
     StepResult<Real> result{time, {}};
-    if (!derivative_halo_) {
-        result.linear_iterations.push_back(solve_linear_update(Real{1}));
-        return result;
-    }
+    const auto correction = gr::GradientCorrection{gr::cell_gradients(gradients_)};
 
-    result.linear_iterations.reserve(static_cast<std::size_t>(options_.outer.iterations));
-    const auto relaxation = static_cast<Real>(options_.outer.relaxation);
-    using Correction = decltype(gr::GradientCorrection{gr::cell_gradients(gradients_->view())});
-    const auto correction = gradients_ ? Correction{gr::cell_gradients(gradients_->view())} : Correction{};
-    status_.begin_async();
-
-    const auto run = [&](const auto& add_convection, const auto& prepare_limiters) {
-        for (int outer = 0; outer < options_.outer.iterations; ++outer) {
-            prepare_fields(boundary, law, correction, time, prepare_limiters);
-            assemble_corrected_rhs(boundary, law, correction, time, add_convection);
-            result.linear_iterations.push_back(solve_linear_update(relaxation));
-        }
+    const auto finish = [&](const auto& flux_law) {
+        status_.begin_async();
+        solvers::detail::update_fields(field_halo_, derivative_halo_, [&] {
+            compute_gradient(boundary, flux_law, time);
+        }, [&] {
+            bc::fill_gradient_async(boundary, field_.component(0), gradients_, status_, flux_law, time);
+        });
+        (void)status_.check();
     };
-    if (stencil_)
-        with_convection_correction(boundary, flux, time, run);
-    else
-        run([](const auto&) {}, [] {});
 
-    (void)status_.check();
+    if (!options_.deferred()) {
+        result.linear_iterations.push_back(solve_linear_update(Real{1}));
+    } else {
+        result.linear_iterations.reserve(static_cast<std::size_t>(options_.outer.iterations));
+        const auto relaxation = static_cast<Real>(options_.outer.relaxation);
+        status_.begin_async();
+
+        const auto run = [&](const auto& add_convection, const auto& prepare_limiters) {
+            for (int outer = 0; outer < options_.outer.iterations; ++outer) {
+                field_halo_.exchange();
+                if (diffusion_) compute_gradient(boundary, law, time);
+                else compute_gradient(boundary, bc::NoFluxLaw{}, time);
+                if (quadratic_) quadratic_->fit_async(exec_, fields::pack(field_));
+                if (cell_stencil_ && options_.nonorthogonal_correction)
+                    bc::fill_component_async(boundary, field_.component(0), status_, law, correction, time);
+                prepare_limiters();
+                derivative_halo_.exchange();
+                assemble_corrected_rhs(boundary, law, correction, time, add_convection);
+                result.linear_iterations.push_back(solve_linear_update(relaxation));
+            }
+        };
+        if (stencil_)
+            with_convection_correction(boundary, flux, time, run);
+        else
+            run([](const auto&) {}, [] {});
+
+        (void)status_.check();
+    }
+    if (diffusion_) finish(law);
+    else finish(bc::NoFluxLaw{});
     return result;
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-template<class Boundary, class Law, class Correction, class PrepareLimiters>
-void Solver<Exec, Real, Storage, Layout>::prepare_fields(const Boundary& boundary, const Law& law,
-                                                         const Correction& correction, Real time,
-                                                         const PrepareLimiters& prepare_limiters) {
-    field_halo_.exchange();
-    const auto fill_boundary = [&](const auto& boundary_correction) {
-        if (diffusion_)
-            bc::fill_component_async(boundary, field_.component(0), status_, law, boundary_correction, time);
-        else
-            bc::fill_component_async(boundary, field_.component(0), status_, bc::NoFluxLaw{}, boundary_correction, time);
-    };
-
+template<class Boundary, class Law>
+void Solver<Exec, Real, Storage, Layout>::compute_gradient(const Boundary& boundary, const Law& law, Real time) {
     // Corrected diffusion starts from the previous gradient, or zero on a fresh solver.
-    if (options_.nonorthogonal_correction) fill_boundary(correction);
-    else if (gradient_ || cell_stencil_) fill_boundary(gr::NoCorrection{});
-
-    if (gradient_) gradient_->apply_async(field_, gradients_->view());
-    if (quadratic_) quadratic_->fit_async(exec_, fields::pack(field_));
-    if (cell_stencil_ && options_.nonorthogonal_correction) fill_boundary(correction);
-    prepare_limiters();
-    derivative_halo_->exchange();
+    if (options_.nonorthogonal_correction)
+        bc::fill_component_async(boundary, field_.component(0), status_, law,
+                                 gr::GradientCorrection{gr::cell_gradients(gradients_)}, time);
+    else
+        bc::fill_component_async(boundary, field_.component(0), status_, law, gr::NoCorrection{}, time);
+    gradient_.apply_async(field_, gradients_);
 }
 
 template<class Exec, class Real, class Storage, class Layout>
@@ -107,7 +115,7 @@ void Solver<Exec, Real, Storage, Layout>::assemble_corrected_rhs(const Boundary&
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class Flux, class Visit>
 void Solver<Exec, Real, Storage, Layout>::with_convection_correction(const Boundary& boundary, const Flux& flux,
-                                                                    Real time, const Visit& visit) {
+                                                                     Real time, const Visit& visit) {
     const auto values = fields::pack(field_);
     const auto factors = fields::pack(factors_->view());
     const auto limit = options_.reconstruction.cell_limiter;
@@ -139,7 +147,7 @@ void Solver<Exec, Real, Storage, Layout>::with_convection_correction(const Bound
             const auto trace = rec::Trace{rec::PointSides{}, quadratic_->formula()};
             with_traces(trace, trace);
         } else {
-            const auto gradients = rec::gradient_pack(gradients_->view());
+            const auto gradients = rec::gradient_pack(gradients_);
             const auto boundary_trace = rec::Trace{rec::PointSides{}, rec::Linear{gradients}};
             detail::with_reconstruction<Real>(options_.reconstruction, gradients,
                 [&](auto inner) { with_traces(inner, boundary_trace); });

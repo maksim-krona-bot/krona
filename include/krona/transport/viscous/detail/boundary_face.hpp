@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/boundary/gradient.hpp>
 #include <krona/boundary/physical/evaluate.hpp>
 #include <krona/math/matrix3.hpp>
 #include <krona/transport/viscous/heat_flux.hpp>
@@ -53,7 +54,7 @@ struct TrialErrors {
 /// @return Adjusted face gradient vector.
 template<class R>
 KOKKOS_INLINE_FUNCTION Vector<R> wall_gradient(Vector<R> gradient, Vector<R> n, R derivative) {
-    return gradient + n * ((derivative - gradient.dot(n)) / n.norm2());
+    return krona::boundary::face_gradient(gradient, n, derivative);
 }
 
 /// @brief Attempts to build viscous boundary face data for one reconstruction order.

@@ -264,6 +264,26 @@ void wall_layout(const Exec& exec) {
             equal(hu(i, j), Real{-777}, "Trailing velocity untouched");
     }
     status.check();
+
+    // Reuse the accepted traces. No heat law or condition evaluation is needed in this pass.
+    krona::fields::FieldStorage<Real, 3, Exec, Layout> grad_t(
+        "grad_t", 11, krona::fields::FieldLocation::Custom, exec);
+    grad_t.fill_async(exec, Real{0});
+    Kokkos::deep_copy(exec, grad_t.view().component(1), Real{4});
+    status.begin_async();
+    manager.apply_gradient_async(T.view().as_const(), grad_t.view(), status);
+    status.check();
+    const auto gt = host_snapshot(exec, grad_t.view().kokkos_view());
+    const auto unchanged = host_snapshot(exec, fields.temperature);
+    for (std::size_t i = 0; i < 11; ++i) {
+        equal(unchanged(i), ht(i), "Gradient evaluation preserved all temperature values");
+        equal(gt(i, 1), Real{4}, "Tangential derivative preserved");
+        equal(gt(i, 2), Real{0}, "Second tangential derivative preserved");
+        if (i < 3 || i >= 9) equal(gt(i, 0), Real{0}, "Cell, ghost and trailing derivatives preserved");
+    }
+    close(gt(3, 0), Real{49}, "Isothermal gradient includes the tangential correction");
+    close(gt(4, 0), Real{0}, "Adiabatic wall has zero normal derivative");
+    close(gt(8, 0), Real{-5}, "Heat-flux wall gradient agrees with the applied law");
 }
 
 /// @brief Exercises representative physical conditions with both SoA and AoS fields.

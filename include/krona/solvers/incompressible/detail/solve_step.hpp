@@ -1,5 +1,7 @@
 #pragma once
 
+#include <krona/solvers/detail/field_update.hpp>
+
 #include <krona/mpi/collectives.hpp>
 #include <krona/solvers/detail/delta_update.hpp>
 #include <krona/solvers/incompressible/detail/solver_declaration.hpp>
@@ -50,12 +52,12 @@ double SimpleSolver<Exec, Real, Storage, Layout>::global_l2(View view, const cha
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-double SimpleSolver<Exec, Real, Storage, Layout>::global_boundary_sum(ConstStorageView flux) const {
+double SimpleSolver<Exec, Real, Storage, Layout>::global_boundary_sum(ConstFluxView flux) const {
     AccumulationReal local = AccumulationReal{0};
     if (mesh_.sizes.n_faces > mesh_.sizes.n_inner_faces) {
         Kokkos::parallel_reduce("incompressible_solver/boundary_mass_sum",
             LocalPolicy(exec_, mesh_.sizes.n_inner_faces, mesh_.sizes.n_faces),
-            detail::SumRangeKernel<ConstStorageView>{flux}, local);
+            detail::SumRangeKernel<ConstFluxView>{flux}, local);
     }
     const AccumulationReal global = mpi::allreduce<mpi::Reduction::sum>(comm_, local);
     mpi::require(std::isfinite(global), "Incompressible solver: nonfinite boundary mass imbalance");
@@ -101,18 +103,18 @@ void SimpleSolver<Exec, Real, Storage, Layout>::initialize_history(const Boundar
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class PressureBoundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(
-    const Boundary& boundary, const PressureBoundary& pressure_boundary, Real time, bool refresh_twice) {
+void SimpleSolver<Exec, Real, Storage, Layout>::fill_pressure_samples(
+    const Boundary& boundary, const PressureBoundary& pressure_boundary, Real time, bool corrected) {
     constexpr bool use_default =
         std::is_same_v<std::remove_cvref_t<PressureBoundary>, detail::DefaultPressureBoundary>;
-    const auto update = [&](auto correction) {
+    const auto fill = [&](auto correction) {
         status_.begin_async();
         if constexpr (use_default) {
             const auto p_bc = inc::pressure_boundary_view(boundary);
             inc::fill_pressure_boundary_async(p_bc, pressure_.component(0), status_, correction, time);
             if (options_.extrapolate_inlet_pressure) {
                 inc::extrapolate_inlet_pressure_async(
-                    boundary, pressure_.component(0), gr::cell_gradients(grad_p_.view()), status_, time);
+                    boundary, pressure_.component(0), gr::cell_gradients(grad_p_), status_, time);
             }
         } else {
             using PBReal = inc::detail::scalar_boundary_real_t<std::remove_cvref_t<PressureBoundary>>;
@@ -121,50 +123,57 @@ void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(
             inc::fill_pressure_boundary_async(pressure_boundary, pressure_.component(0), status_, correction, time);
         }
         (void)status_.check();
-        pressure_gradient_.apply_async(pressure_, grad_p_.view());
+    };
+    if (corrected) fill(gr::GradientCorrection{gr::cell_gradients(grad_p_)});
+    else fill(gr::NoCorrection{});
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary, class PressureBoundary>
+void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(
+    const Boundary& boundary, const PressureBoundary& pressure_boundary, Real time, bool refresh_twice) {
+    constexpr bool use_default =
+        std::is_same_v<std::remove_cvref_t<PressureBoundary>, detail::DefaultPressureBoundary>;
+    const auto update = [&] {
+        fill_pressure_samples(boundary, pressure_boundary, time, options_.nonorthogonal_correction);
+        gradient_.apply_async(pressure_, grad_p_);
         grad_p_halo_.exchange();
     };
     pressure_halo_.exchange();
-    if (options_.nonorthogonal_correction) {
-        update(gr::GradientCorrection{gr::cell_gradients(grad_p_.view())});
-        if (refresh_twice) update(gr::GradientCorrection{gr::cell_gradients(grad_p_.view())});
-    } else {
-        update(gr::NoCorrection{});
-        if (refresh_twice && use_default && options_.extrapolate_inlet_pressure) update(gr::NoCorrection{});
-    }
+    update();
+    if (refresh_twice && (options_.nonorthogonal_correction || (use_default && options_.extrapolate_inlet_pressure)))
+        update();
 }
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::prepare_velocity_derivatives(const Boundary& boundary, Real time) {
-    if (!vel_deriv_halo_) return;
-    const auto fill_boundary = [&](auto correction) {
+void SimpleSolver<Exec, Real, Storage, Layout>::fill_velocity_samples(
+    const Boundary& boundary, Real time, bool corrected) {
+    const auto fill = [&](auto correction) {
         status_.begin_async();
         inc::fill_velocity_boundary_async(
             boundary, velocity_.component(0), velocity_.component(1), velocity_.component(2),
             status_, correction, time);
         (void)status_.check();
     };
-    // Only gradients and cell limiters read extended velocity boundary slots; quadratic fits use real cells only.
-    if (velocity_gradient_ || cell_stencil_) {
-        if (options_.nonorthogonal_correction && grad_u_) {
-            const auto gu = gr::cell_gradients(grad_u_->view(), 0);
-            const auto gv = gr::cell_gradients(grad_u_->view(), 1);
-            const auto gw = gr::cell_gradients(grad_u_->view(), 2);
-            fill_boundary(bp::make_velocity_correction(gu, gv, gw));
-        } else {
-            fill_boundary(bp::ZeroVelocityIncrement{});
-        }
+    if (corrected) {
+        const auto gu = gr::cell_gradients(grad_u_, 0);
+        const auto gv = gr::cell_gradients(grad_u_, 1);
+        const auto gw = gr::cell_gradients(grad_u_, 2);
+        fill(bp::make_velocity_correction(gu, gv, gw));
+    } else {
+        fill(bp::ZeroVelocityIncrement{});
     }
-    if (velocity_gradient_) velocity_gradient_->apply_async(velocity_, grad_u_->view());
+}
+
+template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary>
+void SimpleSolver<Exec, Real, Storage, Layout>::prepare_velocity_derivatives(const Boundary& boundary, Real time) {
+    fill_velocity_samples(boundary, time, options_.nonorthogonal_correction);
+    gradient_.apply_async(velocity_, grad_u_);
     if (quadratic_) quadratic_->fit_async(exec_, fields::pack(velocity_));
-    if (cell_stencil_ && options_.nonorthogonal_correction && grad_u_) {
-        const auto gu = gr::cell_gradients(grad_u_->view(), 0);
-        const auto gv = gr::cell_gradients(grad_u_->view(), 1);
-        const auto gw = gr::cell_gradients(grad_u_->view(), 2);
-        fill_boundary(bp::make_velocity_correction(gu, gv, gw));
-    }
-    if (!stencil_) vel_deriv_halo_->exchange();
+    if (cell_stencil_ && options_.nonorthogonal_correction) fill_velocity_samples(boundary, time, true);
+    if (!stencil_) vel_deriv_halo_.exchange();
 }
 
 template<class Exec, class Real, class Storage, class Layout>
@@ -182,7 +191,6 @@ void SimpleSolver<Exec, Real, Storage, Layout>::snapshot_previous_iterate() {
 
 template<class Exec, class Real, class Storage, class Layout>
 void SimpleSolver<Exec, Real, Storage, Layout>::accept_current_step() {
-    velocity_halo_.exchange();
     const std::size_t slot = (hist_size_ == 0 || hist_capacity_ == 1) ? 0 : (1 - hist_latest_);
     if (cells_ > 0) {
         const auto dst = u_hist_[slot]->view();
@@ -203,7 +211,7 @@ template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class Visit>
 void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residual(
     const Boundary& boundary, Real time, const Visit& visit) {
-    const auto flux = cv::FaceMassFlux<StorageView>{mass_flux_};
+    const auto flux = cv::FaceMassFlux<ConstFluxView>{mass_flux_};
     const transport::UniformCoefficient<Real> rho_face{rho_};
     if (!convection_) {
         visit([](std::size_t, auto) {});
@@ -231,7 +239,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residua
             rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors,
                 rec::Venkatakrishnan{rec::ConstantRegularization<Real>{eps}});
         }
-        vel_deriv_halo_->exchange();
+        vel_deriv_halo_.exchange();
         const auto limited = rec::limited(traces, factors);
         visit([&](std::size_t c, auto r_c) {
             const auto recon = cv::make_reconstruction(limited, values, c);
@@ -244,7 +252,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residua
         const auto trace = rec::Trace{rec::PointSides{}, quadratic_->formula()};
         with_traces(trace, trace);
     } else {
-        const auto gradients = rec::gradient_pack(grad_u_->view());
+        const auto gradients = rec::gradient_pack(grad_u_);
         const auto boundary_trace = rec::Trace{rec::PointSides{}, rec::Linear{gradients}};
         solvers::scalar::detail::with_reconstruction<Real>(options_.reconstruction, gradients,
             [&](auto inner) { with_traces(inner, boundary_trace); });
@@ -430,7 +438,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
         if (pass == 0) apply_post_solve(gr::NoCorrection{});
         else apply_post_solve(gr::GradientCorrection{grad_pp_reader});
 
-        pressure_gradient_.apply_async(p_prime_.view(), grad_p_prime_.view());
+        gradient_.apply_async(p_prime_.view(), grad_p_prime_.view());
         if (!last_pass) grad_p_prime_halo_.exchange();
     }
     record.pressure_linear_iterations = total_p_iters;
@@ -505,9 +513,9 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
         const inc::MomentumSystemView<StorageView, decltype(rx), decltype(ry), decltype(rz),
                                       detail::MomentumBoundaryScratchEntries<Space>>
             bc_scratch{bc_diag_, rx, ry, rz, {inc::IdentityDiagonal<Space>{owned_}}};
-        const cv::FaceMassFlux<StorageView> flux{mass_flux_};
+        const cv::FaceMassFlux<ConstFluxView> flux{mass_flux_};
         const detail::VelocityReader<decltype(ux), decltype(uy), decltype(uz), Real> prev_u{ux, uy, uz};
-        const auto grad_p_reader = gr::cell_gradients(grad_p_.view());
+        const auto grad_p_reader = gr::cell_gradients(grad_p_);
 
         status_.begin_async();
         add_time(mom_mat, fields::pack(velocity_), fields::pack(rx, ry, rz), status_);
@@ -518,10 +526,10 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
             inc::add_momentum_boundary_async(bc_scratch, boundary, status_, viscosity, prev_u,
                                              inc::flux_normal_speed(flux, rho_face), vel_corr, time);
         };
-        if (options_.nonorthogonal_correction && grad_u_) {
-            const auto gu = gr::cell_gradients(grad_u_->view(), 0);
-            const auto gv = gr::cell_gradients(grad_u_->view(), 1);
-            const auto gw = gr::cell_gradients(grad_u_->view(), 2);
+        if (options_.nonorthogonal_correction) {
+            const auto gu = gr::cell_gradients(grad_u_, 0);
+            const auto gv = gr::cell_gradients(grad_u_, 1);
+            const auto gw = gr::cell_gradients(grad_u_, 2);
             add_momentum_rhs(bp::make_velocity_correction(gu, gv, gw));
         } else {
             add_momentum_rhs(bp::ZeroVelocityIncrement{});
@@ -531,8 +539,8 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
             for (std::size_t c = 0; c < 3; ++c) {
                 auto r_c = r_view.component(static_cast<int>(c));
                 add_conv(c, r_c);
-                if (options_.nonorthogonal_correction && grad_u_) {
-                    const auto g_c = gr::cell_gradients(grad_u_->view(), static_cast<int>(c));
+                if (options_.nonorthogonal_correction) {
+                    const auto g_c = gr::cell_gradients(grad_u_, static_cast<int>(c));
                     mom_diffusion_.add_inner_residual_async(
                         velocity_.component(static_cast<int>(c)), r_c, status_, {}, mu_law,
                         gr::GradientCorrection{g_c}, time);
@@ -546,9 +554,9 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
 
         inc::add_pressure_source_async(sources_, rx, ry, rz, grad_p_reader, status_);
         if (options_.transpose_viscous) {
-            const auto gu = gr::cell_gradients(grad_u_->view(), 0);
-            const auto gv = gr::cell_gradients(grad_u_->view(), 1);
-            const auto gw = gr::cell_gradients(grad_u_->view(), 2);
+            const auto gu = gr::cell_gradients(grad_u_, 0);
+            const auto gv = gr::cell_gradients(grad_u_, 1);
+            const auto gw = gr::cell_gradients(grad_u_, 2);
             inc::add_transpose_viscous_async<Real, inc::TransposeViscous>(
                 mesh_, connectivity_, geometry_, boundary, rx, ry, rz, gu, gv, gw,
                 viscosity, status_, bulk_visc, time, inc::TransposeViscous{});
@@ -590,10 +598,10 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
                 run_rhie_chow(inc::NoRelaxationLag{}, vel_corr);
             }
         };
-        if (options_.nonorthogonal_correction && grad_u_) {
-            const auto gu = gr::cell_gradients(grad_u_->view(), 0);
-            const auto gv = gr::cell_gradients(grad_u_->view(), 1);
-            const auto gw = gr::cell_gradients(grad_u_->view(), 2);
+        if (options_.nonorthogonal_correction) {
+            const auto gu = gr::cell_gradients(grad_u_, 0);
+            const auto gv = gr::cell_gradients(grad_u_, 1);
+            const auto gw = gr::cell_gradients(grad_u_, 2);
             run_rc(bp::make_velocity_correction(gu, gv, gw));
         } else {
             run_rc(bp::ZeroVelocityIncrement{});
@@ -624,6 +632,19 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
             break;
         }
     }
+    // The pressure correction has changed both primary fields. Keep its conservative face flux intact.
+    solvers::detail::update_fields(pressure_halo_, grad_p_halo_, [&] {
+        fill_pressure_samples(boundary, pressure_boundary, time, options_.nonorthogonal_correction);
+        gradient_.apply_async(pressure_, grad_p_);
+    }, [&] { fill_pressure_samples(boundary, pressure_boundary, time, true); });
+    solvers::detail::update_fields(velocity_halo_, vel_deriv_halo_, [&] {
+        fill_velocity_samples(boundary, time, options_.nonorthogonal_correction);
+        gradient_.apply_async(velocity_, grad_u_);
+    }, [&] { fill_velocity_samples(boundary, time, true); });
+    status_.begin_async();
+    boundary.template apply_gradient_async<inc::DiagnosticGroup, inc::detail::AssemblyFlag::BadBoundary>(
+        fields::pack(velocity_, pressure_), fields::pack(grad_u_, grad_p_), status_);
+    (void)status_.check();
     exec_.fence("Incompressible solver: SIMPLE loop complete");
     return result;
 }
@@ -641,7 +662,7 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(
     }
 
     const transport::UniformCoefficient<Real> rho_face{rho_};
-    const auto grad_p_reader = gr::cell_gradients(grad_p_.view());
+    const auto grad_p_reader = gr::cell_gradients(grad_p_);
     return run_simple_loop(
         boundary, viscosity, body_force, pressure_boundary, Real{0},
         [](const auto&, const auto&, const auto&, auto&) {},
@@ -665,7 +686,7 @@ StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(
     const Real dt = static_cast<Real>(options_.time_step);
     const MassProvider mass_new{mesh_.geometry.cell_volume, rho_};
     const transport::UniformCoefficient<Real> rho_face{rho_};
-    const auto grad_p_reader = gr::cell_gradients(grad_p_.view());
+    const auto grad_p_reader = gr::cell_gradients(grad_p_);
     const bool use_bdf2 = (options_.time_scheme == ts::TimeScheme::Bdf2 && hist_size_ == 2);
     const ts::TimeScheme active_scheme = use_bdf2 ? ts::TimeScheme::Bdf2 : ts::TimeScheme::BackwardEuler;
 

@@ -13,6 +13,7 @@
 #include <krona/transport/balance/providers.hpp>
 
 #include "../field_snapshot.hpp"
+#include "../snapshot_writer.hpp"
 #include "../krona.hpp"
 
 #include <array>
@@ -59,17 +60,6 @@ linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
     return options;
 }
 
-/// @brief Stages the numerical field on the host and writes its owned values.
-template<class Field>
-void write_solution(std::string_view name, Field owned_field, field_io::Step step,
-                    const std::filesystem::path& output_path,
-                    const io::solver_mesh::BlockLayout& block, mpi::CommView comm) {
-    const auto values = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, owned_field);
-    const std::span<const typename Field::non_const_value_type> solution{values.data(), values.extent(0)};
-    const std::array output{field_io::WriteField{name, field_io::Location::OwnedCells, 1, solution}};
-    field_io::export_fields_hdf5(output_path, block, comm, step, output);
-}
-
 int solve(const Options& options, mpi::CommView comm) {
     const auto start = Clock::now();
     const bool verbose = comm.rank() == 0 && options.verbosity != Verbosity::quiet;
@@ -79,7 +69,6 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto bc_config = bc::read_config(options.boundary, options.field, comm);
     
     const bool steady = config.time_scheme == ts::TimeScheme::Steady;
-    const bool gradients_needed = config.needs_gradients();
 
     const auto output_directory = options.output_directory.empty()
         ? config.output.directory : std::filesystem::path{options.output_directory};
@@ -114,14 +103,12 @@ int solve(const Options& options, mpi::CommView comm) {
     // Attach only the additional face metrics used by the selected operators.
     using mesh::AuxConnType;
     using mesh::AuxGeomType;
-    auto geometry_mask = AuxGeomType::None;
+    auto geometry_mask = grad::requirements(config.gradient).geometry;
     if (config.diffusion_enabled)
         geometry_mask = geometry_mask | AuxGeomType::FaceNormalDistance | AuxGeomType::FaceAreaOverNormalDistance;
     if (config.nonorthogonal_correction)
         geometry_mask = geometry_mask | AuxGeomType::FaceInterpolationWeights | AuxGeomType::FaceNonOrthogonalityVector;
-    if (gradients_needed) 
-        geometry_mask = geometry_mask | grad::requirements(config.gradient).geometry;
-    
+
     const auto host_conn = mesh::host::build_aux_connectivity(host, AuxConnType::CellFaces);
     const auto host_geom = mesh::host::build_aux_geometry(host, geometry_mask);
     const mesh::device::MeshStorage device(host, {}, exec);
@@ -129,7 +116,6 @@ int solve(const Options& options, mpi::CommView comm) {
     const mesh::device::AuxGeometryStorage geometry(host_geom, exec);
     const auto m = device.view();
     const std::size_t owned = static_cast<std::size_t>(m.sizes.n_own);
-    const std::size_t cells = static_cast<std::size_t>(m.sizes.n_cells);
 
     const boundary::BoundaryLayout<Exec, Real> layout(host, m, exec);
     bc::TabulatedManager<Exec, Real> boundary(layout);
@@ -140,10 +126,12 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto flux = make_mass_flux(exec, config.velocity, density, boundary.catalog(),
                                     m.sizes.n_inner_faces, m.sizes.n_faces);
 
-    const auto field_size = config.needs_boundary_samples() ? boundary.required_field_size() : cells;
-    const auto location = config.needs_boundary_samples() ? fields::FieldLocation::CellExtnd : fields::FieldLocation::Cell;
-    fields::FieldStorage<StorageReal, 1, Exec> phi(config.field, field_size, location, exec);
-    
+    fields::FieldStorage<StorageReal, 1, Exec> phi(
+        config.field, boundary.required_field_size(), fields::FieldLocation::CellExtnd, exec);
+    const auto gradient_name = config.field + "_gradient";
+    fields::FieldStorage<StorageReal, 3, Exec> gradient(
+        gradient_name, boundary.required_field_size(), fields::FieldLocation::CellExtnd, exec);
+
     const auto q = phi.view().component(0);
     const auto q_owned = Kokkos::subview(q, std::pair<std::size_t, std::size_t>{0, owned});
 
@@ -178,7 +166,7 @@ int solve(const Options& options, mpi::CommView comm) {
     solver_config.linear = solver_options(config.linear);
 
     scalar_solver::Solver<Exec, Real> solver(host, m, connectivity.view(), geometry.view(),
-                                           device.halo_plan(), phi.view(), solver_config, comm, exec);
+                                           device.halo_plan(), phi.view(), gradient.view(), solver_config, comm, exec);
     if (config.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
         auto counts = solver.quadratic_degree_counts();
         for (auto& count : counts) count = mpi::allreduce<mpi::Reduction::sum>(comm, count);
@@ -198,6 +186,12 @@ int solve(const Options& options, mpi::CommView comm) {
         time = static_cast<Real>(initial_step.time);
         solver.initialize_history(mass, time);
     }
+    SnapshotWriter snapshot(exec, block);
+    if (write_output) {
+        snapshot.add_field(config.field, phi.view());
+        if (config.output.gradients) snapshot.add_field(gradient_name, gradient.view());
+    }
+
     const bool periodic = !steady && config.output.every > 0;
     const double dt = steady ? 0 : static_cast<double>(static_cast<Real>(config.time_step));
     for (int step = 0; step < steps; ++step) {
@@ -220,7 +214,7 @@ int solve(const Options& options, mpi::CommView comm) {
         if (write) {
             const auto name = periodic ? "step_" + std::to_string(accepted) + ".h5" : "scalar.h5";
             const field_io::Step saved{steady ? 0 : accepted, static_cast<double>(time), dt};
-            write_solution(config.field, q_owned, saved, output_directory / name, block, comm);
+            snapshot.write(output_directory / name, saved, comm);
         }
     }
 

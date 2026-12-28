@@ -4,6 +4,41 @@ A field snapshot stores named arrays for one decomposed KRONA mesh. Keep the mes
 
 Link `krona::mesh_io` for the mesh reader and `krona::solver_fields` for field I/O. The overload of `import_mesh_hdf5` that returns a `BlockLayout` requires a mesh with a decomposition ID. Earlier v2 meshes can still be loaded through the two-argument mesh reader. To create field snapshots for such a case, export the mesh with the current writer.
 
+## Application snapshots
+
+The three solver applications write the same field names in `/fields/owned_cells` and `/fields/boundary_faces`. Each row holds one cell or one boundary face. Velocity components follow Cartesian order. MPI ghosts are omitted.
+
+| Application | Fields in each group |
+| --- | --- |
+| `krona_scalar_transport` | The selected scalar, usually `phi`. |
+| `krona_compressible_solver` | `pressure`, `velocity`, `temperature`. For the perfect gas, compute density as `pressure / (gas_constant * temperature)` using the configured specific gas constant. |
+| `krona_incompressible_solver` | `pressure`, `velocity`, and `temperature` when the energy equation is active. |
+
+Set `gradients = true` in `[flow.output]` or `[scalars.<name>.output]` to include derivatives in both groups. The default is false. Append `_gradient` to the corresponding field name. A scalar has three columns in x, y, z order. Velocity has nine columns ordered by component first, then derivative axis, from du/dx through dw/dz. Gradient computation runs regardless of this setting.
+
+Each solver completes the accepted fields at the physical step time. Saving reads those fields without evaluating conditions, recomputing gradients or changing the next iteration. The values represent samples at boundary face centres. The numerical flux and its quadrature states are separate quantities. In particular, a velocity sample does not encode the corrected SIMPLE mass flux.
+
+For restart the applications read owned values from `owned_cells` or the owned prefix of each block in `cells`. They rebuild boundary values using the active boundary configuration. A snapshot without boundary fields can also supply the initial state.
+
+## Reusing application output buffers
+
+Create one `krona::apps::SnapshotWriter` per mesh and register the fields before the time loop. Each call to `write` reads the current values at the registered addresses. The writer copies field names and borrows field storage. Keep the storage alive and update it in place. Create a new writer if the mesh or field addresses change.
+
+```cpp
+krona::apps::SnapshotWriter snapshot(exec, block);
+snapshot.add_field("pressure", pressure.view());
+snapshot.add_field("velocity", velocity.view());
+
+for (const auto& step : steps) {
+    advance(step);
+    if (save(step)) snapshot.write(path_for(step), step, comm);
+}
+```
+
+Registration allocates the host buffers needed by HDF5. A contiguous host scalar is read directly. Other host fields are packed into their output buffers. With separate device memory, contiguous scalars copy directly to the host. Strided and multi-component fields share one device buffer that grows during registration to fit the largest owned or boundary slice. The execution instance orders each copy before the next use of this buffer. The writer waits once before collective I/O.
+
+The applications skip field registration when output is disabled. For a single snapshot or a different selection of fields, a local writer can register the desired fields and write once. The same storage lifetime rules apply. Reusing the writer avoids new field buffers during output. File creation and HDF5 metadata can still allocate memory.
+
 ## Host buffers
 
 Each field has a name, location, component count and a typed host span. The supported element types are `float`, `double` and signed or unsigned 32-bit and 64-bit integers. Arrange multi-component fields with all components of one row contiguous. Read buffers match the saved element type, component count and local row count.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <krona/boundary/detail/config_binding.hpp>
+#include <krona/boundary/fill_gradient.hpp>
 #include <krona/boundary/patch_manager.hpp>
 #include <krona/numerics/gradient/validation.hpp>
 #include <krona/boundary/physical/config.hpp>
@@ -174,6 +175,23 @@ public:
         validate_inputs<Law>(correction);
         const auto flags = status.template device_flags<DiagnosticGroup>(this->execution_space());
         submit<false>(detail::Fill<Fields>{fields}, OwnerReader{fields}, flags, law, correction, time);
+    }
+
+    /// @brief Fills only the boundary gradients from resolved physical face samples.
+    /// @details Fill the face values with current tangential corrections before this call.
+    /// @tparam Group Diagnostic group registered in the calling operator's batch.
+    /// @tparam BadOutput Slot for invalid face gradients.
+    /// @tparam Values Extended field or component pack in the caller's component order.
+    /// @tparam Gradients Writable field or pack with one xyz triple per input component.
+    /// @tparam Status Open diagnostic batch on the manager's execution instance.
+    /// @param values Current cell and face values, read only.
+    /// @param gradients Extended Cartesian derivatives. Cell and ghost entries are preserved.
+    /// @param status Diagnostics checked by the caller after submission.
+    template<class Group = DiagnosticGroup, auto BadOutput = Error::Output,
+             class Values, class Gradients, class Status>
+    void apply_gradient_async(const Values& values, const Gradients& gradients, Status& status) const {
+        this->require_finalized();
+        boundary::fill_gradients_async<Group, BadOutput>(*this, values, gradients, status);
     }
 
     /// @brief Returns the model used by direct kernel consumers such as the Euler operator.

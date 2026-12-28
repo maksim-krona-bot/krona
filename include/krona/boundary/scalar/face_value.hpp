@@ -24,8 +24,8 @@ namespace krona::boundary::scalar {
 template<auto BadRelation, auto BadOutput, class Real, class Condition, class View,
          class Law, class Correction, class Flags>
 KOKKOS_INLINE_FUNCTION void fill_face_value(const FaceContext<Real>& c, const Condition& condition,
-                                           const View& field, const Law& law,
-                                           const Correction& correction, Flags flags) {
+                                            const View& field, const Law& law,
+                                            const Correction& correction, Flags flags) {
     using Value = typename View::non_const_value_type;
     Real next;
     if constexpr (is_fixed_value<Condition>) {

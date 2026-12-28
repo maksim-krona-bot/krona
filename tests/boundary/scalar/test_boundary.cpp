@@ -1,6 +1,7 @@
 #include <harness/runner.hpp>
 #include <harness/snapshot.hpp>
 
+#include <krona/boundary/fill_gradient.hpp>
 #include <krona/boundary/scalar/manager.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
@@ -379,6 +380,48 @@ void boundary_gradients_case(const Exec& exec)
                  "Boundary gradient enforces the normal derivative and preserves owner tangents/cells");
     }
     status.check();
+
+    // Exercise both production paths on the same oblique face and prescribed flux.
+    krona::fields::FieldStorage<Real, 3, Exec, Kokkos::LayoutRight> derivatives(
+        "derivatives", 7, krona::fields::FieldLocation::CellExtnd, exec);
+    const auto g = derivatives.view();
+    auto result = Kokkos::create_mirror(g.kokkos_view());
+    // A gradient-only launch must work before any scalar face slots have been filled.
+    using Field = krona::fields::FieldView<const Real, 1, Memory>;
+    const Field input{typename Field::view_type{q}};
+    for (std::size_t i = 3; i < 7; ++i)
+        for (int axis = 0; axis < 3; ++axis) hg(i, axis) = Real{-777};
+    Kokkos::deep_copy(exec, g.kokkos_view(), hg);
+    status.begin_async();
+    manager.apply_gradient_async(input, g, status, law);
+    Kokkos::deep_copy(exec, result, g.kokkos_view());
+    Kokkos::deep_copy(exec, after, q);
+    status.check();
+    for (std::size_t i = 0; i < 7; ++i) {
+        equal(after(i), hq(i), "Gradient-only evaluation modified a scalar value");
+        for (int axis = 0; axis < 3; ++axis)
+            near(result(i, axis), expected[i][axis], tolerance, "Unexpected scalar manager gradient");
+    }
+
+    constexpr Real traces[]{10, 20, 99, 7, 7, Real{97}/6, 19};
+    for (const bool from_trace : {false, true}) {
+        for (std::size_t i = 3; i < 7; ++i)
+            for (int axis = 0; axis < 3; ++axis) hg(i, axis) = Real{-777};
+        Kokkos::deep_copy(exec, g.kokkos_view(), hg);
+        status.begin_async();
+        if (from_trace)
+            bc::fill_gradients_async<scalar::DiagnosticGroup, scalar::detail::BadOutput>(manager, q, g, status);
+        else
+            scalar::fill_gradient_async(manager, q, g, status, law, Real{0});
+        Kokkos::deep_copy(exec, result, g.kokkos_view());
+        Kokkos::deep_copy(exec, after, q);
+        status.check();
+        for (std::size_t i = 0; i < 7; ++i) {
+            near(after(i), traces[i], tolerance, "Unexpected physical scalar sample");
+            for (int axis = 0; axis < 3; ++axis)
+                near(result(i, axis), expected[i][axis], tolerance, "Unexpected Cartesian derivative");
+        }
+    }
 }
 
 // Matches data/bc.toml: two owned cells, one MPI ghost and three labelled patches.

@@ -31,18 +31,6 @@ struct Options {
     transport::compressible::FaceQuadrature quadrature = 
                         transport::compressible::FaceQuadrature::Centroid;    /// Face integration rule used for the inviscid residual.                
     std::optional<TimeOptions> time;                                          ///< Physical-time controls, present for transient runs.
-
-    /// @brief Reports whether convection or viscosity needs the standalone gradient operator.
-    /// @return True for viscous fluxes or gradient-based convection reconstruction.
-    [[nodiscard]] bool needs_gradients() const noexcept {
-        return viscous_enabled || reconstruction.needs_gradients();
-    }
-
-    /// @brief Reports whether the primitive fields need boundary slots.
-    /// @return True when gradients or limiter bounds use boundary samples.
-    [[nodiscard]] bool needs_boundary_samples() const noexcept {
-        return needs_gradients() || reconstruction.cell_limiter != transport::compressible::CellLimiter::None;
-    }
 };
 
 /// @brief Local wall-clock times in seconds. Timings are zero when disabled.

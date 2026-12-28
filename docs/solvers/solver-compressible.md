@@ -15,16 +15,17 @@ Include `<krona/solvers/compressible/solver.hpp>` and link `krona::solver_compre
 
 ## 1. Ownership and inputs
 
-The solver owns the block system, the linear solver, the residual workspace, the halo exchanges and the reconstruction workspaces. The caller allocates the conservative and primitive fields and passes writable packs. `fields::pack()` can combine separate allocations in the same memory space. Keep those allocations disjoint and keep them, the mesh storage, and the partition communicator alive for the life of the solver.
+The solver owns the block system, the linear solver, the residual workspace, the halo exchanges and the reconstruction workspaces. The caller allocates the conservative fields, primitives and primitive gradients and passes writable packs. `fields::pack()` can combine separate allocations in the same memory space. Keep those allocations disjoint and keep them, the mesh storage, and the partition communicator alive for the life of the solver.
 
 | Pack | Component order | Type and extent |
 | --- | --- | --- |
 | `ConservativePack` | `rho, rho*u, rho*v, rho*w, rho*E` | `Real`, exactly the owned cells. `E` is specific total energy. |
-| `PrimitivePack` | `p, u, v, w, T` | `Storage`, owned cells followed by MPI ghosts. Append physical-face slots when `options.needs_boundary_samples()` is true. |
+| `PrimitivePack` | `p, u, v, w, T` | Extended fields in owned, ghost and boundary order. |
+| `GradientPack` | xyz derivatives of each primitive in pack order | 15 independent components with the same extended extent. |
 
 `Real` controls state and flux arithmetic. `Storage` defaults to `StorageReal`. The residual workspace uses `AccumulationReal`, and the native matrix, RHS, and linear increment use `SolverReal`.
 
-Use the host partition, its matching device mesh view, device `CellFaces` connectivity, and the mesh halo plan. Size the primitive fields using `boundary.required_field_size()` when boundary samples are needed. If `options.needs_gradients()` is true, prepare the auxiliary metrics selected by `numerics::gradient::requirements(options.gradient)`. The solver allocates the standalone gradients in owned and ghost cell order when they are needed and computes them from the current primitives before assembling the residual. Quadratic reconstruction has its own cell moments, fitting weights and derivative fields.
+Use the host partition, its matching device mesh view, device `CellFaces` connectivity, and the mesh halo plan. Use `FieldLocation::CellExtnd` and `boundary.required_field_size()` for primitives and gradients. Attach the auxiliary metrics selected by `numerics::gradient::requirements(options.gradient)`. The solver computes gradients from the current primitives for every scheme. Quadratic reconstruction has its own cell moments, fitting weights and derivative fields.
 
 Finalize a [physical boundary manager](../boundary/boundary-physical.md) for the same mesh, equation of state, and execution-space instance. Use matching halo tags on neighbouring ranks and distinct tags for exchanges that can run concurrently.
 
@@ -71,12 +72,13 @@ options.linear.preconditioner = "RELAXATION";
 using Solver = cs::Solver<Exec, Real, decltype(properties)>;
 const auto conserved = krona::fields::pack(density.view(), momentum.view(), energy.view());
 const auto primitives = krona::fields::pack(pressure.view(), velocity.view(), temperature.view());
+const auto gradients = krona::fields::pack(grad_p.view(), grad_u.view(), grad_t.view());
 
 krona::flow::initialize_from_primitive(exec, conserved, primitives, gas, KOKKOS_LAMBDA(std::size_t) {
     return krona::flow::Primitive<Real, true>{Real{100000}, {Real{0}, Real{0}, Real{0}}, Real{300}};
 });
 Solver solver(host, mesh, connectivity, geometry, halo_plan,
-              conserved, primitives, gas, properties, options, comm, exec);
+              conserved, primitives, gradients, gas, properties, options, comm, exec);
 const auto result = solver.solve_steady(boundary);
 ```
 
@@ -84,7 +86,7 @@ const auto result = solver.solve_steady(boundary);
 
 ## 4. One pseudo-time iteration
 
-1. **Prepare cell fields.** Exchange primitive ghosts and fill the boundary samples required by the gradient operator or the limiter. In viscous mode, use the first gradient to correct the boundary samples, then recompute the gradient once. For quadratic convection, fit the owned gradients and Hessians from the primitive cell fields.
+1. **Prepare cell fields.** Exchange primitive ghosts and fill the boundary samples, then compute the cell gradients. In viscous mode, use the first gradient to correct the boundary samples, then recompute the gradient once. For quadratic convection, fit the owned gradients and Hessians from the primitive cell fields.
 2. **Prepare the face reconstruction.** Select the inner and boundary traces, compute any limiter factors and exchange the active derivatives and factors. Bind the two traces to one Euler reconstruction. Each trace uses the prepared factors if its scheme reconstructs an increment. The viscous operator uses the unlimited standalone gradients.
 3. **Evaluate the residual.** Accumulate the signed Euler, viscous and physical time contributions, convert them to the linear RHS and measure its norm. On boundary faces, quadratic uses its fitted polynomial, linear and MUSCL extrapolate a linear trace, and TVD uses the owner-cell value. The boundary manager supplies the exterior state.
 4. **Update when needed.** Assemble the compact Jacobian and add the time diagonals. The Euler inner blocks use cell-centred frozen Rusanov. The boundary blocks use the boundary reconstruction from the residual, evaluated at the centroid. Symmetry faces and slip walls with zero normal wall velocity use the analytic reflected Rusanov derivative for an ideal gas. Other Euler boundary faces use finite differences. Both hold the reconstruction increment fixed. The viscous blocks use frozen transport coefficients and the default wall linearization. Solve from a zero increment, apply the relaxed conservative correction and recover the owned primitive variables.
@@ -114,7 +116,7 @@ $$
 
 ## 5. Convergence, diagnostics, and output state
 
-`iterate(boundary)` always performs one update. Its residual report belongs to the input state. The owned conservative and primitive fields hold the updated state on return. Primitive ghosts and boundary samples may still contain values from the input iterate.
+`iterate(boundary)` always performs one update. Its residual report belongs to the input state. The owned conservative and primitive fields hold the updated state on return. Primitive values and gradients are current on owned cells, MPI ghosts and boundary faces. The application writes [primitive snapshots](../io/solver-fields.md#application-snapshots) with optional gradients.
 
 `solve_steady(boundary)` evaluates the residual before deciding whether to update. It stops when the combined residual norm satisfies
 

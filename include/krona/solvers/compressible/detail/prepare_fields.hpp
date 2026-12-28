@@ -14,17 +14,23 @@ template<class Boundary>
 void Solver<Exec, Real, Properties, EOS, Storage>::prepare_cell_fields(const Boundary& boundary, Real time) {
     mpi::require(boundary.execution_space() == exec_, "Flow: boundary uses another execution instance");
     field_halo_.exchange();
-    if (gradient_) {
-        detail::prepare_gradients(boundary, krona::flow::detail::primitive_views(field_), *gradient_, field_,
-                                  fields::pack(gradients_->view()), properties_, options_.viscous_enabled, status_, time);
-    } else if (factors_) {
-        // The limiter uses boundary samples even when the quadratic fit uses only cell values.
-        status_.begin_async();
-        boundary.apply_async(krona::flow::detail::primitive_views(field_), status_, boundary::scalar::NoFluxLaw{},
-                             ph::Corrections<>{}, time);
-        status_.check();
-    }
+    detail::prepare_gradients(boundary, krona::flow::detail::primitive_views(field_), gradient_, field_,
+                              gradients_, properties_, options_.viscous_enabled, status_, time);
     if (quadratic_) quadratic_->fit_async(exec_, field_);
+}
+
+template<class Exec, class Real, class Properties, class EOS, class Storage>
+template<class Boundary>
+void Solver<Exec, Real, Properties, EOS, Storage>::finish_boundary(const Boundary& boundary, Real time) {
+    const auto primitive = krona::flow::detail::primitive_views(field_);
+    const auto corrections = detail::primitive_corrections(gradients_);
+    status_.begin_async();
+    if (options_.viscous_enabled)
+        boundary.apply_async(primitive, status_, transport::viscous::WallHeatFlux{field_, properties_}, corrections, time);
+    else
+        boundary.apply_async(primitive, status_, boundary::scalar::NoFluxLaw{}, corrections, time);
+    boundary.apply_gradient_async(field_, gradients_, status_);
+    status_.check();
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>
@@ -37,7 +43,7 @@ void Solver<Exec, Real, Properties, EOS, Storage>::with_face_traces(const Visit&
         const auto trace = rec::Trace{rec::PointSides{}, quadratic_->formula()};
         visit(trace, trace);
     } else {
-        const auto gradients = rec::gradient_pack(fields::pack(gradients_->view()));
+        const auto gradients = rec::gradient_pack(gradients_);
         detail::with_gradient_traces<Real>(options_.reconstruction, gradients, visit);
     }
 }
@@ -48,7 +54,7 @@ void Solver<Exec, Real, Properties, EOS, Storage>::with_face_reconstruction(cons
     with_face_traces([&](const auto& inner, const auto& boundary) {
         const auto traces = rec::FaceTraces{inner, boundary, stencil_};
         const auto use_traces = [&](const auto& prepared) {
-            if (derivative_halo_) derivative_halo_->exchange();
+            derivative_halo_.exchange();
             visit(eu::Reconstruction{prepared, field_});
         };
 

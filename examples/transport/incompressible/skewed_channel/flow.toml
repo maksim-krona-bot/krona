@@ -135,5 +135,6 @@ velocity_derivative_tag = 97                            # Velocity gradients, qu
 pressure_pin_tag = 98                                   # Pure-Neumann pressure pin mask. Default: 98.
 
 [flow.output]
+gradients = false                                       # Save Cartesian derivatives on cells and boundary faces.
 directory = "snapshots"                                 # Snapshot directory. Omit to disable output unless --outdir is passed.
 every = 0                                               # Accepted steps between snapshots. Zero writes only incompressible.h5. Default: 0.

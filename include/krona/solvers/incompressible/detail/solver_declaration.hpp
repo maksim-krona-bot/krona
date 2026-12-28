@@ -62,7 +62,7 @@ namespace bp = boundary::physical;
 /// transpose viscous terms), steady / `BackwardEuler` / `BDF2` time stepping, nonorthogonal corrector
 /// passes reusing frozen `grad(p')^{(k)}`, pure-Neumann compatibility checks and symmetric pinning
 /// on a single connected mesh domain, and distinct caller-supplied MPI halo tags.
-/// Keep mesh storage, communicator, and borrowed velocity/pressure allocations alive for this object's
+/// Keep mesh storage, communicator, and borrowed field and gradient allocations alive for this object's
 /// lifetime. Call setup and solve methods in the same order on every rank.
 template<class Exec = execution::ExecutionSpace, class Real = ComputeReal,
          class Storage = StorageReal, class Layout = Kokkos::LayoutLeft>
@@ -73,7 +73,7 @@ class SimpleSolver {
     using LocalPolicy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<LocalIndex>>;
     using Matrix = linalg::CsrMatrix<SolverReal, Exec>;
     using StorageView = Kokkos::View<Storage*, Space>;
-    using ConstStorageView = Kokkos::View<const Storage*, Space>;
+    using ConstFluxView = typename fields::FieldView<const Storage, 1, Space, Layout>::view_type;
     using MaskView = Kokkos::View<std::int32_t*, Space>;
     using AllStatus = diagnostics::Status<Exec,
                                           ts::DiagnosticGroup, transport::balance::DiagnosticGroup,
@@ -86,14 +86,21 @@ public:
     /// @brief Writable scalar pressure field in local mesh order (must include boundary-face slots).
     using PressureField = fields::FieldView<Storage, 1, Space, Layout>;
 
+    using VelocityGradient = fields::FieldView<Storage, 9, Space, Layout>; ///< Cartesian triples for u, v and w.
+    using PressureGradient = fields::FieldView<Storage, 3, Space, Layout>; ///< Cartesian pressure gradient.
+    using MassFlux = fields::FieldView<Storage, 1, Space, Layout>;         ///< One signed, integrated mass flow per local face.
+
     /// @brief Builds the reusable momentum/pressure systems and binds caller-owned velocity and pressure fields.
     /// @param host Host mesh partition used to build CSR graphs in local cell order.
     /// @param mesh Device mesh view for the same partition, with grouped faces, geometry, and halo maps.
     /// @param connectivity Device `CellFaces` auxiliary connectivity.
     /// @param geometry Device auxiliary geometry metrics required by gradient/diffusion settings.
     /// @param halo_plan Host halo peer plan matching `mesh`.
-    /// @param velocity Borrowed velocity field (`>= n_cells`, or `>= required_field_size()` when velocity gradients/limiters are active).
-    /// @param pressure Borrowed pressure field (`>= required_field_size()` for cell pressure gradients).
+    /// @param velocity Extended Cartesian velocity.
+    /// @param pressure Extended static pressure.
+    /// @param grad_u Extended velocity derivatives initialized to zero on binding.
+    /// @param grad_p Extended pressure derivatives initialized to zero on binding.
+    /// @param mass_flux Writable storage for the corrected face flux, initialized on the first solve.
     /// @param options Numerical controls, relaxation factors, tolerances, and distinct MPI tags.
     /// @param comm Live MPI communicator spanning all mesh partitions.
     /// @param exec Execution space instance shared with the physical boundary manager.
@@ -104,6 +111,7 @@ public:
                  mesh::host::HaloPlanView halo_plan,
                  VelocityField velocity,
                  PressureField pressure,
+                 VelocityGradient grad_u, PressureGradient grad_p, MassFlux mass_flux,
                  Options options,
                  mpi::CommView comm,
                  Exec exec = {});
@@ -124,12 +132,12 @@ public:
     }
 
     /// @brief Returns the latest signed face-integrated mass flow rate view (`extent == n_faces`).
-    /// @return Read-only view indexed by local face ID (suitable for `ThermalCoupling`).
-    [[nodiscard]] ConstStorageView mass_flux() const noexcept { return mass_flux_; }
+    /// @return Read-only component indexed by local face ID.
+    [[nodiscard]] ConstFluxView mass_flux() const noexcept { return mass_flux_; }
 
     /// @brief Wraps the latest corrected face mass flow rate as a `ConvectionOperator` flux provider.
     /// @return `transport::scalar::convection::FaceMassFlux` reading `mass_flux()`.
-    [[nodiscard]] cv::FaceMassFlux<ConstStorageView> mass_flux_provider() const noexcept {
+    [[nodiscard]] cv::FaceMassFlux<ConstFluxView> mass_flux_provider() const noexcept {
         return {mass_flux_};
     }
 
@@ -230,10 +238,12 @@ private:
     mesh::host::HaloPlanView halo_plan_;                                ///< Borrowed host halo peer plan (used for lazy pin-mask setup).
     VelocityField velocity_;                                            ///< Borrowed 3-component velocity field updated in place.
     PressureField pressure_;                                            ///< Borrowed scalar pressure field updated in place.
+    VelocityGradient grad_u_;                                           ///< Borrowed extended velocity gradients.
+    PressureGradient grad_p_;                                           ///< Borrowed extended pressure gradients.
+    typename MassFlux::view_type mass_flux_;                            ///< Shared corrected flux in local face order.
     std::size_t owned_ = 0;                                             ///< Owned cell count (`n_own`).
     std::size_t cells_ = 0;                                             ///< Real cell count (`n_cells`, owned plus MPI ghosts).
     std::size_t faces_ = 0;                                             ///< Local face count (`n_faces`).
-    std::size_t extended_cells_ = 0;                                    ///< Extended size including boundary-face slots.
 
     transport::balance::SourceOperator<Exec, Real> sources_;            ///< Integrates `-V_P * grad(p)_P` over owned cells.
     tt::TransientOperator<Exec, Real, 1> temporal1_;                    ///< Adds the shared implicit time diagonal to `mom_matrix_`.
@@ -254,17 +264,15 @@ private:
     std::optional<CentroidConvection> convection_;                      ///< Momentum convection operator (when enabled).
     df::DiffusionOperator<Exec, Real> mom_diffusion_;                   ///< Momentum viscous diffusion operator.
     df::DiffusionOperator<Exec, Real> p_diffusion_;                     ///< Pressure-correction Poisson diffusion operator.
-    gr::GradientOperator<Exec> pressure_gradient_;                      ///< Standalone gradient operator for `p` and `p'`.
+    gr::GradientOperator<Exec> gradient_;                               ///< Shared by velocity, pressure and its correction.
 
     // Fields and workspace owned by the solver.
     fields::FieldStorage<Storage, 3, Exec> velocity_prev_;              ///< Previous-iteration velocity `u^k` (owned plus ghosts) for Rhie-Chow lag.
     fields::FieldStorage<Storage, 1, Exec> p_prime_;                    ///< Pressure correction `p'` with extended boundary slots.
     fields::FieldStorage<Storage, 1, Exec> d_p_;                        ///< Momentum coefficient ratio `d_P = V_P / a_P_eff` (owned plus ghosts).
-    fields::FieldStorage<Storage, 3, Exec> grad_p_;                     ///< Cell pressure gradient `grad(p)` (owned plus ghosts).
     fields::FieldStorage<Storage, 3, Exec> grad_p_prime_;               ///< Cell gradient `grad(p')` (owned plus ghosts).
     fields::FieldStorage<SolverReal, 3, Exec> mom_r_;                   ///< Three delta-form momentum residuals assembled simultaneously.
     StorageView bc_diag_;                                               ///< Scratch `n_own` buffer for isotropic viscous boundary diagonals.
-    StorageView mass_flux_;                                             ///< Latest corrected signed face mass flow rates `m_f`.
     StorageView mass_flux_star_;                                        ///< Predicted Rhie-Chow face mass flow rates `m_f^*`.
     StorageView mass_flux_prev_;                                        ///< Previous-iteration face mass flow rates `m_f^prev`.
     Kokkos::View<SolverReal*, Space> base_p_rhs_;                       ///< Pre-correction continuity RHS `-\sum_f m_f^*` (before pinning).
@@ -278,14 +286,12 @@ private:
     halo::Exchange<Storage, Exec> grad_p_halo_;                         ///< Exchanges `grad(p)`.
     halo::Exchange<Storage, Exec> grad_p_prime_halo_;                   ///< Exchanges `grad(p')` across nonorthogonal passes.
 
-    // Optional velocity gradient, reconstruction, and limiter workspace.
-    std::optional<gr::GradientOperator<Exec>> velocity_gradient_;       ///< Batched 3-component gradient operator for velocity.
-    std::optional<rec::StencilData<Space, Real>> stencil_;              ///< Face stencil data for high-order momentum traces.
-    std::optional<rec::MeshCellStencil<Space>> cell_stencil_;           ///< Cell bounds stencil for momentum slope limiters.
-    std::optional<fields::FieldStorage<Storage, 9, Exec>> grad_u_;      ///< Interleaved `(du/dx..dw/dz)` gradients (owned plus ghosts).
-    std::optional<fields::FieldStorage<Storage, 3, Exec>> factors_;     ///< Per-component momentum limiter factors.
+    // Reconstruction and limiter workspace.
+    std::optional<rec::StencilData<Space, Real>> stencil_;               ///< Face stencil data for high-order momentum traces.
+    std::optional<rec::MeshCellStencil<Space>> cell_stencil_;            ///< Cell bounds stencil for momentum slope limiters.
+    std::optional<fields::FieldStorage<Storage, 3, Exec>> factors_;      ///< Per-component momentum limiter factors.
     std::optional<detail::QuadraticWorkspace<Exec, Storage>> quadratic_; ///< Quadratic polynomial fits for all 3 velocity components.
-    std::optional<halo::Exchange<Storage, Exec>> vel_deriv_halo_;       ///< Exchanges `grad_u_`, quadratic fits, and limiter factors.
+    halo::Exchange<Storage, Exec> vel_deriv_halo_;                       ///< Exchanges `grad_u_`, quadratic fits, and limiter factors.
 
     // Lazy pure-Neumann pressure pin state (single connected domain).
     std::optional<inc::PressurePinSelection> pin_selection_;            ///< Deterministic global pin cell when unanchored.
@@ -319,7 +325,26 @@ private:
     /// @brief Computes global net outward boundary mass flux `\sum_{f \in \partial\Omega} m_f`.
     /// @param flux Face mass flow rate view covering `[n_inner_faces, n_faces)`.
     /// @return Global signed sum across `comm_`.
-    [[nodiscard]] double global_boundary_sum(ConstStorageView flux) const;
+    [[nodiscard]] double global_boundary_sum(ConstFluxView flux) const;
+
+    /// @brief Updates the physical pressure boundary samples, including optional inlet extrapolation.
+    /// @tparam Boundary Physical boundary manager.
+    /// @tparam PressureBoundary Scalar pressure view or default projection.
+    /// @param boundary Physical conditions.
+    /// @param pressure_boundary Pressure conditions for this step.
+    /// @param time Evaluation time.
+    /// @param corrected Apply the current tangential increments.
+    template<class Boundary, class PressureBoundary>
+    void fill_pressure_samples(const Boundary& boundary, const PressureBoundary& pressure_boundary,
+                               Real time, bool corrected);
+
+    /// @brief Updates the three components of the physical face velocity together.
+    /// @tparam Boundary Physical boundary manager.
+    /// @param boundary Conditions for this mesh.
+    /// @param time Evaluation time.
+    /// @param corrected Apply the current tangential increments.
+    template<class Boundary>
+    void fill_velocity_samples(const Boundary& boundary, Real time, bool corrected);
 
     /// @brief Refreshes `p` ghosts, boundary slots, and `grad(p)` (with ghosts).
     /// @tparam Boundary Finalized physical boundary manager.

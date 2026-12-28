@@ -51,22 +51,18 @@ namespace fq = numerics::face_quadrature;
 /// @tparam Storage Value type of the scalar and its reconstruction fields.
 /// @tparam Layout Layout of the borrowed scalar FieldView.
 /// @details Owns the matrix, linear solver, halo buffers, reconstruction workspace and
-/// accepted time levels. Keep the mesh storage, communicator and scalar allocation alive
+/// accepted time levels. Keep the mesh storage, communicator and both field allocations alive
 /// for this object's lifetime. Call setup and solve methods in the same order on all ranks.
 template<class Exec = execution::ExecutionSpace, class Real = ComputeReal, class Storage = StorageReal, class Layout = Kokkos::LayoutLeft>
 class Solver {
-    /// @brief Memory space of the mesh and scalar fields.
-    using Space = typename Exec::memory_space;
-    /// @brief Borrowed device mesh for the local partition.
-    using Mesh = mesh::device::MeshView<Space>;
-    /// @brief Range policy for kernels over owned cells.
-    using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
-    /// @brief Sparse matrix storing the frozen scalar system.
-    using Matrix = linalg::CsrMatrix<SolverReal, Exec>;
+    using Space = typename Exec::memory_space;                                  ///< Memory space of the mesh and scalar fields.
+    using Mesh = mesh::device::MeshView<Space>;                                 ///< Borrowed device mesh for the local partition.
+    using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;   ///< Range policy for kernels over owned cells.
+    using Matrix = linalg::CsrMatrix<SolverReal, Exec>;                         ///< Sparse matrix storing the frozen scalar system.
 
 public:
-    /// @brief Writable scalar field in local mesh order.
-    using Field = fields::FieldView<Storage, 1, Space, Layout>;
+    using Field = fields::FieldView<Storage, 1, Space, Layout>;                 ///< Writable scalar field in local mesh order.
+    using Gradient = fields::FieldView<Storage, 3, Space, Layout>;              ///< Borrowed Cartesian derivatives.
 
     /// @brief Builds the reusable system and binds the writable scalar field.
     /// @param host Partition used to build the matrix graph in local cell order.
@@ -74,14 +70,14 @@ public:
     /// @param connectivity Device cell-to-face incidence.
     /// @param geometry Auxiliary metrics required by the selected gradient or diffusion options.
     /// @param halo_plan Host peer ranges associated with the mesh's halo maps.
-    /// @param field Scalar values indexed by local cell ID. Include slots for boundary
-    /// faces after the MPI ghosts when gradients or cell limiting need them.
+    /// @param field Writable scalar with owned, ghost and boundary entries.
+    /// @param gradients Independent extended gradient initialized to zero by the solver.
     /// @param options Numerical controls and halo tags. Peers must agree on both tags.
     /// @param comm Communicator of the partition.
     /// @param exec Execution instance that will also be used by the boundary manager.
     Solver(const mesh::host::MeshPart& host, Mesh mesh, mesh::device::AuxConnectivityView<Space> connectivity,
            mesh::device::AuxGeometryView<Space> geometry, mesh::host::HaloPlanView halo_plan,
-           Field field, Options options, mpi::CommView comm, Exec exec = {});
+           Field field, Gradient gradients, Options options, mpi::CommView comm, Exec exec = {});
 
     /// @brief The linear solver borrows the matrix, so this object cannot be copied or moved.
     Solver(const Solver&) = delete;
@@ -125,8 +121,7 @@ public:
     }
 
     /// @brief Collectively solves the steady equation and fills the owned field.
-    /// @details The owned field is ready on return. Ghost values and boundary slots may
-    /// still hold samples from before the final update.
+    /// @details Returns current values and gradients on owned cells, ghosts and boundary faces.
     /// @tparam Boundary Finalized scalar boundary manager or projected view.
     /// @tparam Flux Callable returning the integrated face mass flow rate.
     /// @tparam Law Diffusion coefficient law.
@@ -150,8 +145,7 @@ public:
     }
 
     /// @brief Collectively advances one fixed step and stores the accepted owned state.
-    /// @details The owned field and accepted history are ready on return. Ghost values and
-    /// boundary slots may still hold samples from before the final update.
+    /// @details Returns current values and gradients on owned cells, ghosts and boundary faces.
     /// @tparam Boundary Finalized scalar boundary manager or projected view.
     /// @tparam Flux Callable returning the integrated face mass flow rate.
     /// @tparam Law Diffusion coefficient law.
@@ -200,10 +194,10 @@ private:
 
     Exec exec_;                                                          ///< Instance shared by the operators, halo exchanges and boundary manager.
     Options options_;                                                    ///< Numerical controls fixed at construction.
-    Field field_;                                                        ///< Borrowed scalar with owned, ghost and optional boundary entries.
+    Field field_;                                                        ///< Borrowed scalar with owned, ghost and boundary entries.
     std::size_t owned_;                                                  ///< Number of owned cells.
 
-    transport::balance::SourceOperator<Exec, Real> sources_;                             ///< Integrates the source over owned cells.
+    transport::balance::SourceOperator<Exec, Real> sources_;             ///< Integrates the source over owned cells.
     tt::TransientOperator<Exec, Real> temporal_;                         ///< Adds the diagonal and RHS of the time derivative.
     linalg::FaceAssemblyPlan<Exec> assembly_;                            ///< Maps cell and face contributions to matrix entries.
     Matrix matrix_;                                                      ///< Frozen low-order system for the current solve.
@@ -220,13 +214,13 @@ private:
         convection_;                                                     ///< Selected convection rule, or empty when convection is disabled.
     std::optional<df::DiffusionOperator<Exec, Real>> diffusion_;         ///< Present when diffusion is enabled.
 
-    std::optional<gr::GradientOperator<Exec>> gradient_;                 ///< Standalone cell gradient operator.
+    gr::GradientOperator<Exec> gradient_;                                ///< Cell gradient operator.
     std::optional<rec::StencilData<Space, Real>> stencil_;               ///< Cell and face data for high-order traces.
     std::optional<rec::MeshCellStencil<Space>> cell_stencil_;            ///< Bounds stencil used when limiting is active.
-    std::optional<fields::FieldStorage<Storage, 3, Exec>> gradients_;    ///< Stored gradients from the last preparation.
+    Gradient gradients_;                                                 ///< Caller-owned extended scalar gradient.
     std::optional<fields::FieldStorage<Storage, 1, Exec>> factors_;      ///< Cell factors, initially one for an unlimited trace.
     std::optional<detail::QuadraticWorkspace<Exec, Storage>> quadratic_; ///< Fits cell polynomials and stores their derivatives.
-    std::optional<halo::Exchange<Storage, Exec>> derivative_halo_;       ///< Exchanges active derivatives and limiter factors.
+    halo::Exchange<Storage, Exec> derivative_halo_;                      ///< Exchanges gradients and any reconstruction data.
     Kokkos::View<SolverReal*, Space> base_rhs_;                          ///< Low-order RHS saved when explicit corrections are active.
 
     std::optional<tt::AcceptedHistory<Storage, Exec, Real>> history_;    ///< Saved scalar and mass for the time derivative.
@@ -295,19 +289,14 @@ private:
     template<class Boundary, class Flux, class Law>
     StepResult<Real> solve_updates(const Boundary& boundary, const Flux& flux, const Law& law, Real time);
 
-    /// @brief Prepares ghost values, boundary samples, derivatives and limiter factors for the current scalar.
-    /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.
-    /// @tparam Law Diffusion coefficient law.
-    /// @tparam Correction Reader for the explicit gradient correction at boundary faces.
-    /// @tparam PrepareLimiters Host callable that queues limiter calculations when enabled.
-    /// @param boundary Fills the boundary slots required by gradients or limiters.
-    /// @param law Supplies the coefficient when converting boundary fluxes to sample values.
-    /// @param correction Reads the gradient workspace, which is updated during preparation.
-    /// @param time Physical time of the boundary samples.
-    /// @param prepare_limiters Evaluates factors after the owned derivatives and samples are ready.
-    template<class Boundary, class Law, class Correction, class PrepareLimiters>
-    void prepare_fields(const Boundary& boundary, const Law& law, const Correction& correction, Real time,
-                        const PrepareLimiters& prepare_limiters);
+    /// @brief Fills provisional physical samples and differentiates all owned cells.
+    /// @tparam Boundary Scalar conditions or projected physical conditions.
+    /// @tparam Law Boundary flux conversion for the active physics.
+    /// @param boundary Finalized conditions for this mesh.
+    /// @param law Supplies the coefficient for prescribed fluxes.
+    /// @param time Physical time used by boundary profiles.
+    template<class Boundary, class Law>
+    void compute_gradient(const Boundary& boundary, const Law& law, Real time);
 
     /// @brief Restores the base RHS and adds corrections using the prepared fields.
     /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.

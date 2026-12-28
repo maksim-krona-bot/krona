@@ -15,7 +15,7 @@ foreach(case IN ITEMS
     nonorthogonal_poiseuille
     variable_viscosity_and_thermal
     mixed_fp32_smoke
-    quadratic_without_limiter_cell_sized_velocity
+    quadratic_without_limiter_extended_fields
     compatibility_fp32_storage
     hydrostatic_body_force)
     krona_add_test(

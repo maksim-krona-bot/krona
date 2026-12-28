@@ -1,0 +1,35 @@
+# Match each boundary patch ID and name to mesh.toml.
+# See docs/boundary/boundary-physical.md for supported incompressible types and parameters.
+
+[[boundary_condition]]
+patch_id = 0
+name = "inlet"
+type = "VELOCITY_INLET"                                 # Prescribes uniform inflow velocity.
+velocity = [1.0, 0.0, 0.0]                              # Cartesian velocity in m/s.
+# temperature = 300.0                                   # Required positive temperature in K when [flow.thermal] is enabled.
+
+[[boundary_condition]]
+patch_id = 1
+name = "outlet"
+type = "PRESSURE_OUTLET"                                # Fixes static gauge pressure in Pa.
+pressure = 0.0
+
+[boundary_condition.backflow]
+type = "DIRECTION_TEMPERATURE"                          # Allows reverse flow along the inward direction.
+direction = [-1.0, 0.0, 0.0]                            # Inward direction pointing into the channel.
+# temperature = 300.0                                   # Required only when [flow.thermal] is enabled.
+
+[[boundary_condition]]
+patch_id = 2
+name = "walls"
+type = "ADIABATIC_WALL"                                 # Stationary no-slip top, floor, and step walls.
+velocity = [0.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
+
+[[boundary_condition]]
+patch_id = 3
+name = "symmetry"
+type = "SYMMETRY"                                       # Front and back planes for a 2.5D simulation.
+
+# Add this section if the mesh contains unlabelled boundary faces.
+# [unlabelled]
+# type = "SYMMETRY"

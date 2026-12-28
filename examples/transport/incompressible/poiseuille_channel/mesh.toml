@@ -1,0 +1,50 @@
+# Uniform hexahedral channel for laminar Poiseuille flow.
+# Domain: x in [0, 4], y in [0, 1], z in [0, 0.2] m (800 cells).
+
+[mesh]
+name = "PoiseuilleChannel"
+scale = 1.0                                             # Multiplies all vertex coordinates.
+vertices = [
+  [0.0, 0.0, 0.0],  # 0
+  [4.0, 0.0, 0.0],  # 1
+  [4.0, 1.0, 0.0],  # 2
+  [0.0, 1.0, 0.0],  # 3
+  [0.0, 0.0, 0.2],  # 4
+  [4.0, 0.0, 0.2],  # 5
+  [4.0, 1.0, 0.2],  # 6
+  [0.0, 1.0, 0.2],  # 7
+]
+
+[[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order (xi = +x, eta = +y, zeta = +z).
+name = "channel"
+vertices = [0, 1, 2, 3, 4, 5, 6, 7]
+cells = [40, 20, 1]                                     # Cell counts along (xi, eta, zeta).
+grading_type = ["uniform", "uniform", "uniform"]        # Also accepts "geometric", "tanh_start", "tanh_end",
+                                                        # "tanh_both", "tanh_shifted_start", "tanh_shifted_end",
+                                                        # "sinh_start", "sinh_end", and "cosine".
+grading = [1.0, 1.0, 1.0]                               # Ratio or strength per direction for nonuniform spacing.
+
+# Patch IDs follow the order of these entries.
+# Each face lists four corner IDs in perimeter order.
+[[boundaries]]
+name = "inlet"
+faces = [[3, 0, 4, 7]]                                  # x = 0 (normal: -x).
+
+[[boundaries]]
+name = "outlet"
+faces = [[1, 2, 6, 5]]                                  # x = 4 (normal: +x).
+
+[[boundaries]]
+name = "walls"
+faces = [
+  [0, 1, 5, 4],                                         # Bottom wall: y = 0 (normal: -y).
+  [2, 3, 7, 6],                                         # Top wall: y = 1 (normal: +y).
+]
+
+[[boundaries]]
+name = "symmetry"
+faces = [
+  [0, 3, 2, 1],                                         # Front plane: z = 0 (normal: -z).
+  [4, 5, 6, 7],                                         # Back plane: z = 0.2 (normal: +z).
+]

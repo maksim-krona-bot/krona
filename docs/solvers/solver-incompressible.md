@@ -210,7 +210,7 @@ const auto res = thermal.solve_steady(solver, temp_boundary, k);
 
 ## 7. Command-line application
 
-`krona_incompressible_solver` runs steady or transient SIMPLE with constant density, uniform viscosity and a uniform volumetric force. An optional energy equation uses the corrected face mass flow rates. See the [square duct example](../../examples/transport/incompressible/README.md) and [flow configuration](../transport/transport-incompressible.md).
+`krona_incompressible_solver` runs steady or transient SIMPLE with constant density, uniform viscosity and a uniform volumetric force. An optional energy equation uses the corrected face mass flow rates. See [flow configuration](../transport/transport-incompressible.md) for the `[flow]` schema.
 
 ```sh
 mpirun -np 2 krona_incompressible_solver mesh.h5 flow.toml bc.toml --outdir results -v
@@ -225,7 +225,7 @@ Use the same MPI size as the mesh partition. The application reads physical patc
 
 ### Thermal runs
 
-Add `[flow.thermal]` to enable the temperature equation. See the [heated duct configuration](../../examples/transport/incompressible/heated_flow.toml) and its [boundary data](../../examples/transport/incompressible/heated_bc.toml).
+Add `[flow.thermal]` to enable the temperature equation.
 
 ```toml
 [flow.initial]

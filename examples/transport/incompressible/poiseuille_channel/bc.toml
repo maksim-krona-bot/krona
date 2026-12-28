@@ -1,0 +1,33 @@
+# Match each boundary patch ID and name to mesh.toml.
+# Numeric boundary data can be constants or CSV profiles, with one file per scalar or vector component.
+# Relative CSV paths resolve from the working directory on rank zero.
+# See docs/boundary/boundary-physical.md for supported incompressible types and parameters.
+
+[[boundary_condition]]
+patch_id = 0
+name = "inlet"
+type = "VELOCITY_INLET"                                 # Prescribes velocity (and temperature in thermal runs).
+velocity = ["inlet_ux.csv", 0.0, 0.0]                   # Parabolic profile u_x(y) = 6 y (1 - y) in m/s.
+# temperature = 300.0                                   # Required positive temperature in K when [flow.thermal] is enabled.
+
+[[boundary_condition]]
+patch_id = 1
+name = "outlet"
+type = "PRESSURE_OUTLET"                                # Fixes static gauge pressure in Pa and anchors the Poisson solve.
+pressure = 0.0
+backflow = { type = "REJECT" }                          # Also accepts "DIRECTION_TEMPERATURE" for reverse flow.
+
+[[boundary_condition]]
+patch_id = 2
+name = "walls"
+type = "ADIABATIC_WALL"                                 # Stationary no-slip wall (zero normal heat flux in thermal runs).
+velocity = [0.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
+
+[[boundary_condition]]
+patch_id = 3
+name = "symmetry"
+type = "SYMMETRY"                                       # Zero normal velocity and zero normal gradients.
+
+# Add this section if the mesh contains unlabelled boundary faces.
+# [unlabelled]
+# type = "SYMMETRY"

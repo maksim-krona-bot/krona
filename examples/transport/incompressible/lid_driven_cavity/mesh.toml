@@ -1,0 +1,45 @@
+# Graded hexahedral mesh for the Re = 100 lid-driven cavity.
+# Domain: x in [0, 1], y in [0, 1], z in [0, 0.1] m (1024 cells).
+
+[mesh]
+name = "LidDrivenCavity"
+scale = 1.0                                             # Multiplies all vertex coordinates.
+vertices = [
+  [0.0, 0.0, 0.0],  # 0
+  [1.0, 0.0, 0.0],  # 1
+  [1.0, 1.0, 0.0],  # 2
+  [0.0, 1.0, 0.0],  # 3
+  [0.0, 0.0, 0.1],  # 4
+  [1.0, 0.0, 0.1],  # 5
+  [1.0, 1.0, 0.1],  # 6
+  [0.0, 1.0, 0.1],  # 7
+]
+
+[[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order (xi = +x, eta = +y, zeta = +z).
+name = "cavity"
+vertices = [0, 1, 2, 3, 4, 5, 6, 7]
+cells = [32, 32, 1]                                     # Cell counts along (xi, eta, zeta).
+grading_type = ["tanh_both", "tanh_both", "uniform"]    # Cluster toward all four solid walls.
+grading = [1.5, 1.5, 1.0]                               # Dimensionless tanh clustering strength.
+
+# Patch IDs follow the order of these entries.
+# Each face lists four corner IDs in perimeter order.
+[[boundaries]]
+name = "lid"
+faces = [[2, 3, 7, 6]]                                  # Moving top wall: y = 1 (normal: +y).
+
+[[boundaries]]
+name = "walls"
+faces = [
+  [0, 1, 5, 4],                                         # Bottom wall: y = 0 (normal: -y).
+  [3, 0, 4, 7],                                         # Left wall: x = 0 (normal: -x).
+  [1, 2, 6, 5],                                         # Right wall: x = 1 (normal: +x).
+]
+
+[[boundaries]]
+name = "symmetry"
+faces = [
+  [0, 3, 2, 1],                                         # Front plane: z = 0 (normal: -z).
+  [4, 5, 6, 7],                                         # Back plane: z = 0.1 (normal: +z).
+]

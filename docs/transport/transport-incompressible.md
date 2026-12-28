@@ -268,8 +268,7 @@ Completion rules:
 ## 8. Flow configuration
 
 Include `<krona/transport/incompressible/config.hpp>` to read the `[flow]` table.
-The [annotated SIMPLE example](../../examples/transport/incompressible/flow.toml)
-lists the settings and defaults. The reader works with `KRONA_LINALG_BACKEND=NONE`.
+The reader works with `KRONA_LINALG_BACKEND=NONE`.
 
 ```cpp
 namespace inc = krona::transport::incompressible;

@@ -1,0 +1,92 @@
+# Three-block graded hexahedral mesh for the backward-facing step (2240 cells).
+#
+#   (0)==================(1)=========================(2)  y = 2.0
+#    |   inlet_channel    |         step_top          |
+#   (3)------------------(4)-------------------------(5)  y = 1.0
+#                         |        step_bottom        |
+#                        (6)=========================(7)  y = 0.0
+#   x = -2.0            x = 0.0                     x = 6.0
+#
+# Extruded along +z from z = 0.0 (vertices 0..7) to z = 0.1 (vertices 8..15).
+
+[mesh]
+name = "IncompressibleBackwardFacingStep"
+scale = 1.0                                             # Multiplies all vertex coordinates.
+vertices = [
+  # --- z = 0.0 plane ---
+  [-2.0, 2.0, 0.0],  # 0
+  [ 0.0, 2.0, 0.0],  # 1
+  [ 6.0, 2.0, 0.0],  # 2
+  [-2.0, 1.0, 0.0],  # 3
+  [ 0.0, 1.0, 0.0],  # 4
+  [ 6.0, 1.0, 0.0],  # 5
+  [ 0.0, 0.0, 0.0],  # 6
+  [ 6.0, 0.0, 0.0],  # 7
+
+  # --- z = 0.1 plane ---
+  [-2.0, 2.0, 0.1],  # 8
+  [ 0.0, 2.0, 0.1],  # 9
+  [ 6.0, 2.0, 0.1],  # 10
+  [-2.0, 1.0, 0.1],  # 11
+  [ 0.0, 1.0, 0.1],  # 12
+  [ 6.0, 1.0, 0.1],  # 13
+  [ 0.0, 0.0, 0.1],  # 14
+  [ 6.0, 0.0, 0.1],  # 15
+]
+
+[[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order (xi = +x, eta = +y, zeta = +z).
+name = "inlet_channel"
+vertices = [3, 4, 1, 0, 11, 12, 9, 8]
+cells = [20, 16, 1]
+grading_type = ["uniform", "tanh_both", "uniform"]
+grading = [1.0, 2.0, 1.0]
+
+[[blocks]]
+name = "step_top"
+vertices = [4, 5, 2, 1, 12, 13, 10, 9]
+cells = [60, 16, 1]
+grading_type = ["geometric", "tanh_both", "uniform"]
+grading = [2.0, 2.0, 1.0]
+
+[[blocks]]
+name = "step_bottom"
+vertices = [6, 7, 5, 4, 14, 15, 13, 12]
+cells = [60, 16, 1]
+grading_type = ["geometric", "tanh_both", "uniform"]
+grading = [2.0, 2.0, 1.0]
+
+# Patch IDs follow the order of these entries. Internal block faces are omitted.
+[[boundaries]]
+name = "inlet"
+faces = [[3, 11, 8, 0]]                                 # x = -2.0, y in [1, 2] (normal: -x).
+
+[[boundaries]]
+name = "outlet"
+faces = [
+  [5, 2, 10, 13],                                       # x = 6.0, y in [1, 2] (normal: +x).
+  [7, 5, 13, 15],                                       # x = 6.0, y in [0, 1] (normal: +x).
+]
+
+[[boundaries]]
+name = "walls"
+faces = [
+  [0, 8, 9, 1],                                         # Top wall above inlet block (normal: +y).
+  [1, 9, 10, 2],                                        # Top wall downstream (normal: +y).
+  [3, 4, 12, 11],                                       # Inlet floor: y = 1.0 (normal: -y).
+  [6, 14, 12, 4],                                       # Vertical step wall: x = 0.0 (normal: -x).
+  [6, 7, 15, 14],                                       # Downstream floor: y = 0.0 (normal: -y).
+]
+
+[[boundaries]]
+name = "symmetry"
+faces = [
+  # --- z = 0.0 front plane (normal: -z) ---
+  [0, 1, 4, 3],
+  [1, 2, 5, 4],
+  [4, 5, 7, 6],
+  # --- z = 0.1 back plane (normal: +z) ---
+  [11, 12, 9, 8],
+  [12, 13, 10, 9],
+  [14, 15, 13, 12],
+]

@@ -1,0 +1,49 @@
+# Three-dimensional hexahedral square duct with wall-normal grading.
+# Domain: x in [0, 1.0], y in [0, 0.1], z in [0, 0.1] m (5760 cells).
+
+[mesh]
+name = "HeatedSquareDuct"
+scale = 1.0                                             # Multiplies all vertex coordinates.
+vertices = [
+  [0.0, 0.0, 0.0],  # 0
+  [1.0, 0.0, 0.0],  # 1
+  [1.0, 0.1, 0.0],  # 2
+  [0.0, 0.1, 0.0],  # 3
+  [0.0, 0.0, 0.1],  # 4
+  [1.0, 0.0, 0.1],  # 5
+  [1.0, 0.1, 0.1],  # 6
+  [0.0, 0.1, 0.1],  # 7
+]
+
+[[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order (xi = +x, eta = +y, zeta = +z).
+name = "duct"
+vertices = [0, 1, 2, 3, 4, 5, 6, 7]
+cells = [40, 12, 12]                                    # Cell counts along (xi, eta, zeta).
+grading_type = ["uniform", "tanh_both", "tanh_both"]    # Cluster toward all four duct walls.
+grading = [1.0, 1.5, 1.5]                               # Dimensionless tanh clustering strength.
+
+# Patch IDs follow the order of these entries.
+# Each face lists four corner IDs in perimeter order.
+[[boundaries]]
+name = "inlet"
+faces = [[3, 0, 4, 7]]                                  # x = 0 (normal: -x).
+
+[[boundaries]]
+name = "outlet"
+faces = [[1, 2, 6, 5]]                                  # x = 1.0 (normal: +x).
+
+[[boundaries]]
+name = "bottom_wall"
+faces = [[0, 1, 5, 4]]                                  # y = 0 (normal: -y).
+
+[[boundaries]]
+name = "top_wall"
+faces = [[2, 3, 7, 6]]                                  # y = 0.1 (normal: +y).
+
+[[boundaries]]
+name = "side_walls"
+faces = [
+  [0, 3, 2, 1],                                         # Side wall: z = 0 (normal: -z).
+  [4, 5, 6, 7],                                         # Side wall: z = 0.1 (normal: +z).
+]

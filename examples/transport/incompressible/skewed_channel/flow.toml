@@ -1,0 +1,139 @@
+# Steady laminar half-channel on a nonorthogonal two-block mesh (Re = 20).
+# Exercises nonorthogonal correction, transpose viscous terms, and Green-Gauss gradients.
+# Every [flow] setting is listed below, including keys whose values match the defaults.
+
+[flow.physics]
+density = 1.0                                           # Constant density in kg/m^3. Must be positive. Default: 1.0.
+body_force = [0.0, 0.0, 0.0]                            # Uniform Cartesian force per unit volume in N/m^3. Default: [0, 0, 0].
+
+[flow.initial]
+# snapshot = "out/skewed_channel/incompressible.h5"     # Restart file. When set, omit pressure, velocity, and temperature.
+pressure = 0.0                                          # Uniform static gauge pressure in Pa. Default: 0.0.
+velocity = [0.0, 0.0, 0.0]                              # Uniform Cartesian velocity in m/s. Default: [0, 0, 0].
+# temperature = 300.0                                   # Uniform absolute temperature in K. Requires [flow.thermal]. Default: 300.0.
+
+[flow.numerics.convection]
+enabled = true                                          # Assemble momentum convection. Default: true.
+quadrature = "centroid"                                 # Momentum convection quadrature ("centroid" only). Default: "centroid".
+
+[flow.numerics.reconstruction]
+method = "first_order"                                  # "first_order", "linear", "muscl_kappa", "tvd", or "quadratic". Default: "first_order".
+cell_limiter = "none"                                   # High-order methods also accept "barth_jespersen" and "venkatakrishnan". Default: "none".
+# kappa = 0.3333333333333333                            # Only for "muscl_kappa". Accepts [-1, 1]. Default: 1/3.
+# tvd_limiter = "van_leer"                              # Only for "tvd". Also accepts "minmod", "superbee",
+                                                        # "monotonized_central", "van_albada", and "koren". Default: "van_leer".
+# skew_correction = true                                # Only for "muscl_kappa" and "tvd". Default: true.
+# regularization = 0.0                                  # Only for "venkatakrishnan". Nonnegative, in m/s. Default: 0.0.
+
+[flow.numerics.gradient]
+method = "green_gauss_cell"                             # "least_squares_face", "green_gauss_cell", or "green_gauss_face". Default: "least_squares_face".
+interpolation = "auxiliary_weights"                     # Green-Gauss face weight: "arithmetic" or "auxiliary_weights". Default: "arithmetic".
+pivot_tolerance = 1e-12                                 # Relative Cholesky pivot threshold in (0, 1). Default: 1e-12.
+
+[flow.numerics.diffusion]
+nonorthogonal_correction = true                         # Explicit nonorthogonal correction for momentum and p'. Default: false.
+nonorthogonal_correctors = 2                            # Extra Poisson RHS passes when correction is enabled. Default: 0.
+require_orthogonal = false                              # Must be false on skewed meshes. Defaults to !nonorthogonal_correction.
+orthogonality_tolerance = 1e-6                          # Max tangential-to-normal distance ratio in [0, 1). Default: 1e-6.
+
+[flow.transport]
+dynamic_viscosity = 0.05                                # Constant dynamic viscosity in Pa s. Default: 1e-3.
+bulk_viscosity = 0.0                                    # Bulk viscosity in Pa s (used only with transpose_viscous). Default: 0.0.
+transpose_viscous = true                                # Add explicit div(tau - mu * grad(u)). Default: false.
+
+[flow.time]
+scheme = "steady"                                       # "steady", "backward_euler", or "bdf2". Default: "steady".
+# dt = 0.01                                             # Fixed physical step in s. Transient schemes only. Default: 0.01.
+# steps = 1                                             # Number of physical steps. Transient schemes only. Default: 1.
+transient_rhie_chow_lag = true                          # Include Choi/Majumdar time-history lag in transient Rhie-Chow fluxes. Default: true.
+
+[flow.simple]
+velocity_relaxation = 0.6                               # Implicit Patankar under-relaxation alpha_u in (0, 1]. Default: 0.7.
+pressure_relaxation = 0.3                               # Pressure update under-relaxation alpha_p in (0, 1]. Default: 0.3.
+maximum_iterations = 400                                # SIMPLE outer-iteration limit per solve or physical step. Default: 200.
+momentum_tolerance = 1e-8                               # Relative target for total delta-form momentum residual. Default: 1e-8.
+continuity_tolerance = 1e-8                             # Relative target for pre-correction continuity residual. Default: 1e-8.
+absolute_tolerance = 0.0                                # Absolute floor for both stopping targets. Default: 0.0.
+extrapolate_inlet_pressure = true                       # Linearly extrapolate p to VELOCITY_INLET face slots. Default: true.
+
+[flow.linear_solver.momentum]
+method = "FGMRES"                                       # Krylov solver for the shared momentum matrix. Default: "FGMRES".
+preconditioner = "RELAXATION"                           # Backend-specific name ("NONE" disables). Default: "RELAXATION".
+# relative_tolerance = 1e-10                            # Unset uses 1e-5 in float and 1e-10 in double solver precision.
+absolute_tolerance = 0.0                                # Nonnegative absolute tolerance. Default: 0.0.
+maximum_iterations = 500                                # Max iterations per linear solve. Default: 500.
+restart_length = 50                                     # Krylov subspace size for restarted methods. Default: 50.
+verify_residual = false                                 # Recompute true b - A*x after the solve. Default: false.
+side = "automatic"                                      # "automatic", "left", or "right" (backend-dependent). Default: "automatic".
+
+[flow.linear_solver.momentum.trilinos]
+# orthogonalization = "IMGS"                            # Belos orthogonalization: "ICGS", "IMGS", or "DGKS".
+relaxation_type = "Jacobi"                              # Ifpack2 RELAXATION method (e.g. "Jacobi", "Gauss-Seidel", "Symmetric Gauss-Seidel").
+relaxation_sweeps = 1                                   # Positive sweep count for Ifpack2 RELAXATION.
+relaxation_damping = 1.0                                # Positive damping factor for Ifpack2 RELAXATION.
+# rbiluk_level_of_fill = 0                              # Nonnegative fill level for RBILUK (direct or inside SCHWARZ).
+preconditioner_update_every = 1                         # Matrix revisions between preconditioner refreshes. Default: 1.
+
+[flow.linear_solver.pressure]
+method = "CG"                                           # Krylov solver for the SPD pressure-correction Poisson system. Default: "CG".
+preconditioner = "AMG"                                  # Backend-specific name suited for CG. Default: "AMG".
+# relative_tolerance = 1e-10                            # Unset uses 1e-5 in float and 1e-10 in double solver precision.
+absolute_tolerance = 0.0                                # Nonnegative absolute tolerance. Default: 0.0.
+maximum_iterations = 500                                # Max iterations per Poisson solve. Default: 500.
+restart_length = 50                                     # Used by restarted methods (CG has no restart). Default: 50.
+verify_residual = false                                 # Recompute true b - A*x after the solve. Default: false.
+side = "automatic"                                      # "automatic", "left", or "right" (backend-dependent). Default: "automatic".
+
+[flow.linear_solver.pressure.trilinos]
+# orthogonalization = "IMGS"                            # Belos orthogonalization override when supported by the solver.
+# relaxation_type = "Jacobi"                            # Used only when preconditioner = "RELAXATION".
+# relaxation_sweeps = 1                                 # Used only when preconditioner = "RELAXATION".
+# relaxation_damping = 1.0                              # Used only when preconditioner = "RELAXATION".
+# rbiluk_level_of_fill = 0                              # Used only with RBILUK / SCHWARZ.
+preconditioner_update_every = 1                         # Matrix revisions between preconditioner refreshes. Default: 1.
+
+# Enable [flow.thermal] to solve a one-way coupled constant-cp energy equation.
+# [flow.thermal]
+# heat_capacity = 1000.0                                # Required positive specific heat c_p in J/(kg K).
+# conductivity = 1.0                                    # Required positive thermal conductivity k in W/(m K).
+# source = 0.0                                          # Uniform volumetric heat source in W/m^3. Default: 0.0.
+# iterations = 1                                        # Deferred outer updates (needs high-order or nonorthogonal). Default: 1.
+# relaxation = 1.0                                      # Deferred outer relaxation in (0, 1]. Default: 1.0.
+# field_tag = 101                                       # Temperature halo tag (distinct from flow.mpi). Default: 101.
+# gradient_tag = 102                                    # Temperature gradient halo tag (distinct from flow.mpi). Default: 102.
+#
+# [flow.thermal.reconstruction]
+# method = "first_order"                                # Same choices and conditional keys as flow.numerics.reconstruction.
+# cell_limiter = "none"
+#
+# [flow.linear_solver.temperature]
+# method = "FGMRES"                                     # Default: "FGMRES".
+# preconditioner = "RELAXATION"                         # Default: "RELAXATION".
+# # relative_tolerance = 1e-10                          # Unset uses 1e-5 in float and 1e-10 in double solver precision.
+# absolute_tolerance = 0.0                              # Default: 0.0.
+# maximum_iterations = 500                              # Default: 500.
+# restart_length = 50                                   # Default: 50.
+# verify_residual = false                               # Default: false.
+# side = "automatic"                                    # Default: "automatic".
+#
+# [flow.linear_solver.temperature.trilinos]
+# preconditioner_update_every = 1                       # Default: 1.
+
+[flow.compatibility]
+# relative_tolerance = 1e-10                            # Defaults to max(1e-10, 1024 * epsilon of AccumulationReal).
+absolute_tolerance = 0.0                                # Absolute tolerance for pure-Neumann global mass balance. Default: 0.0.
+fail_on_incompatible = true                             # Abort if an unanchored pressure system is incompatible. Default: true.
+
+[flow.mpi]
+velocity_tag = 91                                       # Velocity halo. Default: 91.
+pressure_tag = 92                                       # Static pressure halo. Default: 92.
+pressure_correction_tag = 93                            # Pressure correction halo. Default: 93.
+diffusivity_tag = 94                                    # Momentum coefficient ratio d_P halo. Default: 94.
+pressure_gradient_tag = 95                              # Static pressure gradient halo. Default: 95.
+pressure_correction_gradient_tag = 96                   # Pressure correction gradient halo. Default: 96.
+velocity_derivative_tag = 97                            # Velocity gradients, quadratic fits, and limiters. Default: 97.
+pressure_pin_tag = 98                                   # Pure-Neumann pressure pin mask. Default: 98.
+
+[flow.output]
+directory = "out/skewed_channel"                        # Snapshot directory. Omit to disable output unless --outdir is passed.
+every = 0                                               # Accepted steps between snapshots. Zero writes only incompressible.h5. Default: 0.

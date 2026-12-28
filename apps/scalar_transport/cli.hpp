@@ -1,32 +1,16 @@
 #pragma once
 
-#include <cstdio>
-#include <string>
+#include "../solver_cli.hpp"
 
 namespace krona::apps::scalar_transport {
 
-enum class Verbosity : int { quiet, summary, detailed };
-enum class CliAction : int { run, help, error };
+using solver_cli::Options;
+using solver_cli::Verbosity;
 
-struct Options {
-    std::string mesh;
-    std::string config;
-    std::string boundary;
-    std::string output_directory;
-    std::string field = "phi";
-    Verbosity verbosity = Verbosity::quiet;
-};
-
-struct ParseResult {
-    Options options;
-    CliAction action = CliAction::run;
-    std::string error;
-    std::string argument;
-};
-
-/// @brief Parses command-line syntax locally without file or MPI access.
-[[nodiscard]] ParseResult parse_arguments(int argc, char* const* argv);
+/// @brief Prints command-line help without reading input files.
+/// @param stream Destination for help or diagnostics.
 void usage(std::FILE* stream) noexcept;
-void print_error(const ParseResult& result, std::FILE* stream) noexcept;
+
+inline constexpr solver_cli::Program cli{"scalar_transport", usage, true}; ///< Supported command-line options.
 
 } // namespace krona::apps::scalar_transport

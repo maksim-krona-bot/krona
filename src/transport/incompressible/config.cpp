@@ -58,19 +58,19 @@ void read_gradient(numerics::gradient::Options& options, const toml::table& tabl
         reader.error("flow.numerics.gradient.pivot_tolerance must be in (0, 1)");
 }
 
-/// @brief Reads momentum reconstruction and checks options specific to each method.
-/// @param config Flow settings including the momentum convection switch.
-/// @param table Momentum reconstruction settings.
+/// @brief Reads convection reconstruction controls for velocity or temperature.
+/// @param options Reconstruction options to populate.
+/// @param table Reconstruction settings.
 /// @param reader Reads and validates the table.
-void read_reconstruction(Configuration& config, const toml::table& table, const TomlReader& reader) {
-    constexpr std::string_view section = "flow.numerics.reconstruction";
+/// @param section Full section name for diagnostics.
+void read_reconstruction(scalar::ReconstructionOptions& options, const toml::table& table,
+                         const TomlReader& reader, const std::string& section) {
     reader.check_keys(table, {"method", "cell_limiter", "kappa", "tvd_limiter", "skew_correction",
                               "regularization"}, section);
 
     using Method = scalar::ReconstructionMethod;
     using Limiter = scalar::CellLimiter;
     using Ratio = scalar::RatioLimiter;
-    auto& options = config.reconstruction;
     options.method = reader.choice<Method>(table, "method", "first_order", {
         {"first_order", Method::Upwind}, {"linear", Method::Linear}, {"muscl_kappa", Method::MusclKappa},
         {"tvd", Method::Tvd}, {"quadratic", Method::Quadratic}});
@@ -86,21 +86,19 @@ void read_reconstruction(Configuration& config, const toml::table& table, const 
     options.regularization = reader.number(table, "regularization", options.regularization);
 
     if (options.kappa < -1 || options.kappa > 1)
-        reader.error("flow.numerics.reconstruction.kappa must be in [-1, 1]");
+        reader.error(section + ".kappa must be in [-1, 1]");
     if (options.regularization < 0)
-        reader.error("flow.numerics.reconstruction.regularization must be nonnegative");
+        reader.error(section + ".regularization must be nonnegative");
     if (table.contains("kappa") && options.method != Method::MusclKappa)
-        reader.error("flow.numerics.reconstruction.kappa requires muscl_kappa");
+        reader.error(section + ".kappa requires muscl_kappa");
     if (table.contains("tvd_limiter") && options.method != Method::Tvd)
-        reader.error("flow.numerics.reconstruction.tvd_limiter requires tvd");
+        reader.error(section + ".tvd_limiter requires tvd");
     if (table.contains("skew_correction") && options.method != Method::MusclKappa && options.method != Method::Tvd)
-        reader.error("flow.numerics.reconstruction.skew_correction requires muscl_kappa or tvd");
+        reader.error(section + ".skew_correction requires muscl_kappa or tvd");
     if (table.contains("regularization") && options.cell_limiter != Limiter::Venkatakrishnan)
-        reader.error("flow.numerics.reconstruction.regularization requires venkatakrishnan");
+        reader.error(section + ".regularization requires venkatakrishnan");
     if (options.cell_limiter != Limiter::None && options.method == Method::Upwind)
-        reader.error("flow.numerics.reconstruction.cell_limiter requires a high-order reconstruction");
-    if (!config.convection && options.method != Method::Upwind)
-        reader.error("flow.numerics.reconstruction requires enabled momentum convection");
+        reader.error(section + ".cell_limiter requires a high-order reconstruction");
 }
 
 /// @brief Reads the spatial schemes used by the predictor and Poisson solve.
@@ -134,7 +132,10 @@ void read_numerics(Configuration& options, const toml::table& table, const TomlR
     if (geometry.orthogonality_tolerance < 0 || geometry.orthogonality_tolerance >= 1)
         reader.error("flow.numerics.diffusion.orthogonality_tolerance must be in [0, 1)");
 
-    read_reconstruction(options, reader.table(table, "reconstruction"), reader);
+    read_reconstruction(options.reconstruction, reader.table(table, "reconstruction"), reader,
+                        "flow.numerics.reconstruction");
+    if (!options.convection && options.reconstruction.method != scalar::ReconstructionMethod::Upwind)
+        reader.error("flow.numerics.reconstruction requires enabled momentum convection");
     read_gradient(options.gradient, reader.table(table, "gradient"), reader);
 }
 
@@ -265,9 +266,62 @@ void read_mpi(Configuration& options, const toml::table& table, const TomlReader
     std::array tags{options.velocity_tag, options.pressure_tag, options.pressure_correction_tag,
                     options.diffusivity_tag, options.pressure_gradient_tag, options.pressure_correction_gradient_tag,
                     options.velocity_derivative_tag, options.pressure_pin_tag};
+    if (options.thermal) {
+        const auto& thermal = *options.thermal;
+        if (thermal.field_tag < 0 || thermal.gradient_tag < 0 || thermal.field_tag == thermal.gradient_tag)
+            reader.error("flow.thermal tags must be nonnegative and distinct");
+        for (int tag : tags)
+            if (tag == thermal.field_tag || tag == thermal.gradient_tag)
+                reader.error("flow.thermal tags must not overlap flow.mpi tags");
+    }
     std::sort(tags.begin(), tags.end());
     if (tags.front() < 0 || std::adjacent_find(tags.begin(), tags.end()) != tags.end())
         reader.error("flow.mpi tags must be nonnegative and pairwise distinct");
+}
+
+/// @brief Reads an optional temperature equation after the shared numerical controls.
+/// @param config Flow settings with initialized time, mesh and MPI controls.
+/// @param flow Parent flow table.
+/// @param reader Reads and validates each setting.
+void read_thermal(Configuration& config, const toml::table& flow, const TomlReader& reader) {
+    const auto& linear = reader.table(flow, "linear_solver");
+    const auto& initial = reader.table(flow, "initial");
+    if (!flow.contains("thermal")) {
+        if (initial.contains("temperature") || linear.contains("temperature"))
+            reader.error("temperature settings require [flow.thermal]");
+        return;
+    }
+
+    auto& thermal = config.thermal.emplace();
+    const auto& table = reader.table(flow, "thermal");
+    reader.check_keys(table, {"heat_capacity", "conductivity", "source", "iterations", "relaxation",
+                              "field_tag", "gradient_tag", "reconstruction"}, "flow.thermal");
+    thermal.heat_capacity = checked_real<ComputeReal>(reader.number(table, "heat_capacity"),
+                                                     "flow.thermal.heat_capacity", reader);
+    thermal.conductivity = checked_real<ComputeReal>(reader.number(table, "conductivity"),
+                                                    "flow.thermal.conductivity", reader);
+    thermal.source = checked_real<ComputeReal>(reader.number(table, "source", 0.0), "flow.thermal.source", reader);
+    if (!(thermal.heat_capacity > 0 && thermal.conductivity > 0))
+        reader.error("flow.thermal heat_capacity and conductivity must be positive");
+    if (config.initial.snapshot.empty()) {
+        config.initial.temperature = checked_real<StorageReal>(
+            reader.number(initial, "temperature", config.initial.temperature), "flow.initial.temperature", reader);
+        if (!(config.initial.temperature > 0)) reader.error("flow.initial.temperature must be positive");
+    }
+
+    read_reconstruction(thermal.reconstruction, reader.table(table, "reconstruction"), reader,
+                        "flow.thermal.reconstruction");
+    thermal.outer.iterations = reader.positive_integer(table, "iterations", 1);
+    thermal.outer.relaxation = reader.number(table, "relaxation", 1.0);
+    if (!(thermal.outer.relaxation > 0 && thermal.outer.relaxation <= 1))
+        reader.error("flow.thermal.relaxation must be in (0, 1]");
+    if (!config.nonorthogonal_correction && thermal.reconstruction.method == scalar::ReconstructionMethod::Upwind &&
+        (thermal.outer.iterations != 1 || thermal.outer.relaxation != 1))
+        reader.error("flow.thermal deferred updates require higher-order convection or nonorthogonal correction");
+    read_linear(thermal.linear, reader.table(linear, "temperature"), reader, "flow.linear_solver.temperature");
+
+    thermal.field_tag = reader.integer(table, "field_tag", thermal.field_tag);
+    thermal.gradient_tag = reader.integer(table, "gradient_tag", thermal.gradient_tag);
 }
 
 /// @brief Decodes the flow configuration independently of the application.
@@ -277,7 +331,7 @@ void read_mpi(Configuration& options, const toml::table& table, const TomlReader
 Configuration decode(const toml::table& root, const TomlReader& reader) {
     const auto& flow = reader.table(root, "flow", true);
     reader.check_keys(flow, {"physics", "initial", "numerics", "transport", "time", "simple", "linear_solver",
-                             "compatibility", "mpi", "output"}, "flow");
+                             "compatibility", "mpi", "output", "thermal"}, "flow");
 
     Configuration config;
     const auto& physics = reader.table(flow, "physics");
@@ -288,10 +342,10 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     if (!(config.density > 0)) reader.error("flow.physics.density must be positive");
 
     const auto& initial = reader.table(flow, "initial");
-    reader.check_keys(initial, {"pressure", "velocity", "snapshot"}, "flow.initial");
+    reader.check_keys(initial, {"pressure", "velocity", "temperature", "snapshot"}, "flow.initial");
     if (initial.contains("snapshot")) {
-        if (initial.contains("pressure") || initial.contains("velocity"))
-            reader.error("flow.initial.snapshot is mutually exclusive with pressure and velocity");
+        if (initial.contains("pressure") || initial.contains("velocity") || initial.contains("temperature"))
+            reader.error("flow.initial.snapshot is mutually exclusive with uniform pressure, velocity and temperature");
         config.initial.snapshot = reader.nonempty_string(initial, "snapshot");
     } else {
         config.initial.pressure = checked_real<StorageReal>(
@@ -324,11 +378,12 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
 
     read_simple(config, reader.table(flow, "simple"), reader);
     const auto& linear = reader.table(flow, "linear_solver");
-    reader.check_keys(linear, {"momentum", "pressure"}, "flow.linear_solver");
+    reader.check_keys(linear, {"momentum", "pressure", "temperature"}, "flow.linear_solver");
     read_linear(config.momentum_linear, reader.table(linear, "momentum"), reader, "flow.linear_solver.momentum");
     read_linear(config.pressure_linear, reader.table(linear, "pressure"), reader, "flow.linear_solver.pressure");
 
     read_compatibility(config.compatibility, reader.table(flow, "compatibility"), reader);
+    read_thermal(config, flow, reader);
     read_mpi(config, reader.table(flow, "mpi"), reader);
 
     const auto& output = reader.table(flow, "output");

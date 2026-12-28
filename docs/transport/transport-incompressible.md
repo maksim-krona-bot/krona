@@ -267,22 +267,33 @@ Completion rules:
 
 ## 8. Flow configuration
 
-Include `<krona/transport/incompressible/config.hpp>` to read the `[flow]` table. The reader works with `KRONA_LINALG_BACKEND=NONE`.
+Include `<krona/transport/incompressible/config.hpp>` to read the `[flow]` table.
+The [annotated SIMPLE example](../../examples/transport/incompressible/flow.toml)
+lists the settings and defaults. The reader works with `KRONA_LINALG_BACKEND=NONE`.
 
 ```cpp
 namespace inc = krona::transport::incompressible;
 const inc::Configuration config = inc::read_config("flow.toml", comm);
 ```
 
-Call `read_config` on every rank. Rank zero reads the file and broadcasts its text. Use `parse_config(text)` for a local TOML string. The returned configuration owns its values.
+Call `read_config` on every rank. Rank zero reads the file and broadcasts its text.
+Use `parse_config(text)` for a local TOML string. The returned configuration owns
+its values. See [SIMPLE options](../solvers/solver-incompressible.md#2-options-and-mpi-tags)
+for the conversion to solver controls.
 
 | Section under `flow` | Purpose |
 | --- | --- |
 | `physics`, `transport` | Constant density, force per unit volume, dynamic and bulk viscosity, and transpose viscous terms. |
-| `initial` | Uniform gauge pressure and velocity or a field snapshot. Omit both uniform fields when using `snapshot`. |
+| `initial` | Uniform gauge pressure, velocity and optional temperature or a field snapshot. Omit all uniform values when using `snapshot`. |
 | `numerics` | Convection, reconstruction, gradients and diffusion. Momentum uses centroid quadrature. Enabling nonorthogonal correction disables the orthogonality requirement by default. |
 | `time` | Choose `steady`, `backward_euler` or `bdf2`. Only transient runs accept `dt` and `steps`. |
 | `simple`, `compatibility` | Iteration limit, relaxation, residual tolerances and pure-Neumann mass balance. |
-| `linear_solver.momentum`, `linear_solver.pressure` | Independent Krylov controls and optional `trilinos` overrides. An omitted relative tolerance keeps the precision-dependent backend default. |
+| `linear_solver.momentum`, `linear_solver.pressure`, `linear_solver.temperature` | Independent Krylov controls and optional `trilinos` overrides. An omitted relative tolerance keeps the precision-dependent backend default. |
+| `thermal` | Optional constant-property temperature equation. Requires positive `heat_capacity` in J/(kg K) and `conductivity` in W/(m K). The uniform `source` in W/m³ defaults to zero. |
+| `thermal.reconstruction` | Independent temperature convection controls using the same methods as momentum. Defaults to first order. |
 | `mpi` | Eight nonnegative, distinct halo tags. |
 | `output` | Snapshot directory and interval. An interval of zero selects the final field only. |
+
+Omit `[flow.thermal]` for isothermal flow. With this table present, the initial temperature defaults to 300 K for a uniform start. A restart reads temperature from the same snapshot as pressure and velocity. The thermal equation shares the flow time scheme, step size, gradient and diffusion geometry. Disabling momentum convection still permits energy advection by the corrected mass flux.
+
+Temperature halo tags `field_tag` and `gradient_tag` in `[flow.thermal]` default to 101 and 102. Keep both distinct from each other and the eight flow tags. The same table accepts `iterations` and `relaxation` for deferred corrections. The defaults are one full update. Nondefault values require a higher-order temperature reconstruction or nonorthogonal diffusion correction. See the [thermal application](../solvers/solver-incompressible.md#thermal-runs) for the solve order and boundary conditions.

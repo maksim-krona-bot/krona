@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/boundary/scalar/fill.hpp>
 #include <krona/numerics/gradient/correction.hpp>
 #include <krona/solvers/scalar/detail/reconstruction.hpp>
 #include <krona/solvers/scalar/detail/solver_declaration.hpp>
@@ -7,10 +8,11 @@
 namespace krona::solvers::scalar {
 
 template<class Exec, class Real, class Storage, class Layout>
-template<class Boundary, class Flux, class Law, class Source, class TimeTerm>
+template<class Boundary, class Flux, class Law, class Source, class Inflow, class TimeTerm>
 void Solver<Exec, Real, Storage, Layout>::assemble_base_system(const Boundary& boundary, const Flux& flux,
-                                                   const Law& law, const Source& source,
-                                                               Real time, const TimeTerm& add_time) {
+                                                               const Law& law, const Source& source,
+                                                               const Inflow& inflow, Real time,
+                                                               const TimeTerm& add_time) {
     mpi::require(boundary.execution_space() == exec_, "Scalar solver: boundary uses another execution instance");
     const auto target = transport::assembly::make_system_view(matrix_, rhs_, assembly_, exec_);
     Kokkos::deep_copy(exec_, target.values, SolverReal{0});
@@ -21,7 +23,7 @@ void Solver<Exec, Real, Storage, Layout>::assemble_base_system(const Boundary& b
     // The implicit convection block uses upwind. Higher-order corrections enter the RHS below.
     with_convection([&](const auto& convection) {
         convection.add_system_async(target, boundary, status_, flux, cv::NoReconstruction{},
-                                    cv::FixedValueInflow{}, time);
+                                    inflow, time);
     });
     if (diffusion_)
         diffusion_->add_system_async(target, boundary, status_, law, time);
@@ -73,9 +75,9 @@ void Solver<Exec, Real, Storage, Layout>::prepare_fields(const Boundary& boundar
     field_halo_.exchange();
     const auto fill_boundary = [&](const auto& boundary_correction) {
         if (diffusion_)
-            boundary.apply_async(field_, status_, law, boundary_correction, time);
+            bc::fill_component_async(boundary, field_.component(0), status_, law, boundary_correction, time);
         else
-            boundary.apply_async(field_, status_, bc::NoFluxLaw{}, boundary_correction, time);
+            bc::fill_component_async(boundary, field_.component(0), status_, bc::NoFluxLaw{}, boundary_correction, time);
     };
 
     // Corrected diffusion starts from the previous gradient, or zero on a fresh solver.

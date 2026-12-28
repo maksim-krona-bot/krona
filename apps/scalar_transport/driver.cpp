@@ -6,11 +6,9 @@
 #include <krona/fields/field_storage.hpp>
 #include <krona/io/solver_fields/hdf5.hpp>
 #include <krona/io/solver_mesh/hdf5_reader.hpp>
-#include <krona/linalg/runtime.hpp>
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
 #include <krona/solvers/scalar/solver.hpp>
-#include <krona/toml_config/file.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
 #include <krona/transport/balance/providers.hpp>
 
@@ -42,17 +40,6 @@ namespace field_io = io::solver_fields;
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
 using Clock = std::chrono::steady_clock;
-
-void broadcast_options(Options& options, mpi::CommView comm) {
-    auto verbosity = static_cast<int>(options.verbosity);
-    mpi::broadcast(comm, verbosity);
-    toml_config::broadcast(options.mesh, comm);
-    toml_config::broadcast(options.config, comm);
-    toml_config::broadcast(options.boundary, comm);
-    toml_config::broadcast(options.output_directory, comm);
-    toml_config::broadcast(options.field, comm);
-    options.verbosity = static_cast<Verbosity>(verbosity);
-}
 
 linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
     linalg::SolverOptions options;
@@ -246,25 +233,7 @@ int solve(const Options& options, mpi::CommView comm) {
 } // namespace
 
 int run(int argc, char* const* argv, mpi::CommView comm) noexcept {
-    return mpi::guarded([&] {
-        mpi::require(!comm.is_null(), "Scalar transport app requires a live communicator");
-        ParseResult parsed;
-        if (comm.rank() == 0) parsed = parse_arguments(argc, argv);
-        int action = static_cast<int>(parsed.action);
-        mpi::broadcast(comm, action);
-        if (action == static_cast<int>(CliAction::help)) {
-            if (comm.rank() == 0) usage(stdout);
-            return EXIT_SUCCESS;
-        }
-        if (action == static_cast<int>(CliAction::error)) {
-            if (comm.rank() == 0) print_error(parsed, stderr);
-            return EXIT_FAILURE;
-        }
-        broadcast_options(parsed.options, comm);
-
-        const linalg::Runtime runtime(comm);
-        return mpi::guarded([&] { return solve(parsed.options, comm); });
-    });
+    return solver_cli::run(argc, argv, comm, cli, solve);
 }
 
 } // namespace krona::apps::scalar_transport

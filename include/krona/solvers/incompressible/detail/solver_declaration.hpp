@@ -35,7 +35,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <utility>
 
 namespace krona::solvers::incompressible {
 
@@ -114,6 +116,12 @@ public:
     /// @brief Returns the configured numerical options.
     /// @return Const reference to the validated solver options.
     [[nodiscard]] const Options& options() const noexcept { return options_; }
+
+    /// @brief Sets a host callback for each completed SIMPLE iteration, including the last.
+    /// @param observer Called synchronously on this rank. Pass an empty function to disable reporting.
+    void set_iteration_observer(std::function<void(const IterationRecord&)> observer) {
+        observer_ = std::move(observer);
+    }
 
     /// @brief Returns the latest signed face-integrated mass flow rate view (`extent == n_faces`).
     /// @return Read-only view indexed by local face ID (suitable for `ThermalCoupling`).
@@ -213,6 +221,7 @@ private:
 
     Exec exec_;                                                         ///< Execution instance shared with operators, halos, and boundary manager.
     mpi::CommView comm_;                                                ///< Communicator spanning all mesh partitions.
+    std::function<void(const IterationRecord&)> observer_;              ///< Optional host progress callback.
     Options options_;                                                   ///< Validated numerical controls and MPI tags.
     Real rho_;                                                          ///< Constant positive fluid density.
     Mesh mesh_;                                                         ///< Borrowed device mesh view.
@@ -226,7 +235,7 @@ private:
     std::size_t faces_ = 0;                                             ///< Local face count (`n_faces`).
     std::size_t extended_cells_ = 0;                                    ///< Extended size including boundary-face slots.
 
-    transport::balance::SourceOperator<Exec, Real> sources_;                            ///< Integrates `-V_P * grad(p)_P` over owned cells.
+    transport::balance::SourceOperator<Exec, Real> sources_;            ///< Integrates `-V_P * grad(p)_P` over owned cells.
     tt::TransientOperator<Exec, Real, 1> temporal1_;                    ///< Adds the shared implicit time diagonal to `mom_matrix_`.
     tt::TransientOperator<Exec, Real, 3> temporal3_;                    ///< Adds the 3-component transient residual to `mom_r_`.
     linalg::FaceAssemblyPlan<Exec> assembly_;                           ///< Shared CSR graph and face/row entry maps.

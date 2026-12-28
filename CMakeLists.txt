@@ -886,8 +886,11 @@ if(KRONA_BUILD_APPLICATIONS)
     #=== GENERAL CONVECTION DIFFUSION EQUATION SOLVER ===
     #====================================================
     if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
+        add_library(krona_solver_cli STATIC apps/solver_cli.cpp)
+        target_link_libraries(krona_solver_cli PUBLIC krona::linalg krona::toml_config PRIVATE krona::warnings)
         add_subdirectory(apps/scalar_transport)
         add_subdirectory(apps/compressible_solver)
+        add_subdirectory(apps/incompressible_solver)
     endif()
 
 endif()

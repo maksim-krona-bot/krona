@@ -191,6 +191,27 @@ struct ThermalOptions {
     }
 };
 
+/// @brief Builds temperature controls with the same time integration and mesh numerics as SIMPLE.
+/// @param config Flow configuration with a thermal equation.
+/// @return Independent thermal solver settings.
+[[nodiscard]] inline ThermalOptions make_thermal_options(const transport::incompressible::Configuration& config) {
+    const auto& thermal = config.thermal.value();
+    ThermalOptions options;
+    options.heat_capacity = thermal.heat_capacity;
+    auto& scalar = options.scalar;
+    scalar.time_scheme = config.time_scheme;
+    scalar.time_step = config.time_step;
+    scalar.gradient = config.gradient;
+    scalar.diffusion_geometry = config.diffusion_geometry;
+    scalar.nonorthogonal_correction = config.nonorthogonal_correction;
+    scalar.reconstruction = thermal.reconstruction;
+    scalar.outer = thermal.outer;
+    scalar.linear = detail::linear_options(thermal.linear);
+    scalar.field_tag = thermal.field_tag;
+    scalar.gradient_tag = thermal.gradient_tag;
+    return options;
+}
+
 /// @brief Convergence and conservation diagnostics recorded for one SIMPLE outer iteration.
 struct IterationRecord {
     int iteration = 0;                                   ///< Zero-based SIMPLE iteration index within the solve or step.

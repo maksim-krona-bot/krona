@@ -127,20 +127,23 @@ public:
     /// @brief Collectively solves the steady equation and fills the owned field.
     /// @details The owned field is ready on return. Ghost values and boundary slots may
     /// still hold samples from before the final update.
-    /// @tparam Boundary Finalized scalar boundary manager.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view.
     /// @tparam Flux Callable returning the integrated face mass flow rate.
     /// @tparam Law Diffusion coefficient law.
+    /// @tparam Inflow Device policy supplying incoming scalar values from the boundary condition.
     /// @tparam Source Callable returning source density for an owned cell.
-    /// @param boundary Finalized scalar boundary manager for this mesh and execution instance.
+    /// @param boundary Finalized scalar boundary manager or projected view for this mesh and execution instance.
     /// @param flux Provider of the signed mass flow rate already integrated over each face.
     /// @param law Isotropic diffusion law with a face coefficient provider.
+    /// @param inflow Policy evaluated only on incoming convective fluxes.
     /// @param source Device-callable provider of source density per owned cell.
     /// @return Evaluation time and the linear iteration count for each outer update.
-    template<class Boundary, class Flux, class Law, class Source = transport::balance::UniformSource<Real>>
+    template<class Boundary, class Flux, class Law, class Source = transport::balance::UniformSource<Real>,
+             class Inflow = cv::FixedValueInflow>
     [[nodiscard]] StepResult<Real> solve_steady(const Boundary& boundary, const Flux& flux,
-                                                const Law& law, const Source& source = {}) {
+                                                const Law& law, const Source& source = {}, const Inflow& inflow = {}) {
         mpi::require(!history_, "Scalar solver: solve_steady requires the steady time scheme");
-        assemble_base_system(boundary, flux, law, source, Real{0}, [](const auto&) {});
+        assemble_base_system(boundary, flux, law, source, inflow, Real{0}, [](const auto&) {});
         auto result = solve_updates(boundary, flux, law, Real{0});
         exec_.fence("scalar solver: steady solution ready");
         return result;
@@ -149,26 +152,29 @@ public:
     /// @brief Collectively advances one fixed step and stores the accepted owned state.
     /// @details The owned field and accepted history are ready on return. Ghost values and
     /// boundary slots may still hold samples from before the final update.
-    /// @tparam Boundary Finalized scalar boundary manager.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view.
     /// @tparam Flux Callable returning the integrated face mass flow rate.
     /// @tparam Law Diffusion coefficient law.
     /// @tparam Mass Callable returning integrated cell mass for an owned cell.
+    /// @tparam Inflow Device policy supplying incoming scalar values from the boundary condition.
     /// @tparam Source Callable returning source density for an owned cell.
-    /// @param boundary Finalized scalar boundary manager for this mesh and execution instance.
+    /// @param boundary Finalized scalar boundary manager or projected view for this mesh and execution instance.
     /// @param flux Face mass flow rate provider for next_time().
     /// @param law Isotropic diffusion law for next_time().
     /// @param mass Provider of integrated cell mass at next_time(). Accepted masses are kept with their scalars.
+    /// @param inflow Policy evaluated only on incoming convective fluxes.
     /// @param source Device-callable source density for next_time().
     /// @return Accepted time and the linear iteration count for each outer update.
-    template<class Boundary, class Flux, class Law, class Mass, class Source = transport::balance::UniformSource<Real>>
+    template<class Boundary, class Flux, class Law, class Mass, class Source = transport::balance::UniformSource<Real>,
+             class Inflow = cv::FixedValueInflow>
     [[nodiscard]] StepResult<Real> advance(const Boundary& boundary, const Flux& flux, const Law& law,
-                                           const Mass& mass, const Source& source = {}) {
+                                           const Mass& mass, const Source& source = {}, const Inflow& inflow = {}) {
         mpi::require(history_ && history_->size() != 0, "Scalar solver: initialize transient history before advancing");
         const Real next = next_time();
         const Real dt = static_cast<Real>(options_.time_step);
         sample_mass(mass);
         const tt::CellMass current_mass{mass_values_};
-        assemble_base_system(boundary, flux, law, source, next, [&](const auto& target) {
+        assemble_base_system(boundary, flux, law, source, inflow, next, [&](const auto& target) {
             if (options_.time_scheme == ts::TimeScheme::Bdf2 && history_->size() == 2)
                 temporal_.add_system_async(target, status_, nt::Bdf2{}.coefficients(dt),
                                            current_mass, history_->template history<2>());
@@ -258,25 +264,27 @@ private:
     }
 
     /// @brief Builds the frozen low-order system and saves its RHS when corrections are active.
-    /// @tparam Boundary Finalized scalar boundary manager for the solver mesh.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.
     /// @tparam Flux Provider of the integrated face mass flow rate.
     /// @tparam Law Diffusion coefficient law.
+    /// @tparam Inflow Device policy supplying incoming scalar values from the boundary condition.
     /// @tparam Source Provider of source density per owned cell.
     /// @tparam TimeTerm Host callable adding the time term to the system, or a no-op for steady solves.
     /// @param boundary Boundary conditions used in the low-order system.
     /// @param flux Supplies the convective face mass flow rate.
     /// @param law Supplies the diffusion coefficient.
+    /// @param inflow Policy evaluated only on incoming convective fluxes.
     /// @param source Supplies the source density.
     /// @param time Physical time used when evaluating face inputs.
     /// @param add_time Adds the time derivative before spatial assembly.
-    template<class Boundary, class Flux, class Law, class Source, class TimeTerm>
+    template<class Boundary, class Flux, class Law, class Source, class Inflow, class TimeTerm>
     void assemble_base_system(const Boundary& boundary, const Flux& flux, const Law& law, const Source& source,
-                              Real time, const TimeTerm& add_time);
+                              const Inflow& inflow, Real time, const TimeTerm& add_time);
 
     /// @brief Solves the assembled system and updates the scalar.
     /// @details Takes one full update for the base system. When corrections are active,
     /// runs the configured number of relaxed outer updates.
-    /// @tparam Boundary Finalized scalar boundary manager for the solver mesh.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.
     /// @tparam Flux Provider of the integrated face mass flow rate.
     /// @tparam Law Diffusion coefficient law.
     /// @param boundary Boundary conditions used by the explicit corrections.
@@ -288,7 +296,7 @@ private:
     StepResult<Real> solve_updates(const Boundary& boundary, const Flux& flux, const Law& law, Real time);
 
     /// @brief Prepares ghost values, boundary samples, derivatives and limiter factors for the current scalar.
-    /// @tparam Boundary Finalized scalar boundary manager for the solver mesh.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.
     /// @tparam Law Diffusion coefficient law.
     /// @tparam Correction Reader for the explicit gradient correction at boundary faces.
     /// @tparam PrepareLimiters Host callable that queues limiter calculations when enabled.
@@ -302,7 +310,7 @@ private:
                         const PrepareLimiters& prepare_limiters);
 
     /// @brief Restores the base RHS and adds corrections using the prepared fields.
-    /// @tparam Boundary Finalized scalar boundary manager for the solver mesh.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.
     /// @tparam Law Diffusion coefficient law.
     /// @tparam Correction Reader for the prepared cell gradients.
     /// @tparam AddConvection Host callable that adds the high-order convection correction to the RHS.
@@ -319,7 +327,7 @@ private:
     /// @details Passes two callbacks to the outer loop. One computes limiter factors
     /// for the current scalar field when limiting is enabled. The other adds the
     /// difference between the high-order and upwind convection terms to the RHS.
-    /// @tparam Boundary Finalized scalar boundary manager for the solver mesh.
+    /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.
     /// @tparam Flux Provider of the integrated face mass flow rate.
     /// @tparam Visit Host callable that runs the outer loop with the correction and limiter callbacks.
     /// @param boundary Boundary conditions used by the convection correction.

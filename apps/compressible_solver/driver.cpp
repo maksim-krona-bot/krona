@@ -8,12 +8,10 @@
 #include <krona/fields/field_storage.hpp>
 #include <krona/fields/pack.hpp>
 #include <krona/io/solver_mesh/hdf5_reader.hpp>
-#include <krona/linalg/runtime.hpp>
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
 #include <krona/mpi/collectives.hpp>
 #include <krona/solvers/compressible/solver.hpp>
-#include <krona/toml_config/file.hpp>
 #include <krona/transport/compressible/config.hpp>
 
 #include "../field_snapshot.hpp"
@@ -24,7 +22,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
-#include <limits>
 #include <span>
 #include <string>
 
@@ -39,16 +36,6 @@ namespace gr = numerics::gradient;
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
 using Gas = thermodynamics::IdealGas<Real>;
-
-void broadcast_options(Options& options, mpi::CommView comm) {
-    auto verbosity = static_cast<int>(options.verbosity);
-    mpi::broadcast(comm, verbosity);
-    toml_config::broadcast(options.mesh, comm);
-    toml_config::broadcast(options.config, comm);
-    toml_config::broadcast(options.boundary, comm);
-    toml_config::broadcast(options.output_directory, comm);
-    options.verbosity = static_cast<Verbosity>(verbosity);
-}
 
 linalg::SolverOptions linear_options(const ct::LinearOptions& input) {
     linalg::SolverOptions options;
@@ -227,10 +214,8 @@ int solve(const Options& options, mpi::CommView comm) {
     }
 
     const bool restarting = initial_step.dt > 0;
-    const std::uint64_t start_step = restarting ? initial_step.step : 0;
     const auto steps = static_cast<std::uint64_t>(config.steps);
-    mpi::require(steps <= std::numeric_limits<std::uint64_t>::max() - start_step,
-                 "Flow: physical snapshot index overflow");
+    const auto start_step = restart_offset(initial_step, steps);
     solver.initialize_history(restarting ? initial_step.time : 0.0);
 
     const auto every = static_cast<std::uint64_t>(config.output_every);
@@ -252,9 +237,9 @@ int solve(const Options& options, mpi::CommView comm) {
                          result.initial_residual, result.final_residual);
         }
         const bool final = index + 1 == steps;
-        if (write_output && (final || (every > 0 && accepted % every == 0))) {
-            const auto name = every > 0 ? "step_" + std::to_string(accepted) + ".h5" : final_name;
-            write_solution(exec, output_directory / name, primitives, conserved, block,
+        const auto path = snapshot_path(output_directory, final_name, every, accepted, final);
+        if (!path.empty()) {
+            write_solution(exec, path, primitives, conserved, block,
                            {accepted, step.time, settings.time->dt}, comm);
         }
     }
@@ -267,24 +252,7 @@ int solve(const Options& options, mpi::CommView comm) {
 } // namespace
 
 int run(int argc, char* const* argv, mpi::CommView comm) noexcept {
-    return mpi::guarded([&] {
-        ParseResult parsed;
-        if (comm.rank() == 0) parsed = parse_arguments(argc, argv);
-        int action = static_cast<int>(parsed.action);
-        mpi::broadcast(comm, action);
-        if (action == static_cast<int>(CliAction::help)) {
-            if (comm.rank() == 0) usage(stdout);
-            return EXIT_SUCCESS;
-        }
-        if (action == static_cast<int>(CliAction::error)) {
-            if (comm.rank() == 0) print_error(parsed, stderr);
-            return EXIT_FAILURE;
-        }
-        broadcast_options(parsed.options, comm);
-
-        const linalg::Runtime runtime(comm);
-        return mpi::guarded([&] { return solve(parsed.options, comm); });
-    });
+    return solver_cli::run(argc, argv, comm, cli, solve);
 }
 
 } // namespace krona::apps::compressible_solver

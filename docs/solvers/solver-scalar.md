@@ -17,7 +17,7 @@ The field contains owned cells followed by MPI ghosts. Append one slot per bound
 
 Construct the solver with the host partition, matching device mesh and cell-to-face incidence, auxiliary geometry view and halo plan. When gradients are needed, attach the metrics selected by `numerics::gradient::requirements()`. Diffusion can compute face normal distances and area-to-distance ratios from the mesh or reuse cached values. The same applies to the face interpolation weights and nonorthogonality vectors used by its correction.
 
-The finalized scalar boundary manager must use the same mesh and execution instance. Use matching halo tags across neighbour ranks and distinct tags for exchange groups that can be active simultaneously.
+The finalized scalar boundary manager or projected scalar view must use the same mesh and execution instance. Use matching halo tags across neighbour ranks and distinct tags for exchange groups that can be active simultaneously.
 
 ## 2. Providers and time integration
 
@@ -58,6 +58,8 @@ The example assumes `phi` is a writable one-component `FieldView`. The caller su
 ## 3. Assembly and outer updates
 
 ### 1. Assemble the base system
+
+Both `solve_steady(boundary, flux, law, source, inflow)` and `advance(boundary, flux, law, mass, source, inflow)` accept an optional final inflow policy. By default `FixedValueInflow` samples the scalar fixed value. A custom device policy can take `(context, condition)` or `(context, condition, mass_rate)` and supply the transported value for inward mass flux independently of the diffusion relation. Return a nonfinite value to flag invalid inflow data.
 
 The solver builds the CSR pattern once. Each call to `solve_steady()` or `advance()` assembles fresh coefficients and a base RHS. It evaluates the providers and boundary profiles at time zero for a steady solve and at the new step time for a transient solve.
 

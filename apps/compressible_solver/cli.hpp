@@ -1,33 +1,18 @@
 #pragma once
 
-#include <cstdio>
-#include <string>
+#include "../solver_cli.hpp"
 
 namespace krona::apps::compressible_solver {
 
-inline constexpr char program[] = "krona_compressible_solver";
+using solver_cli::Options;
+using solver_cli::Verbosity;
 
-enum class Verbosity : int { quiet, summary, detailed };
-enum class CliAction : int { run, help, error };
+inline constexpr char program[] = "krona_compressible_solver"; ///< Executable name in diagnostics.
 
-struct Options {
-    std::string mesh;
-    std::string config;
-    std::string boundary;
-    std::string output_directory;
-    Verbosity verbosity = Verbosity::quiet;
-};
-
-struct ParseResult {
-    Options options;
-    CliAction action = CliAction::run;
-    std::string error;
-    std::string argument;
-};
-
-/// @brief Parses local command-line syntax. Rank zero broadcasts the result in the driver.
-[[nodiscard]] ParseResult parse_arguments(int argc, char* const* argv);
+/// @brief Prints command-line help without reading input files.
+/// @param stream Destination for help or diagnostics.
 void usage(std::FILE* stream) noexcept;
-void print_error(const ParseResult& result, std::FILE* stream) noexcept;
+
+inline constexpr solver_cli::Program cli{program, usage}; ///< Supported command-line options.
 
 } // namespace krona::apps::compressible_solver

@@ -12,6 +12,7 @@ Include `<krona/solvers/incompressible/solver.hpp>` and link `krona::solver_inco
 - [4. One SIMPLE iteration](#4-one-simple-iteration)
 - [5. Convergence, diagnostics, and output state](#5-convergence-diagnostics-and-output-state)
 - [6. Thermal coupling](#6-thermal-coupling)
+- [7. Command-line application](#7-command-line-application)
 
 ## 1. Ownership and inputs
 
@@ -33,7 +34,9 @@ Keep the mesh storage, `CellFaces` connectivity, auxiliary geometry cache, halo 
 
 ## 2. Options and MPI tags
 
-Construct `Options` directly or copy the numerical controls from flow configuration
+Construct `Options` directly or copy the numerical controls from a
+[flow configuration](../transport/transport-incompressible.md#8-flow-configuration).
+The `krona::solver_incompressible` target links the configuration reader.
 
 ```cpp
 #include <krona/transport/incompressible/config.hpp>
@@ -45,7 +48,9 @@ const auto config = inc::read_config("flow.toml", comm);
 const si::Options options = si::make_options(config);
 ```
 
-The copy includes both linear solvers and all halo tags. The caller uses `config.dynamic_viscosity` and `config.body_force` to construct providers and handles `config.initial`, `config.steps` and `config.output` separately.
+The copy includes both linear solvers and all halo tags. The caller uses
+`config.dynamic_viscosity` and `config.body_force` to construct providers
+and handles `config.initial`, `config.steps` and `config.output` separately.
 
 Key fields of `krona::solvers::incompressible::Options`:
 
@@ -172,6 +177,8 @@ Here `r_mom_ref` and `r_cont_ref` are the running maxima of `total_momentum_resi
 - **Output state:** owned `velocity` and `pressure` are current on return. `pressure` ghosts and boundary slots may still hold pre-update values; `velocity` ghosts are exchanged during `advance()`, not after the final update of `solve_steady()`.
 - **Accessors:** `options()`, `mass_flux()`, `mass_flux_provider()` (for passing to `ConvectionOperator`), `pressure_anchored()`, `accepted_steps()`, `reset_mass_flux()`, `quadratic_degree_counts()`, and `next_time()`.
 
+Use `solver.set_iteration_observer(callback)` to report convergence during a run. Each rank calls its own host callback with a `const si::IterationRecord&` after each completed iteration, including the last. The residuals are already global. Register only on rank zero for local printing and pass `{}` to remove the callback.
+
 The solver owns one `diagnostics::Status` combining `transport::scalar::DiagnosticGroup`, `transport::balance::DiagnosticGroup`, `transport::transient::DiagnosticGroup`, and `transport::incompressible::DiagnosticGroup`.
 
 ## 6. Thermal coupling
@@ -191,9 +198,49 @@ si::ThermalCoupling<Exec, Real> thermal(
     temperature.view(), thermal_options, options, comm, exec);
 
 const tp::UniformCoefficient<Real> k{Real{0.025}};
+// thermal_boundary is a finalized physical manager with temperature data.
+const auto temp_boundary = inc::temperature_boundary_view(thermal_boundary);
 const auto res = thermal.solve_steady(solver, temp_boundary, k);
 ```
 
-- Pass a finalized [scalar boundary manager](../boundary/boundary-scalar.md) for `temp_boundary`, a conductivity provider $\lambda \ge 0$ (wrapped internally in `IsotropicDiffusion`), and an optional volumetric heat-source density provider ($q'''$, defaulting to zero).
+- The projection borrows the physical manager. Keep it alive for each solve. Inlets and isothermal walls supply fixed temperatures, heat-flux walls supply outward heat flux, and adiabatic walls, symmetry and slip walls have zero normal gradient. A pressure outlet has zero diffusive gradient in either direction. Only incoming mass samples its prescribed backflow temperature. Rejected or missing backflow data trigger the convection diagnostics.
+- A finalized [scalar boundary manager](../boundary/boundary-scalar.md) also works as `temp_boundary`. Pass a conductivity provider $\lambda \ge 0$ (wrapped internally in `IsotropicDiffusion`), and an optional volumetric heat-source density provider ($q'''$, defaulting to zero).
 - For transient runs, set `thermal_options.scalar.time_scheme` and `time_step`, call `thermal.initialize_history(initial_time)` once, and call `thermal.advance(solver, temp_boundary, k, source)` after each flow step.
 - Use `scalar_solver()` for direct access to the wrapped `solvers::scalar::Solver`, and `heat_capacity()` to read $c_p$.
+
+## 7. Command-line application
+
+`krona_incompressible_solver` runs steady or transient SIMPLE with constant density, uniform viscosity and a uniform volumetric force. An optional energy equation uses the corrected face mass flow rates. See the [square duct example](../../examples/transport/incompressible/README.md) and [flow configuration](../transport/transport-incompressible.md).
+
+```sh
+mpirun -np 2 krona_incompressible_solver mesh.h5 flow.toml bc.toml --outdir results -v
+```
+
+Use the same MPI size as the mesh partition. The application reads physical patches from `bc.toml`, including tabulated profiles. It uses the default pressure projection. For a hydrostatic field requiring a prescribed wall pressure gradient, supply a separate `pressure_boundary` through the C++ interface in section 3.
+
+- `-v` reports the mesh, physical steps, stopping decisions and residual norms. `-vv` also reports each SIMPLE iteration and the Krylov counts for the three velocity components and pressure correction. Reaching the SIMPLE limit keeps the last valid state and returns success.
+- `--outdir` overrides `[flow.output].directory`. Without either setting, no snapshots are written. Steady solves and transient runs with `every = 0` write `incompressible.h5`. For `every > 0`, transient runs write `step_N.h5` at multiples of the interval and at the final step.
+- A snapshot contains owned-cell `pressure`, three-component `velocity` and, for thermal runs, `temperature`. `[flow.initial].snapshot` replaces all uniform initial fields. A thermal restart requires a positive temperature field in the snapshot. Use the same decomposition. A steady snapshot starts physical time and step numbering at zero. A transient snapshot continues both, and `steps` counts additional steps.
+- Restart reconstructs mass fluxes from velocity and begins with one history level. BDF2 therefore uses backward Euler on the first step after restart. The reconstructed flux and missing older level can change the trajectory compared with an uninterrupted run.
+
+### Thermal runs
+
+Add `[flow.thermal]` to enable the temperature equation. See the [heated duct configuration](../../examples/transport/incompressible/heated_flow.toml) and its [boundary data](../../examples/transport/incompressible/heated_bc.toml).
+
+```toml
+[flow.initial]
+pressure = 0.0
+velocity = [0.0, 0.0, 0.0]
+temperature = 300.0
+
+[flow.thermal]
+heat_capacity = 1000.0
+conductivity = 0.5
+source = 0.0
+```
+
+The application uses `si::make_thermal_options(config)`, a thermal constant-density material and the same physical boundary manager for momentum and energy. Give each velocity inlet a positive absolute temperature. For a pressure outlet with `DIRECTION_TEMPERATURE`, supply a positive backflow temperature. Use `ISOTHERMAL_WALL` for fixed temperature or `HEAT_FLUX_WALL` for specified outward heat flux in W/m². Positive flux removes heat from the fluid.
+
+For steady flow, the energy solve follows the completed SIMPLE loop. For transient flow, both histories start at the same time and advance once per physical step. A step at the SIMPLE iteration limit still advances temperature using the last corrected mass flux. The coupling is one-way. Fluid properties and momentum are independent of temperature. The model omits buoyancy, viscous heating and conduction in solid regions.
+
+Use `-v` for global temperature extrema and `-vv` for linear iterations per temperature update. Each update solves a frozen scalar system. If deferred terms are active, choose enough updates to resolve them. The SIMPLE residuals describe the flow equations only. For steady conduction in a closed domain, provide a temperature reference such as an isothermal wall. Prescribing heat flux alone leaves the absolute temperature undetermined.

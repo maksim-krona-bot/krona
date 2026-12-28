@@ -18,6 +18,7 @@ namespace krona::transport::incompressible {
 struct InitialOptions {
     StorageReal pressure = 0;                                   ///< Uniform starting pressure, which may be gauge pressure.
     std::array<StorageReal, 3> velocity{};                      ///< Uniform starting Cartesian velocity.
+    StorageReal temperature = 300;                              ///< Uniform absolute temperature in thermal runs.
     std::filesystem::path snapshot;                             ///< HDF5 field snapshot path, mutually exclusive with uniform fields.
 };
 
@@ -41,9 +42,22 @@ struct LinearOptions {
     scalar::TrilinosLinearOptions trilinos{};                   ///< Optional Trilinos overrides.
 };
 
+/// @brief Constant-property energy equation driven by the corrected SIMPLE mass flux.
+struct ThermalConfiguration {
+    ComputeReal heat_capacity = 1;                  ///< Specific heat in J/(kg K).
+    ComputeReal conductivity = 1;                   ///< Thermal conductivity in W/(m K).
+    ComputeReal source = 0;                         ///< Volumetric heat addition in W/m^3.
+    scalar::ReconstructionOptions reconstruction;   ///< Temperature convection scheme.
+    scalar::IterationOptions outer;                 ///< Deferred correction updates.
+    LinearOptions linear{"FGMRES", "RELAXATION"};   ///< Temperature linear system.
+    int field_tag = 101;                            ///< Temperature halo tag.
+    int gradient_tag = 102;                         ///< Temperature derivative halo tag.
+};
+
 /// @brief Host configuration of a constant-density flow from the `[flow]` table.
 /// @details The application owns the initial fields, physical data providers and output schedule.
 struct Configuration {
+    std::optional<ThermalConfiguration> thermal;                ///< Present when [flow.thermal] is configured.
     InitialOptions initial;                                     ///< Uniform initial fields or an HDF5 snapshot.
     ComputeReal dynamic_viscosity = static_cast<ComputeReal>(1e-3); ///< Uniform dynamic viscosity.
     std::array<ComputeReal, 3> body_force{};                    ///< Uniform force per unit volume.

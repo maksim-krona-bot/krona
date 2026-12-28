@@ -2,6 +2,7 @@
 
 #include <krona/solvers/incompressible/options.hpp>
 #include <krona/solvers/scalar/solver.hpp>
+#include <krona/transport/incompressible/boundary/temperature_boundary.hpp>
 #include <krona/transport/transient/mass.hpp>
 
 #include <Kokkos_Core.hpp>
@@ -18,7 +19,7 @@ namespace krona::solvers::incompressible {
 /// (`rho * c_p * u * T`), so `boundary::scalar::FixedFlux` accepts physical heat-flux density directly.
 template<class View, class Real = ComputeReal>
 struct ScaledFaceMassFlux {
-    View values;         ///< Signed face-integrated mass flow rates `m_f`.
+    View values;          ///< Signed face-integrated mass flow rates `m_f`.
     Real scale = Real{1}; ///< Constant positive multiplier (`c_p`).
 
     /// @brief Evaluates `scale * m_f` for a centroid face or boundary context.
@@ -46,7 +47,7 @@ class ThermalCoupling {
 
 public:
     using scalar_solver_type = solvers::scalar::Solver<Exec, Real, Storage, Layout>; ///< Reused scalar solver type.
-    using Field = typename scalar_solver_type::Field;                              ///< Borrowed writable temperature field view.
+    using Field = typename scalar_solver_type::Field;                                ///< Borrowed writable temperature field view.
 
     /// @brief Constructs the coupled energy solver and checks tag separation against `flow_options`.
     /// @param host Host mesh partition matching the flow solver.
@@ -89,11 +90,11 @@ public:
 
     /// @brief Solves the steady energy equation using the latest corrected mass flux from `flow_solver`.
     /// @tparam FlowSolver Instantiation of `SimpleSolver`.
-    /// @tparam Boundary Finalized `boundary::scalar::Manager` for temperature.
+    /// @tparam Boundary Finalized scalar boundary manager or `temperature_boundary_view`.
     /// @tparam Conductivity Face thermal conductivity provider (`lambda >= 0`).
     /// @tparam Source Device-callable volumetric heat-source density provider (`q'''`).
     /// @param flow_solver Flow solver whose `mass_flux()` supplies the convective field.
-    /// @param boundary Finalized scalar boundary manager for temperature.
+    /// @param boundary Scalar temperature conditions for diffusion and incoming convection.
     /// @param conductivity Thermal conductivity provider wrapped in `transport::IsotropicDiffusion`.
     /// @param source Volumetric heat-source density provider (defaults to zero).
     /// @return Evaluation time and linear iteration counts from `solvers::scalar::Solver`.
@@ -103,16 +104,17 @@ public:
         const FlowSolver& flow_solver, const Boundary& boundary,
         const Conductivity& conductivity, const Source& source = {}) {
         const ScaledFaceMassFlux<decltype(flow_solver.mass_flux()), Real> flux{flow_solver.mass_flux(), cp_};
-        return solver_.solve_steady(boundary, flux, transport::IsotropicDiffusion{conductivity}, source);
+        return solver_.solve_steady(boundary, flux, transport::IsotropicDiffusion{conductivity}, source,
+                                    transport::incompressible::TemperatureBoundaryInflow{});
     }
 
     /// @brief Advances the transient energy equation one fixed step using `flow_solver`'s latest mass flux.
     /// @tparam FlowSolver Instantiation of `SimpleSolver`.
-    /// @tparam Boundary Finalized `boundary::scalar::Manager` for temperature.
+    /// @tparam Boundary Finalized scalar boundary manager or `temperature_boundary_view`.
     /// @tparam Conductivity Face thermal conductivity provider (`lambda >= 0`).
     /// @tparam Source Device-callable volumetric heat-source density provider (`q'''`).
     /// @param flow_solver Flow solver whose `mass_flux()` supplies the step's convective field.
-    /// @param boundary Finalized scalar boundary manager for temperature.
+    /// @param boundary Scalar temperature conditions for diffusion and incoming convection.
     /// @param conductivity Thermal conductivity provider wrapped in `transport::IsotropicDiffusion`.
     /// @param source Volumetric heat-source density provider (defaults to zero).
     /// @return Accepted time and linear iteration counts from `solvers::scalar::Solver`.
@@ -123,7 +125,8 @@ public:
         const Conductivity& conductivity, const Source& source = {}) {
         const ScaledFaceMassFlux<decltype(flow_solver.mass_flux()), Real> flux{flow_solver.mass_flux(), cp_};
         const transport::transient::DensityVolumeMass<decltype(volumes_), Real> mass{volumes_, rho_ * cp_};
-        return solver_.advance(boundary, flux, transport::IsotropicDiffusion{conductivity}, mass, source);
+        return solver_.advance(boundary, flux, transport::IsotropicDiffusion{conductivity}, mass, source,
+                               transport::incompressible::TemperatureBoundaryInflow{});
     }
 
     /// @brief Returns direct read/write access to the underlying `solvers::scalar::Solver`.

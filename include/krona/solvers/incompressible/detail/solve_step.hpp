@@ -617,6 +617,7 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
 
         result.pressure_anchored = rec.pressure_anchored;
         result.history.push_back(rec);
+        if (observer_) observer_(result.history.back());
         result.iterations = iter + 1;
         if (converged) {
             result.converged = true;

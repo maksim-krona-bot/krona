@@ -35,9 +35,42 @@ struct UniformMassFlux {
     KOKKOS_INLINE_FUNCTION Real operator()(const Context&) const { return value; }
 };
 
-/// @brief Samples the prescribed scalar when mass enters through a boundary face.
-/// A condition without a fixed value returns NaN so the diagnostic batch reports missing inflow data.
+/// @brief Keeps a zero normal gradient even when the flow reverses.
+/// @tparam Provider Number or face profile used only by incoming convection.
+template<class Provider>
+struct Outlet {
+    Provider backflow; ///< Value carried into the domain by reverse flow.
+
+    /// @brief Checks the profile before any kernel can read it.
+    /// @tparam Exec Execution space that samples the profile.
+    /// @param range Faces of this outlet on the current rank.
+    template<class Exec>
+    void validate(boundary::PatchRange range) const { boundary::profile::validate<Exec>(backflow, range); }
+
+    /// @brief Extrapolates from the owner for diffusion and gradient reconstruction.
+    /// @tparam Real Arithmetic type of the face context.
+    /// @param c Face geometry and time.
+    /// @param increment Tangential correction at the face.
+    /// @return The same relation as a zero normal gradient.
+    template<class Real>
+    KOKKOS_INLINE_FUNCTION auto operator()(const boundary::FaceContext<Real>& c, Real increment = 0) const {
+        return boundary::scalar::NormalGradient<Real>{}(c, increment);
+    }
+};
+
+/// @brief Samples a fixed value or an outlet backflow profile when mass enters the domain.
 struct FixedValueInflow {
+    /// @brief Reads an outlet profile only on faces with inward mass flux.
+    /// @tparam Real Arithmetic type of the face context.
+    /// @tparam Provider Number or profile for incoming fluid.
+    /// @param c Boundary face and time.
+    /// @param condition Outlet with a prescribed backflow value.
+    /// @return Value carried in by reverse flow.
+    template<class Real, class Provider>
+    KOKKOS_INLINE_FUNCTION Real operator()(const boundary::FaceContext<Real>& c, const Outlet<Provider>& condition) const {
+        return static_cast<Real>(boundary::profile::sample(condition.backflow, c));
+    }
+
     /// @brief Reads the fixed scalar value or samples its profile at this face and time.
     /// @tparam Real Arithmetic type used by the transport kernel.
     /// @tparam Condition Scalar condition assigned to the face.

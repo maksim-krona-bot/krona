@@ -36,3 +36,47 @@ foreach(case IN ITEMS positive negative zero rotation jacobian conservative inpu
         TIMEOUT 90
         SERIAL)
 endforeach()
+
+add_executable(krona_test_turbulence_boundary test_boundary.cpp)
+target_link_libraries(krona_test_turbulence_boundary PRIVATE
+    krona_test_harness krona::transport_turbulence_boundary krona::transport_scalar_diffusion
+    krona::transport_incompressible)
+
+foreach(case IN ITEMS faces fluxes profiles open temperature)
+    krona_add_test(
+        NAME "transport.turbulence.boundary.${case}"
+        TARGET krona_test_turbulence_boundary
+        CASE "${case}"
+        LABELS "transport;turbulence;boundary"
+        TIMEOUT 90
+        SERIAL)
+endforeach()
+
+foreach(case IN ITEMS faces fluxes)
+    krona_add_test(
+        NAME "transport.turbulence.boundary.${case}.mpi2"
+        TARGET krona_test_turbulence_boundary
+        CASE "${case}"
+        RANKS 2
+        LABELS "transport;turbulence;boundary;mpi"
+        TIMEOUT 90
+        SERIAL)
+endforeach()
+
+set(reject_cases reject_inlet reject_missing reject_reverse reject_range)
+set(reject_messages
+    "missing inlet or far-field value"
+    "missing or nonfinite inflow value"
+    "missing or nonfinite inflow value"
+    "patch range mismatch")
+foreach(case message IN ZIP_LISTS reject_cases reject_messages)
+    krona_add_expect_failure_test(
+        NAME "transport.turbulence.boundary.${case}"
+        TARGET krona_test_turbulence_boundary
+        CASE "${case}"
+        EXPECT "${message}"
+        REQUIRE_FATAL_PREFIX "[KRONA fatal]"
+        LABELS "transport;turbulence;boundary;validation"
+        TIMEOUT 60
+        SERIAL)
+endforeach()

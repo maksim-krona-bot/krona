@@ -11,6 +11,8 @@ namespace turb = krona::transport::turbulence;
 
 For a working example, see [Spalart-Allmaras (SA-neg)](spalart-allmaras.md). It shows how to use the same model with a velocity flux or a mass flux.
 
+See [turbulence boundary conditions](boundary.md) for wall values, inlet profiles and outlet backflow.
+
 ## Local model
 
 A model is a device-copyable value containing its constants. It satisfies `turb::Model` and provides `real_type`, a positive compile-time `equations` count, a native `form` and a named local `State`. Model methods are `const` and `KOKKOS_INLINE_FUNCTION`. They operate on one point without a cell index, mesh, EOS, linear system or communication.

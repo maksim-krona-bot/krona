@@ -47,7 +47,7 @@ Zero flux skips reading the scalar, reconstruction, and inflow provider. Output 
 | `FaceMassFlux{view}` | Reads mass flux by local face ID from an accessible rank-1 view covering `n_faces` (strides allowed). |
 | `UniformMassFlux<Real>{value}` | Returns the same signed mass flux on every face (not a uniform velocity field). |
 | Custom flux callable | Device-callable `flux(context)` for both `InteriorFaceContext` and `boundary::FaceContext`. |
-| `FixedValueInflow` | Default inflow policy; samples `FixedValue` boundary conditions. |
+| `FixedValueInflow` | Reads a prescribed inlet value or the backflow value of an `Outlet`. |
 | `NoReconstruction` | Default reconstruction; pure donor-cell upwind. |
 | `Reconstruction` / `make_reconstruction()` | Binds `numerics::reconstruction::FaceTraces` and a value pack, selecting one scalar component. |
 | `AssemblyStatus<Exec>` | Checks both scalar and [balance](../transport-balance.md) diagnostics. |
@@ -207,7 +207,7 @@ convection.add_residual_async(phi_iterate, target.rhs, boundary, status, flux, r
 
 Convection has no separate profile registry — it reads profiles through the scalar boundary manager and `FixedValueInflow`.
 
-- `FixedValueInflow` accepts only `FixedValue<Real, Provider>`. If an actual inflow face (`m < 0`) has a gradient or flux condition, `status.check()` rejects the batch unless you supply a custom inflow callable.
+- `FixedValueInflow` reads `FixedValue<Real, Provider>` and `convection::Outlet{backflow}`. The latter keeps a zero normal gradient for diffusion. Its backflow argument can be a number or a face profile. If an actual inflow face (`m < 0`) has a gradient or flux condition, `status.check()` rejects the batch unless you supply a custom inflow callable.
 - Outflow (`m > 0`) and zero flux never sample the inflow policy.
 - Per-face `PatchValues` views must have exact **local** patch length (`range.end - range.begin`, zero when locally empty). See [BOUNDARY-SCALAR.md](../../boundary/boundary-scalar.md#5-profiles) for details on `PatchValues`, analytic providers, and registering condition types in `Manager`.
 

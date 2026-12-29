@@ -18,22 +18,8 @@ namespace krona::transport::incompressible::detail {
 template<class Manager>
 using boundary_real_t = typename std::remove_cvref_t<Manager>::real_type;
 
-/// @brief True for no-slip wall conditions (`AdiabaticWall`, `IsothermalWall`, `HeatFluxWall`).
-/// @tparam Numeric Sampled numeric condition type.
-/// @tparam Real Floating-point type of the condition parameters.
-template<class Numeric, class Real>
-inline constexpr bool is_no_slip_wall =
-    std::is_same_v<Numeric, boundary::physical::AdiabaticWall<Real>> ||
-    std::is_same_v<Numeric, boundary::physical::IsothermalWall<Real>> ||
-    std::is_same_v<Numeric, boundary::physical::HeatFluxWall<Real>>;
-
-/// @brief True for slip walls and symmetry planes.
-/// @tparam Numeric Sampled numeric condition type.
-/// @tparam Real Floating-point type of the condition parameters.
-template<class Numeric, class Real>
-inline constexpr bool is_slip_or_symmetry =
-    std::is_same_v<Numeric, boundary::physical::SlipWall<Real>> ||
-    std::is_same_v<Numeric, boundary::physical::Symmetry>;
+using boundary::physical::is_no_slip_wall;
+using boundary::physical::is_slip_or_symmetry;
 
 /// @brief True for built-in conditions that admit a zero-gradient pressure projection.
 /// @tparam Numeric Sampled numeric condition type.

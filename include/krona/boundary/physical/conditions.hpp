@@ -2,6 +2,7 @@
 
 #include <krona/boundary/physical/state.hpp>
 
+#include <type_traits>
 #include <variant>
 
 namespace krona::boundary::physical {
@@ -108,6 +109,23 @@ struct PressureOutlet {
     Real pressure = 0;       ///< Target static pressure, which may be gauge pressure in incompressible flow.
     Backflow<Real> backflow; ///< Treatment and data used if flow reverses at the outlet.
 };
+
+/// @brief True for no-slip wall conditions (`AdiabaticWall`, `IsothermalWall`, `HeatFluxWall`).
+/// @tparam Numeric Sampled numeric condition type.
+/// @tparam Real Floating-point type of the condition parameters.
+template<class Numeric, class Real>
+inline constexpr bool is_no_slip_wall =
+    std::is_same_v<Numeric, AdiabaticWall<Real>> ||
+    std::is_same_v<Numeric, IsothermalWall<Real>> ||
+    std::is_same_v<Numeric, HeatFluxWall<Real>>;
+
+/// @brief True for slip walls and symmetry planes.
+/// @tparam Numeric Sampled numeric condition type.
+/// @tparam Real Floating-point type of the condition parameters.
+template<class Numeric, class Real>
+inline constexpr bool is_slip_or_symmetry =
+    std::is_same_v<Numeric, SlipWall<Real>> ||
+    std::is_same_v<Numeric, Symmetry>;
 
 namespace detail {
 

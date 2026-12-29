@@ -28,7 +28,7 @@ void example() {
 
 The first two results serve different equations. Add `mu_t` to the molecular dynamic viscosity for the momentum equation. Use `D` directly in the SA equation with velocity fluxes. It already includes molecular diffusion.
 
-For a real mesh, use [the shared input checks](transport-turbulence.md#diagnostics) before computing cell sources. SA needs a positive molecular kinematic viscosity $\nu=\mu/\rho$ and a positive distance $d$ to the nearest wall. Both must be finite. A missing wall gives an infinite distance, so check which patches you selected. At a wall face, set $q=0$ and evaluate the eddy viscosity directly. The cell source contains $1/d^2$ and has no place on that face.
+For a real mesh, use [the shared input checks](transport-turbulence.md#diagnostics) before computing cell sources. SA needs a positive molecular kinematic viscosity $\nu=\mu/\rho$ and a positive distance $d$ to the nearest wall. Both must be finite. A missing wall gives an infinite distance, so check which patches you selected. At a no-slip wall the [SA boundary view](boundary.md) sets $q=0$. Evaluate the eddy viscosity directly there. The cell source contains $1/d^2$ and has no place on that face.
 
 ## Read the source terms
 

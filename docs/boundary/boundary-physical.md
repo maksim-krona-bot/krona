@@ -40,6 +40,8 @@ The physical manager uses the [shared patch manager](boundary.md) for binding, f
 
 All evaluators use [`flow::Primitive<Real, Model::thermal>`](../flow/flow.md). `boundary::physical::Vector<Real>` and `Matrix<Real>` are aliases for `math::Vector3<Real>` and `math::Matrix3<Real>`.
 
+To classify walls in a projection, first get the numeric type with `condition_type_t<Condition>`. Then use `is_no_slip_wall<Numeric, Real>` for the three thermal wall types or `is_slip_or_symmetry<Numeric, Real>` for slip walls and symmetry planes. This also works with profiled conditions.
+
 ## 2. Models and mesh contracts
 
 | Model | Capabilities |

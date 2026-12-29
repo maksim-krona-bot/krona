@@ -57,10 +57,12 @@ struct NewtonianStress {
         const auto status = detail::input_status(g, mu, bulk);
         if (status != Status::Success) return detail::fail_scalar<R>(status);
 
-        const R theta = detail::divergence(g);
+        const R theta = divergence(g);
         const R third = theta / R{3};
-        const SymmetricStress<R> deviator{g.du_dx - third, g.dv_dy - third, g.dw_dz - third,
-            (g.du_dy + g.dv_dx) / R{2}, (g.du_dz + g.dw_dx) / R{2}, (g.dv_dz + g.dw_dy) / R{2}};
+        auto deviator = strain_rate(g);
+        deviator.xx -= third;
+        deviator.yy -= third;
+        deviator.zz -= third;
         const R value = R{2} * mu * math::double_contract(deviator, deviator) + bulk * theta * theta;
         if (!Kokkos::isfinite(value)) return detail::fail_scalar<R>(Status::NonfiniteResult);
         return {value};

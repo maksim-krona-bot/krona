@@ -752,6 +752,7 @@ krona_interface(time_derivative krona::execution krona::mpi)
 # Molecular transport properties are independent of EOS, mesh and transport operators.
 krona_interface(transport_properties krona::execution krona::mpi)
 krona_interface(transport_diffusion krona::mesh_device)
+krona_interface(transport_turbulence krona::viscous krona::fields krona::diagnostics)
 
 
     #==================================

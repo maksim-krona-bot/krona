@@ -6,7 +6,7 @@
 
 namespace krona::transport::properties {
 
-/// @brief Molecular transport coefficients in a consistent system of units.
+/// @brief Transport coefficients in a consistent system of units.
 /// @tparam Real Floating-point type used to store the evaluated coefficients.
 template<class Real = ComputeReal>
 struct Coefficients {

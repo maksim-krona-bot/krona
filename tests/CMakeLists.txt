@@ -27,6 +27,7 @@ add_subdirectory(numerics)
 add_subdirectory(boundary)
 
 add_subdirectory(transport/properties)
+add_subdirectory(transport/turbulence)
 add_subdirectory(transport/balance)
 add_subdirectory(transport/scalar)
 add_subdirectory(transport/euler)

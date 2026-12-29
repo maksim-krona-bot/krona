@@ -1,6 +1,6 @@
 #pragma once
 
-#include <krona/numerics/viscous/types.hpp>
+#include <krona/numerics/viscous/kinematics.hpp>
 #include <Kokkos_NumericTraits.hpp>
 
 namespace krona::numerics::viscous::detail {
@@ -13,17 +13,6 @@ namespace krona::numerics::viscous::detail {
 template<class R, class V>
 KOKKOS_INLINE_FUNCTION math::Vector3<R> components(const V& v) {
     return {static_cast<R>(v.x), static_cast<R>(v.y), static_cast<R>(v.z)};
-}
-
-/// @brief Checks that all nine components of a velocity gradient are finite.
-/// @tparam R Floating-point scalar type of the gradient.
-/// @param g Velocity gradient tensor to inspect.
-/// @return True if every derivative entry is finite.
-template<class R>
-KOKKOS_INLINE_FUNCTION bool finite(VelocityGradient<R> g) {
-    return Kokkos::isfinite(g.du_dx) && Kokkos::isfinite(g.du_dy) && Kokkos::isfinite(g.du_dz) &&
-           Kokkos::isfinite(g.dv_dx) && Kokkos::isfinite(g.dv_dy) && Kokkos::isfinite(g.dv_dz) &&
-           Kokkos::isfinite(g.dw_dx) && Kokkos::isfinite(g.dw_dy) && Kokkos::isfinite(g.dw_dz);
 }
 
 /// @brief Checks that a normal vector is finite and has unit length within tolerance.
@@ -60,16 +49,7 @@ KOKKOS_INLINE_FUNCTION bool coefficient_valid(R x) {
 template<class R>
 KOKKOS_INLINE_FUNCTION Status input_status(VelocityGradient<R> g, R mu, R bulk) {
     if (!coefficient_valid(mu) || !coefficient_valid(bulk)) return Status::InvalidCoefficient;
-    return finite(g) ? Status::Success : Status::InvalidGradient;
-}
-
-/// @brief Computes the velocity divergence du/dx + dv/dy + dw/dz.
-/// @tparam R Floating-point arithmetic type.
-/// @param g Velocity gradient tensor.
-/// @return Trace of the velocity gradient.
-template<class R>
-KOKKOS_INLINE_FUNCTION R divergence(VelocityGradient<R> g) {
-    return g.du_dx + g.dv_dy + g.dw_dz;
+    return isfinite(g) ? Status::Success : Status::InvalidGradient;
 }
 
 /// @brief Evaluates the isotropic Newtonian viscous stress tensor without validation.

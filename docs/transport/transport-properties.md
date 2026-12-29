@@ -2,7 +2,7 @@
 
 This guide covers two header-only modules:
 
-- `transport/properties` (CMake target `krona::transport_properties`): evaluates molecular dynamic viscosity and thermal conductivity at a local state.
+- `transport/properties` (CMake target `krona::transport_properties`): evaluates dynamic viscosity and thermal conductivity at a local state.
 - `transport/diffusion/isotropic.hpp` (CMake target `krona::transport_diffusion`): provides face diffusion coefficients and the scalar law linking a normal gradient to a diffusive flux.
 
 Neither module assembles a mesh operator, exchanges halos, or owns field arrays.
@@ -214,6 +214,26 @@ const auto heat_law = tr::IsotropicDiffusion{provider};
 ```
 
 Evaluating the model at `T_face` can differ from interpolating precomputed cell conductivities when the model is nonlinear — choose whichever matches your discretization. `IsotropicDiffusion` is scalar only; it does not build a viscous stress tensor or Laplacian operator.
+
+### Combining contributions
+
+`properties::Sum` evaluates two transport laws at the same state, checks each result, then adds their viscosities and conductivities separately. Each law uses its own viscosity when evaluating its conductivity. For example, the second contribution can use a turbulent Prandtl number while the first uses a molecular Prandtl number.
+
+```cpp
+#include <krona/transport/properties/sum.hpp>
+#include <krona/transport/diffusion/sum_coefficient.hpp>
+
+const auto effective = props::Sum{molecular, additional};
+effective.validate();
+const auto c = effective.evaluate<krona::ComputeReal>(state);
+
+const auto total = tr::SumCoefficient{base_coefficient, tr::FaceCoefficient{extra_faces}};
+const auto diffusion = tr::IsotropicDiffusion{total};
+```
+
+The state must provide the inputs required by both laws. The caller supplies any spatially varying data at the evaluation point. Call `c.valid()` before use.
+
+`SumCoefficient` accepts two face providers. The existing `validate_face_coefficient<Exec>` dispatch checks both providers. Each contribution must be finite and nonnegative. A vanishing second contribution recovers the first one exactly. Use a face field or custom provider for a contribution that can vanish. `InterpolatedCellCoefficient` requires positive cell coefficients. Summing interpolated contributions and harmonically interpolating the sum generally give different results. Choose the order that matches the discretization.
 
 ## 7. Ownership and execution
 

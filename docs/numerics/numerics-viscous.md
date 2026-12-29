@@ -51,6 +51,21 @@ const auto g2 = viscous::velocity_gradient<Real>(grad_u, grad_v, grad_w);
 
 Normal, velocity, and temperature-gradient arguments can be any simple structs with `.x`, `.y`, `.z` members; they are copied and cast to `Real` without borrowing arrays. Normal components must be floating-point and unit length within `128 * (eps(Real) + eps(Stored))`.
 
+### Local kinematics
+
+Include `<krona/numerics/viscous/kinematics.hpp>` for device-callable functions of a velocity gradient $G_{ij}=\partial u_i/\partial x_j$.
+The functions use the precision of the supplied gradient. Check `isfinite(g)` before evaluation when the data may be invalid.
+
+| Function | Result |
+|---|---|
+| `divergence(g)` | $\mathrm{tr}(G)$ |
+| `strain_rate(g)` | $S=(G+G^T)/2$ as a symmetric tensor, including expansion |
+| `rotation_rate(g)` | $W=(G-G^T)/2$ as a skew-symmetric matrix |
+| `strain_magnitude_squared(g)` | $2S:S$ |
+| `rotation_magnitude_squared(g)` | $2W:W=|\nabla\times u|^2$ |
+
+`strain_magnitude` and `rotation_magnitude` return the square roots. In simple shear both magnitudes equal the absolute shear rate. For rigid rotation the strain vanishes and the rotation magnitude equals twice the angular speed.
+
 ## 3. Stress and traction
 
 ```cpp

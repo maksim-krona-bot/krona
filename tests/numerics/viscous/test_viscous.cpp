@@ -208,6 +208,8 @@ void properties(const Exec&)
     const auto default_heat=v::FourierHeatFlux{}(Vector{},Vector{1,0,0},krona::ComputeReal{1});
     static_assert(std::is_same_v<std::remove_cv_t<decltype(default_gradient)>,v::VelocityGradient<krona::ComputeReal>>);
     static_assert(std::is_same_v<std::remove_cv_t<decltype(default_heat)>,v::Result<krona::ComputeReal>>);
+    check(v::strain_magnitude_squared(default_gradient) == 0 && v::rotation_magnitude_squared(default_gradient) == 0,
+          "zero velocity gradient has zero strain and rotation");
     check(default_heat.valid(),"default thermal arithmetic type");
 }
 

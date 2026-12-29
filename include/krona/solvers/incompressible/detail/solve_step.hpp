@@ -4,6 +4,7 @@
 
 #include <krona/mpi/collectives.hpp>
 #include <krona/solvers/detail/delta_update.hpp>
+#include <krona/solvers/detail/residual.hpp>
 #include <krona/solvers/incompressible/detail/solver_declaration.hpp>
 #include <krona/solvers/scalar/detail/reconstruction.hpp>
 #include <krona/transport/incompressible/boundary/velocity_boundary.hpp>
@@ -42,13 +43,7 @@ Real SimpleSolver<Exec, Real, Storage, Layout>::next_time() const {
 template<class Exec, class Real, class Storage, class Layout>
 template<class View>
 double SimpleSolver<Exec, Real, Storage, Layout>::global_l2(View view, const char* label) const {
-    AccumulationReal local = AccumulationReal{0};
-    if (owned_ > 0)
-        Kokkos::parallel_reduce(label, OwnPolicy(exec_, 0, owned_), detail::SumSquaredKernel<View>{view}, local);
-    const AccumulationReal global = mpi::allreduce<mpi::Reduction::sum>(comm_, local);
-    mpi::require(std::isfinite(global) && global >= AccumulationReal{0},
-                 "Incompressible solver: nonfinite residual norm");
-    return std::sqrt(static_cast<double>(global));
+    return solvers::detail::global_l2(exec_, comm_, view, owned_, label);
 }
 
 template<class Exec, class Real, class Storage, class Layout>

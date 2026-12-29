@@ -4,6 +4,14 @@
 
 namespace krona::transport::balance {
 
+/// @brief A source and its slope at the same value of the unknown.
+/// @tparam Real Arithmetic type of the two samples.
+template<class Real = ComputeReal>
+struct LinearizedSource {
+    Real value;          ///< Source per unit volume at the current iterate.
+    Real derivative = 0; ///< Change per unit of the unknown. Use zero to keep the source explicit.
+};
+
 /// @brief Supplies the same source per unit volume to every owned cell.
 /// @tparam Real Floating-point type used to store the source density.
 template<class Real = ComputeReal>

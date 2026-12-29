@@ -52,21 +52,6 @@ struct ZeroPinnedRhsKernel {
     }
 };
 
-/// @brief Reduction functor accumulating `sum(view(i)^2)` in `AccumulationReal`.
-/// @tparam View Readable rank-one floating-point view.
-template<class View>
-struct SumSquaredKernel {
-    View view; ///< Source array over `[0, n)`.
-
-    /// @brief Adds the squared entry `i` into `sum`.
-    /// @param i Local index.
-    /// @param sum Running sum of squares.
-    KOKKOS_INLINE_FUNCTION void operator()(std::size_t i, AccumulationReal& sum) const {
-        const AccumulationReal v = static_cast<AccumulationReal>(view(i));
-        sum += v * v;
-    }
-};
-
 /// @brief Reduction functor accumulating `sum(view(i))` over `[begin, end)` in `AccumulationReal`.
 /// @tparam View Readable rank-one floating-point view.
 template<class View>

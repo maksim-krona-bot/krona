@@ -1,6 +1,6 @@
 # Scalar finite-volume solver
 
-`krona::solvers::scalar::Solver` assembles and solves one scalar equation using convection and diffusion from `transport/scalar`, [volume sources](../transport/transport-balance.md) and the time operator in `transport/transient`. Include `<krona/solvers/scalar/solver.hpp>` and link `krona::solver_scalar` in a build with Trilinos enabled.
+`krona::solvers::scalar::Solver` assembles and solves one scalar equation using convection and diffusion from `transport/scalar`, [volume sources](../transport/transport-balance.md) and the time operator in `transport/transient`. Include `<krona/solvers/scalar/solver.hpp>` and link `krona::solver_scalar` in a build with a linear algebra backend.
 
 ## Contents
 
@@ -8,12 +8,13 @@
 - [2. Providers and time integration](#2-providers-and-time-integration)
 - [3. Assembly and outer updates](#3-assembly-and-outer-updates)
 - [4. Execution and synchronization](#4-execution-and-synchronization)
+- [5. Nonlinear updates](#5-nonlinear-updates)
 
 ## 1. Ownership and inputs
 
 The solver owns the CSR matrix, RHS, linear solver, halo exchanges, gradient operator and limiter workspace, and accepted time levels. It updates two independent writable views for the scalar and its gradient. The caller can allocate each field with `FieldsManager` or a standalone `FieldStorage`. Keep both field allocations, mesh data and partition communicator alive for the life of the solver. Initialize the owned values before the first solve.
 
-Allocate both fields at `FieldLocation::CellExtnd` with `boundary.required_field_size()` rows. Owned cells precede MPI ghosts and one slot per boundary face. The solver initializes the gradient to zero. Each solve or accepted step refreshes all rows of both fields, including for upwind and quadratic convection. The last gradient becomes the starting point for the next deferred correction. The application can save [both fields](../io/solver-fields.md#application-snapshots).
+Allocate both fields at `FieldLocation::CellExtnd` with `boundary.required_field_size()` rows. Owned cells precede MPI ghosts and one slot per boundary face. The solver initializes the gradient to zero. Each solve or trial update refreshes all rows of both fields, including for upwind and quadratic convection. The last gradient becomes the starting point for the next deferred correction. The application can save [both fields](../io/solver-fields.md#application-snapshots).
 
 Construct the solver with the host partition, matching device mesh and cell-to-face incidence, auxiliary geometry view and halo plan. Attach the metrics selected by `numerics::gradient::requirements()`. Diffusion can compute face normal distances and area-to-distance ratios from the mesh or reuse cached values. The same applies to the face interpolation weights and nonorthogonality vectors used by its correction.
 
@@ -99,3 +100,44 @@ After the final update, the solver exchanges scalar ghosts, evaluates boundary s
 The solver uses one [diagnostic status](../diagnostics/diagnostics.md) for scalar boundary conditions, convection, diffusion, sources and time contributions. It checks base assembly before solving and commits native matrix and vector writes before the collective linear solve. With explicit corrections, it opens another batch on that status and checks the boundary values and corrections together after the outer loop, before accepting the step. A reported device assembly error or linear nonconvergence aborts the MPI job.
 
 See the operator guides for [convection](../transport/scalar/transport-scalar-convection.md), [diffusion](../transport/scalar/transport-scalar-diffusion.md), and [time integration](../transport/transport-transient.md). For stencil inputs and preparation order, see [gradients](../numerics/numerics-gradient.md#1-input-and-output) and [cell limiter factors](../numerics/numerics-reconstruction.md#3-prepare-and-use-cell-factors).
+
+## 5. Nonlinear updates
+
+Use `iterate_steady` or `iterate_transient` when a source or a transport coefficient changes with the solution. Each call does **one** update. This lets a flow solver alternate between the flow equations and several scalar equations. Each scalar solver has its own matrix, field, history and relaxation factor.
+
+### One update
+
+A source provider reads the current field and returns a [source and its slope](../transport/transport-balance.md#scalar-sources-that-depend-on-the-unknown) per unit volume. The solver exchanges cell values and computes the gradients before sampling the source. You can read those gradients even with upwind convection.
+
+```cpp
+const auto result = solver.iterate_steady(boundary, flux, diffusion, source);
+```
+
+The solver rebuilds the residual $R$ and solves $A\,\delta q=R$ starting from zero increment. The matrix uses upwind convection and two-point diffusion. The residual also includes the selected higher-order fluxes and nonorthogonal correction. Face coefficients stay fixed during the linear solve. The source adds $VS$ to the residual and $-V\,dS/dq$ to the diagonal. If your provider reads a separate coefficient field, refresh it before each call.
+
+`result.residual` measures the imbalance **before** the update. It is the square root of the sum of squared cell residuals over all ranks. Each owned cell counts once. `result.linear_iterations` tells you how much work the inner linear solve took. Use the nonlinear residual to decide whether the outer loop has converged.
+
+The solver applies $q_\mathrm{trial}=q+\alpha\,\delta q$ with `options.outer.relaxation`, including for first-order schemes. The caller controls the number of updates. `options.outer.iterations` only controls the deferred passes in `solve_steady` and `advance`.
+
+To set a bound, pass a device function as the next argument after `source`. Its arguments are the cell index, the old value and the relaxed trial value. It returns the value to store. A custom inflow policy can follow it. The default leaves finite values unchanged. This matters for [SA-neg](../transport/turbulence/spalart-allmaras.md), which allows a negative working variable. The solver checks for overflow, updates the ghosts and fills the boundary slots and gradients before it returns.
+
+### Several trials at one physical time
+
+Call `initialize_history` once with the initial mass and time. Each call to `iterate_transient` uses `next_time()` and the same accepted layers. The first BDF2 step uses backward Euler. The second accepted layer enables BDF2.
+
+```cpp
+solver.initialize_history(initial_mass, start_time);
+for (std::size_t step = 0; step < steps; ++step) {
+    const auto time = solver.next_time();
+    for (std::size_t i = 0; i < max_updates; ++i) {
+        // Refresh the inputs for this trial at the same physical time.
+        const auto trial = solver.iterate_transient(boundary, flux, diffusion,
+                                                     mass_at(time), source);
+        if (trial.residual <= tolerance) break;
+    }
+    // This example accepts the last trial even if the loop reached its limit.
+    solver.accept_step();
+}
+```
+
+Use a positive update limit and make the same acceptance decision on every rank. `accept_step()` saves the current field with the mass sampled on the last trial. It advances the clock once. Leave the field unchanged between the last trial and acceptance. Calling `accept_step()` twice or calling `advance()` with a pending trial raises an error. A caller that needs more iterations can keep updating the same trial.

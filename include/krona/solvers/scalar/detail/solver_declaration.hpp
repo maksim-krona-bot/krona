@@ -14,6 +14,7 @@
 #include <krona/numerics/gradient/gradient_operator.hpp>
 #include <krona/numerics/reconstruction/mesh.hpp>
 #include <krona/numerics/time/derivative.hpp>
+#include <krona/solvers/detail/delta_update.hpp>
 #include <krona/solvers/scalar/detail/kernels.hpp>
 #include <krona/solvers/scalar/detail/quadratic.hpp>
 #include <krona/solvers/scalar/options.hpp>
@@ -164,26 +165,71 @@ public:
     [[nodiscard]] StepResult<Real> advance(const Boundary& boundary, const Flux& flux, const Law& law,
                                            const Mass& mass, const Source& source = {}, const Inflow& inflow = {}) {
         mpi::require(history_ && history_->size() != 0, "Scalar solver: initialize transient history before advancing");
+        mpi::require(!pending_step_, "Scalar solver: accept the nonlinear step before calling advance");
         const Real next = next_time();
-        const Real dt = static_cast<Real>(options_.time_step);
         sample_mass(mass);
-        const tt::CellMass current_mass{mass_values_};
         assemble_base_system(boundary, flux, law, source, inflow, next, [&](const auto& target) {
-            if (options_.time_scheme == ts::TimeScheme::Bdf2 && history_->size() == 2)
-                temporal_.add_system_async(target, status_, nt::Bdf2{}.coefficients(dt),
-                                           current_mass, history_->template history<2>());
-            else
-                temporal_.add_system_async(target, status_, nt::BackwardEuler{}.coefficients(dt),
-                                           current_mass, history_->template history<1>());
+            add_time_term<false>(target);
         });
         auto result = solve_updates(boundary, flux, law, next);
+        pending_step_ = true;
+        accept_step();
+        return result;
+    }
 
-        // A failed assembly or outer update must not publish a new accepted layer.
+    /// @brief Rebuilds the steady equation and applies one relaxed increment.
+    /// @tparam Boundary,Flux,Law Scalar boundary view, face flux and diffusion law.
+    /// @tparam Source Device provider returning a LinearizedSource at the current field.
+    /// @tparam Constraint Device function returning the allowed value after relaxation.
+    /// @tparam Inflow Policy for incoming convective fluxes.
+    /// @param boundary,flux,law Boundary data and face coefficients for this iteration.
+    /// @param source Reads the current unknown and its gradient by cell index.
+    /// @param constrain Receives the cell index, old value and proposed value.
+    /// @param inflow Supplies boundary values on inflow faces.
+    /// @return Residual before the update and the linear iteration count.
+    template<class Boundary, class Flux, class Law, class Source,
+             class Constraint = solvers::detail::Unconstrained, class Inflow = cv::FixedValueInflow>
+    [[nodiscard]] IterationResult<Real> iterate_steady(const Boundary& boundary, const Flux& flux, const Law& law,
+                                                       const Source& source, const Constraint& constrain = {},
+                                                       const Inflow& inflow = {}) {
+        mpi::require(!history_, "Scalar solver: iterate_steady requires the steady time scheme");
+        return iterate(boundary, flux, law, source, constrain, inflow, Real{0});
+    }
+
+    /// @brief Improves the trial field at next_time() without changing the accepted history.
+    /// @tparam Boundary,Flux,Law Scalar boundary view, face flux and diffusion law.
+    /// @tparam Mass Provider of integrated cell mass at the trial time.
+    /// @tparam Source Device provider returning a LinearizedSource at the current field.
+    /// @tparam Constraint Device function returning the allowed value after relaxation.
+    /// @tparam Inflow Policy for incoming convective fluxes.
+    /// @param boundary,flux,law Boundary data and face coefficients for this iteration.
+    /// @param mass Trial mass. The solver keeps a copy until the next iteration or acceptance.
+    /// @param source Reads the current unknown and its gradient by cell index.
+    /// @param constrain Receives the cell index, old value and proposed value.
+    /// @param inflow Supplies boundary values on inflow faces.
+    /// @return Trial time, residual before the update and linear iteration count.
+    template<class Boundary, class Flux, class Law, class Mass, class Source,
+             class Constraint = solvers::detail::Unconstrained, class Inflow = cv::FixedValueInflow>
+    [[nodiscard]] IterationResult<Real> iterate_transient(const Boundary& boundary, const Flux& flux, const Law& law,
+                                                          const Mass& mass, const Source& source,
+                                                          const Constraint& constrain = {}, const Inflow& inflow = {}) {
+        mpi::require(history_ && history_->size() != 0, "Scalar solver: initialize history before iterating");
+        const Real next = next_time();
+        sample_mass(mass);
+        auto result = iterate(boundary, flux, law, source, constrain, inflow, next);
+        pending_step_ = true;
+        return result;
+    }
+
+    /// @brief Saves the latest trial field and its mass as one physical time level.
+    void accept_step() {
+        mpi::require(pending_step_, "Scalar solver: no trial step to accept");
+        const Real next = next_time();
         history_->accept_step_async(field_.component(0), mass_values_);
         exec_.fence("scalar solver: accepted step ready");
         ++accepted_steps_;
         time_ = next;
-        return result;
+        pending_step_ = false;
     }
 
 private:
@@ -193,6 +239,7 @@ private:
     using GaussConvection = cv::ConvectionOperator<Exec, Real, fq::PreparedRule<Space>>;
 
     Exec exec_;                                                          ///< Instance shared by the operators, halo exchanges and boundary manager.
+    mpi::CommView comm_;                                                 ///< Ranks that share this equation.
     Options options_;                                                    ///< Numerical controls fixed at construction.
     Field field_;                                                        ///< Borrowed scalar with owned, ghost and boundary entries.
     std::size_t owned_;                                                  ///< Number of owned cells.
@@ -210,8 +257,9 @@ private:
                               tt::DiagnosticGroup> status_;              ///< Checks boundary, transport and time assembly.
     halo::Exchange<Storage, Exec> field_halo_;                           ///< Exchanges the current cell scalar.
 
-    std::variant<std::monostate, CentroidConvection, GaussConvection>
-        convection_;                                                     ///< Selected convection rule, or empty when convection is disabled.
+    std::variant<std::monostate, 
+                 CentroidConvection, 
+                 GaussConvection> convection_;                           ///< Selected convection rule, or empty when convection is disabled.
     std::optional<df::DiffusionOperator<Exec, Real>> diffusion_;         ///< Present when diffusion is enabled.
 
     gr::GradientOperator<Exec> gradient_;                                ///< Cell gradient operator.
@@ -225,6 +273,7 @@ private:
 
     std::optional<tt::AcceptedHistory<Storage, Exec, Real>> history_;    ///< Saved scalar and mass for the time derivative.
     Kokkos::View<Real*, Space> mass_values_;                             ///< Sampled masses of the current time layer.
+    bool pending_step_ = false;                                          ///< True after a trial update and before acceptance.
     std::size_t accepted_steps_ = 0;                                     ///< Number of accepted steps since initialization.
     Real initial_time_ = 0;                                              ///< Physical time of the initial or restarted field.
     Real time_ = 0;                                                      ///< Time of the latest accepted field.
@@ -256,6 +305,63 @@ private:
                 detail::SampleMass<Real, Mass, decltype(mass_values_)>{mass, mass_values_});
         });
     }
+
+    /// @brief Uses the same accepted layers for full-field and increment solves.
+    /// @tparam Increment True when the unknown is a correction to the current field.
+    /// @tparam Target Scalar matrix and right-hand side.
+    /// @param target Open system to update.
+    template<bool Increment, class Target>
+    void add_time_term(const Target& target) {
+        const Real dt = static_cast<Real>(options_.time_step);
+        const tt::CellMass current_mass{mass_values_};
+        const auto add = [&](const auto& derivative, const auto& layers) {
+            if constexpr (Increment) {
+                temporal_.add_residual_async(field_.component(0), target.rhs, status_, derivative, current_mass, layers);
+                temporal_.add_jacobian_async(target, status_, derivative, current_mass);
+            } else {
+                temporal_.add_system_async(target, status_, derivative, current_mass, layers);
+            }
+        };
+        if (options_.time_scheme == ts::TimeScheme::Bdf2 && history_->size() == 2)
+            add(nt::Bdf2{}.coefficients(dt), history_->template history<2>());
+        else
+            add(nt::BackwardEuler{}.coefficients(dt), history_->template history<1>());
+    }
+
+    /// @brief Updates ghost values, boundary values and gradients after a solve.
+    /// @tparam Boundary,Law Scalar boundary view and flux law.
+    /// @param boundary,law Data used for the boundary traces.
+    /// @param time Time at which to evaluate profiles.
+    template<class Boundary, class Law>
+    void refresh_fields(const Boundary& boundary, const Law& law, Real time);
+
+    /// @brief Prepares the current field for sources and high-order fluxes.
+    /// @tparam Boundary,Law Scalar boundary view and flux law.
+    /// @tparam Prepare Callable computing the selected limiter.
+    /// @param boundary,law Boundary data and diffusion law.
+    /// @param time Time at which to evaluate profiles.
+    /// @param prepare Computes any limiter factors before exchanging derivatives.
+    template<class Boundary, class Law, class Prepare>
+    void prepare_iteration(const Boundary& boundary, const Law& law, Real time, const Prepare& prepare);
+
+    /// @brief Prepares the field and adds time and face terms for the current trial.
+    /// @tparam Target Writable scalar system for the increment.
+    /// @tparam Boundary,Flux,Law,Inflow Policies for the face operators.
+    /// @param target Matrix and residual to update.
+    /// @param boundary,flux,law,inflow Inputs for the current face fluxes.
+    /// @param time Physical time shared by all operators.
+    template<class Target, class Boundary, class Flux, class Law, class Inflow>
+    void assemble_transport(const Target& target, const Boundary& boundary, const Flux& flux,
+                            const Law& law, const Inflow& inflow, Real time);
+
+    /// @brief Assembles and solves the current equation for an increment.
+    /// @tparam Boundary,Flux,Law,Source,Constraint,Inflow Policies passed to the public iteration methods.
+    /// @param boundary,flux,law,source,constrain,inflow Data for one nonlinear iteration.
+    /// @param time Physical time shared by all operators.
+    /// @return Pre-update residual and linear solve statistics.
+    template<class Boundary, class Flux, class Law, class Source, class Constraint, class Inflow>
+    IterationResult<Real> iterate(const Boundary& boundary, const Flux& flux, const Law& law,
+                                  const Source& source, const Constraint& constrain, const Inflow& inflow, Real time);
 
     /// @brief Builds the frozen low-order system and saves its RHS when corrections are active.
     /// @tparam Boundary Finalized scalar boundary manager or projected view for the solver mesh.

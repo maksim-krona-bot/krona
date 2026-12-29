@@ -50,6 +50,27 @@ public:
         });
     }
 
+    /// @brief Adds V*S to the residual and -V*dS/dq to the diagonal in one pass.
+    /// @tparam Target Writable scalar system for an increment solve.
+    /// @tparam Status Open batch that includes the balance group.
+    /// @tparam Source Device provider returning a LinearizedSource for each owned cell.
+    /// @param target Matrix entries and residual to increment.
+    /// @param status Diagnostics on this operator's execution instance.
+    /// @param source Reads the current iterate. Keep its inputs alive until the batch ends.
+    template<class Target, class Status, class Source>
+    void add_linearized_async(Target target, Status& status, Source source) const {
+        transport::detail::validate_output<Exec>(target.rhs, owned_);
+        transport::detail::validate_output<Exec>(target.values, target.values.extent(0));
+        assembly::validate_diagonal<Exec>(target.entries, owned_);
+        transport::detail::validate_provider<Exec>(source, owned_);
+        const auto flags = status.template device_flags<DiagnosticGroup>(exec_);
+        using Policy = Kokkos::RangePolicy<Exec, Kokkos::IndexType<std::size_t>>;
+        mpi::guarded([&] {
+            Kokkos::parallel_for("transport/add_linearized_source", Policy(exec_, 0, owned_),
+                detail::AddSource<Real, Volumes, Target, Source, decltype(flags), true>{volumes_, target, source, flags});
+        });
+    }
+
     /// @brief Adds several volume sources in one pass, sampling source(cell) once.
     /// @tparam Group Diagnostic group with a BadSystem slot.
     /// @tparam InvalidSource Slot set for nonfinite source samples.

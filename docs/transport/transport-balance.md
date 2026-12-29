@@ -105,6 +105,27 @@ sources.add_components_async(outputs, status, rates);
 
 The kernel evaluates `rates(cell)` once per owned cell. It checks each sum in its own storage precision before writing any component for that cell. The views may have different strides and floating-point types. Keep them disjoint, including from the provider inputs. The pack borrows storage and uses the shortest component extent. Extra entries beyond the owned prefix remain unchanged.
 
+### Scalar sources that depend on the unknown
+
+When you solve for a change $\delta q$, evaluate the source and its slope at the same $q$. Return both in `LinearizedSource<Real>`. For example, the source $S=4-q^2$ has slope $-2q$.
+
+```cpp
+struct Reaction {
+    Field q; // A scalar field view on the device.
+
+    KOKKOS_INLINE_FUNCTION bal::LinearizedSource<Real> operator()(std::size_t cell) const {
+        const Real x = q(cell);
+        return {4 - x*x, -2*x};
+    }
+};
+
+sources.add_linearized_async(target, status, Reaction{q});
+```
+
+Here `target` is a scalar `SystemView`. Each owned cell calls the provider once. The operator adds $VS$ to `target.rhs` and $-V\,dS/dq$ to the diagonal. A zero slope makes the source explicit. Keep the input field separate from both outputs. The same storage checks and diagnostic batch apply as for `add_async`.
+
+These signs apply to $A\,\delta q=R$. For a full-field solve the right-hand side would also need the term $-Vq\,dS/dq$. The [nonlinear scalar solver](../solvers/solver-scalar.md#5-nonlinear-updates) handles the increment form.
+
 ## 4. Source and face Jacobians
 
 For a local source pass a device provider returning `krona::math::StaticMatrix<Real, Rows, Columns>` to `sources.add_jacobian_async(target, status, derivative)`. Entry `(r, c)` of the returned matrix is the derivative of source density `r` with respect to variable `c`. The operator multiplies by `-V` and adds it to the selected region of each owned diagonal block. For example, the exchange law `S = (2(y-x), 2(x-y))` gives a diagonal contribution of `V * [[2, -2], [-2, 2]]`. Both the exchange and its derivative conserve the sum of the two equations.

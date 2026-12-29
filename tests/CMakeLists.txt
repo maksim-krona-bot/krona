@@ -35,5 +35,6 @@ add_subdirectory(transport/viscous)
 add_subdirectory(transport/incompressible)
 
 if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
+    add_subdirectory(solvers/scalar)
     add_subdirectory(solvers/incompressible)
 endif()

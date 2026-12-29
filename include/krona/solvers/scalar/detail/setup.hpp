@@ -10,7 +10,7 @@ Solver<Exec, Real, Storage, Layout>::Solver(
     const mesh::host::MeshPart& host, Mesh mesh, mesh::device::AuxConnectivityView<Space> connectivity,
     mesh::device::AuxGeometryView<Space> geometry, mesh::host::HaloPlanView halo_plan,
     Field field, Gradient gradients, Options options, mpi::CommView comm, Exec exec)
-    : exec_(exec), options_(checked(std::move(options))), field_(field),
+    : exec_(exec), comm_(comm), options_(checked(std::move(options))), field_(field),
       owned_(static_cast<std::size_t>(mesh.sizes.n_own)), sources_(mesh, exec), temporal_(owned_, exec),
       assembly_(host, comm, exec), matrix_(assembly_.pattern()),
       rhs_(matrix_.distribution()), solution_(matrix_.distribution()), linear_(matrix_, options_.linear),

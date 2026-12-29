@@ -1,0 +1,60 @@
+# Unsteady 2D isentropic Euler vortex (Shu/Yee benchmark).
+# Generate initial.h5 on the partitioned mesh with case.py initial before running.
+
+[flow.physics]
+gamma = 1.4                                             # Ratio of specific heats. Must be greater than 1.
+gas_constant = 287.05                                   # Specific gas constant in J/(kg K).
+
+[flow.initial]
+snapshot = "initial.h5"                                 # Generated on the matching partitioned mesh.
+
+[flow.numerics.convection]
+flux = "hllc"                                           # Use "hllc" (default), "hll", "rusanov", or "roe".
+quadrature = "centroid"                                 # Use "centroid" (default) or "gauss" for the inviscid residual.
+
+[flow.numerics.reconstruction]
+method = "muscl_kappa"                                  # Also accepts "first_order", "linear", "tvd", and "quadratic".
+cell_limiter = "none"                                   # Unlimited reconstruction isolates the smooth scheme order.
+kappa = 0.3333333333333333                              # Third-order upwind-biased MUSCL parameter.
+skew_correction = true                                  # Corrects for the face offset.
+
+[flow.numerics.gradient]
+method = "least_squares_face"                           # Also accepts "green_gauss_cell" or "green_gauss_face".
+interpolation = "arithmetic"                            # For Green-Gauss, use "arithmetic" or "auxiliary_weights".
+pivot_tolerance = 1e-12                                 # Relative pivot threshold for least squares.
+
+[flow.transport]
+enabled = false                                         # Inviscid Euler vortex.
+
+[flow.time]
+scheme = "bdf2"                                         # First step uses Backward Euler.
+dt = 0.00024000226102395102                             # T_end / 48, advancing vortex from (5, 5) to (7, 7).
+steps = 48
+
+[flow.pseudo_time]
+cfl = 20.0                                              # Local pseudo-time CFL.
+relaxation = 1.0                                        # Full pseudo-time update.
+iterations = 40                                         # Maximum pseudo-time updates per physical step.
+relative_tolerance = 1e-7                               # Relative residual target per physical step.
+absolute_tolerance = 1e-10                              # Absolute target for the global L2 residual.
+
+[flow.linear_solver]
+method = "GMRES"
+preconditioner = "RELAXATION"
+relative_tolerance = 1e-3
+absolute_tolerance = 0.0
+maximum_iterations = 80
+restart_length = 40
+verify_residual = false
+
+[flow.linear_solver.trilinos]
+orthogonalization = "IMGS"                              # Avoids extra ICGS orthogonalization overhead.
+relaxation_type = "Jacobi"
+relaxation_sweeps = 1
+relaxation_damping = 1.0
+preconditioner_update_every = 1
+
+[flow.output]
+gradients = false
+directory = "out/isentropic_vortex"
+every = 0                                               # Write only the final snapshot (euler.h5).

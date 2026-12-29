@@ -1,0 +1,15 @@
+# Match each boundary patch ID and name to the mesh.
+# The vortex starts at (5, 5) and ends at (7, 7) inside [0, 12]^2, keeping the far field undisturbed.
+
+[[boundary_condition]]
+patch_id = 0
+name = "farfield"
+type = "FAR_FIELD"                                      # Ambient free-stream state matching the convecting flow.
+pressure = 100000.0                                     # Absolute pressure in Pa.
+temperature = 300.0                                     # Temperature in K.
+velocity = [173.60947554785136, 173.60947554785136, 0.0] # (0.5 a_inf, 0.5 a_inf, 0) in m/s.
+
+[[boundary_condition]]
+patch_id = 1
+name = "symmetry"
+type = "SYMMETRY"                                       # Front and back planes for the 2.5D extrusion.

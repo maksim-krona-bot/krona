@@ -1,0 +1,42 @@
+# Uniform hexahedral mesh for the 2D isentropic Euler vortex (2,304 cells).
+# Domain: [0, 12] x [0, 12] x [0, 0.25] m.
+# Refine in x and y together (e.g. 24x24x1, 48x48x1, 96x96x1) for order-of-accuracy studies.
+
+[mesh]
+name = "IsentropicVortex"
+scale = 1.0                                             # Multiplies all vertex coordinates.
+vertices = [
+  [0.0, 0.0, 0.0],    # 0
+  [12.0, 0.0, 0.0],   # 1
+  [12.0, 12.0, 0.0],  # 2
+  [0.0, 12.0, 0.0],   # 3
+  [0.0, 0.0, 0.25],   # 4
+  [12.0, 0.0, 0.25],  # 5
+  [12.0, 12.0, 0.25], # 6
+  [0.0, 12.0, 0.25],  # 7
+]
+
+[[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order.
+name = "domain"
+vertices = [0, 1, 2, 3, 4, 5, 6, 7]
+cells = [48, 48, 1]                                     # Cell counts in the three local block directions.
+grading_type = ["uniform", "uniform", "uniform"]        # One spacing rule per local block direction.
+grading = [1.0, 1.0, 1.0]
+
+# Patch IDs follow the order of these entries.
+[[boundaries]]
+name = "farfield"
+faces = [
+  [3, 0, 4, 7],                                         # x = 0.0.
+  [1, 2, 6, 5],                                         # x = 12.0.
+  [0, 1, 5, 4],                                         # y = 0.0.
+  [2, 3, 7, 6],                                         # y = 12.0.
+]
+
+[[boundaries]]
+name = "symmetry"
+faces = [
+  [0, 3, 2, 1],                                         # z = 0.0.
+  [4, 5, 6, 7],                                         # z = 0.25.
+]

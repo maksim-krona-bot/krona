@@ -1,0 +1,62 @@
+# All options are shown for reference. Scheme-specific options are commented out when inactive.
+
+[scalars.phi.initial]
+snapshot = "initial.h5"                                 # Generate on the partitioned mesh with case.py initial.
+# value = 0.0                                           # Uniform start. Omit snapshot when using value.
+
+[scalars.phi.physics]
+density = 1.0
+convection = false                                      # Disabled for pure diffusion.
+diffusion = true
+diffusion_coefficient = 0.05                            # Used only when diffusion is enabled.
+
+[scalars.phi.velocity]
+value = [0.0, 0.0, 0.0]                                 # Uniform Cartesian velocity.
+impermeable_patches = []                                # Zero convective mass flux on these patches.
+
+[scalars.phi.time]
+scheme = "bdf2"                                         # Also accepts "backward_euler" (default) and "steady".
+dt = 0.005                                              # For a steady problem, omit dt and steps.
+steps = 200
+
+[scalars.phi.numerics.convection]
+quadrature = "centroid"                                 # Also accepts "gauss" when convection is enabled.
+
+[scalars.phi.numerics.gradient]
+method = "least_squares_face"                           # Also accepts "green_gauss_cell" and "green_gauss_face".
+interpolation = "arithmetic"                            # Green-Gauss also accepts "auxiliary_weights".
+pivot_tolerance = 1e-12                                 # Least-squares relative pivot threshold in (0, 1).
+
+[scalars.phi.numerics.reconstruction]
+method = "first_order"                                  # Convection is disabled in this case.
+cell_limiter = "none"
+
+[scalars.phi.numerics.diffusion]
+nonorthogonal_correction = true                         # Explicit cross-diffusion correction for slanted faces.
+require_orthogonal = false                              # Allows nonorthogonal interior faces.
+orthogonality_tolerance = 1e-06                         # Used only when require_orthogonal is true.
+
+[scalars.phi.linear_solver]
+method = "CG"                                           # CG suits this symmetric positive definite diffusion system.
+preconditioner = "AMG"                                  # Backend-specific preconditioner. See docs/linalg/linalg.md.
+relative_tolerance = 1e-11
+absolute_tolerance = 0.0
+maximum_iterations = 500
+restart_length = 50
+verify_residual = false
+
+[scalars.phi.linear_solver.trilinos]
+preconditioner_update_every = 1                         # Refresh the preconditioner after each matrix revision.
+
+[scalars.phi.outer_iteration]
+iterations = 4                                          # Deferred nonorthogonal correction updates per step.
+relaxation = 1.0                                        # Fraction of each proposed update, in (0, 1].
+
+[scalars.phi.source]
+type = "constant"                                       # The only supported TOML source type.
+value = 0.0                                             # Source per unit volume.
+
+[scalars.phi.output]
+gradients = false                                       # Save Cartesian derivatives on cells and boundary faces.
+directory = "out/nonorthogonal_diffusion"               # Relative to the working directory.
+every = 0                                               # Use 0 (default) to write only the final solution.

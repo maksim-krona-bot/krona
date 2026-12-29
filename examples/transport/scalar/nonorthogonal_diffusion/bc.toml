@@ -1,0 +1,27 @@
+# Match each boundary patch ID and name to the mesh.
+# Scalar types are "FIXED_VALUE" with value, "NORMAL_GRADIENT" with gradient,
+# "FIXED_FLUX" with outward flux per unit area, and "ZERO_GRADIENT".
+
+[[boundary_condition]]
+patch_id = 0
+name = "inlet"
+[boundary_condition.scalar.phi]
+type = "FIXED_VALUE"                                    # Prescribes zero at x = 0.
+value = 0.0
+
+[[boundary_condition]]
+patch_id = 1
+name = "outlet"
+[boundary_condition.scalar.phi]
+type = "FIXED_VALUE"                                    # Prescribes zero at x = 1.
+value = 0.0
+
+[[boundary_condition]]
+patch_id = 2
+name = "walls"
+[boundary_condition.scalar.phi]
+type = "ZERO_GRADIENT"                                  # Sets the outward normal derivative to zero.
+
+# Add this section if the mesh contains unlabelled boundary faces.
+# [unlabelled.scalar.phi]
+# type = "ZERO_GRADIENT"

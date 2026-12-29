@@ -1,0 +1,68 @@
+# Two-block unit channel with a slanted internal interface for nonorthogonal diffusion (960 cells).
+#
+#   (3)------------------(2)-------------(5)  y = 1.0
+#    |       left        /     right      |
+#    |                  /                 |
+#   (0)-------------(1)------------------(4)  y = 0.0
+#   x = 0.0      0.425 0.575            x = 1.0
+#
+# Extruded along +z from z = 0.0 (vertices 0..5) to z = 0.1 (vertices 6..11).
+# The interface slants at atan(0.15 / 1.0) = 8.53 degrees.
+
+[mesh]
+name = "NonorthogonalDiffusionChannel"
+scale = 1.0                                             # Multiplies all vertex coordinates.
+vertices = [
+  # --- z = 0.0 plane ---
+  [0.0, 0.0, 0.0],    # 0
+  [0.425, 0.0, 0.0],  # 1
+  [0.575, 1.0, 0.0],  # 2
+  [0.0, 1.0, 0.0],    # 3
+  [1.0, 0.0, 0.0],    # 4
+  [1.0, 1.0, 0.0],    # 5
+
+  # --- z = 0.1 plane ---
+  [0.0, 0.0, 0.1],    # 6
+  [0.425, 0.0, 0.1],  # 7
+  [0.575, 1.0, 0.1],  # 8
+  [0.0, 1.0, 0.1],    # 9
+  [1.0, 0.0, 0.1],    # 10
+  [1.0, 1.0, 0.1],    # 11
+]
+
+[[blocks]]
+# Corner IDs follow the CGNS HEXA_8 order.
+name = "left"
+vertices = [0, 1, 2, 3, 6, 7, 8, 9]
+cells = [24, 20, 1]                                     # Cell counts in the three local block directions.
+grading_type = ["uniform", "uniform", "uniform"]        # One spacing rule per local block direction.
+grading = [1.0, 1.0, 1.0]                               # Ratio or strength per direction for nonuniform spacing.
+
+[[blocks]]
+name = "right"
+vertices = [1, 4, 5, 2, 7, 10, 11, 8]
+cells = [24, 20, 1]
+grading_type = ["uniform", "uniform", "uniform"]
+grading = [1.0, 1.0, 1.0]
+
+# Patch IDs follow the order of these entries. Shared interface [1, 2, 8, 7] is omitted.
+[[boundaries]]
+name = "inlet"
+faces = [[3, 0, 6, 9]]                                  # x = 0.0 (normal: -x).
+
+[[boundaries]]
+name = "outlet"
+faces = [[4, 5, 11, 10]]                                # x = 1.0 (normal: +x).
+
+[[boundaries]]
+name = "walls"
+faces = [
+  [0, 1, 7, 6],                                         # Left bottom: y = 0.0.
+  [1, 4, 10, 7],                                        # Right bottom: y = 0.0.
+  [2, 3, 9, 8],                                         # Left top: y = 1.0.
+  [5, 2, 8, 11],                                        # Right top: y = 1.0.
+  [0, 3, 2, 1],                                         # Left front: z = 0.0.
+  [1, 2, 5, 4],                                         # Right front: z = 0.0.
+  [6, 7, 8, 9],                                         # Left back: z = 0.1.
+  [7, 10, 11, 8],                                       # Right back: z = 0.1.
+]

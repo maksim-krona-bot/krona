@@ -140,7 +140,7 @@ The same forms apply to `AuxGeometryStorage`, using `AuxGeomType`. The names `de
 
 The requested mask must be a subset of the source cache's `active_mask`; requesting an unbuilt group aborts. Unknown flags and inconsistent selected array shapes are also rejected. Unselected ready groups are not attached. Auxiliary flags, array names, row ranges and geometric definitions are listed in [MESH-HOST](mesh-host.md).
 
-Cache counts come from the cache itself. Storage cannot establish that a cache belongs to a particular mesh just from its constructor arguments; use caches from the same mesh snapshot and optionally validate the combined views. For wall distance, call the host cache's collective `add_wall_distance` **before** attaching `AuxGeomType::WallDistance`.
+Cache counts come from the cache itself. Storage cannot establish that a cache belongs to a particular mesh just from its constructor arguments; use caches from the same mesh snapshot and optionally validate the combined views. Call the host cache's collective [add_wall_distance](mesh-host.md#add-wall-distance) **before** attaching `AuxGeomType::WallDistance`. Both distance methods provide the same `cell_wall_dist` view for owned and ghost cells.
 
 Auxiliary views are independent descriptors, outside `MeshView`. Pass only those a kernel needs; `has(flag)` and convenience predicates such as `has_cell_faces()` report attached groups.
 

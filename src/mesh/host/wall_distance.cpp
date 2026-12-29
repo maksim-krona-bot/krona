@@ -3,6 +3,7 @@
 #include <krona/mpi/collectives.hpp>
 
 #include "detail/aux_detail.hpp"
+#include "detail/wall_tree.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -77,29 +78,20 @@ double relax(std::span<GeometryReal> distance, std::span<const std::size_t> offs
     return change;
 }
 
-} // namespace
-
-/// @brief Recomputes graph-path wall distance with collective convergence and a final halo refresh.
-WallDistanceStats MeshAuxGeometry::add_wall_distance(const MeshPart& m,
-                                                     MeshAuxConnectivity& connectivity,
-                                                     mpi::CommView comm,
-                                                     std::span<const std::uint8_t> wall_patch,
-                                                     WallDistanceOptions options) {
-    if (!mpi::is_active() || comm.is_null()) mpi::fatal("Wall distance requires an active MPI communicator");
-    mpi::require_main_thread();
-    if (comm.rank() != m.rank || comm.size() != m.nprocs || wall_patch.size() != m.patches.size())
-        mpi::fatal("Wall distance communicator or patch mask does not match MeshPart");
-    if (options.max_sweeps <= 0 || !std::isfinite(options.relative_tolerance) ||
-        options.relative_tolerance < 0 || options.relative_tolerance >= 1 ||
-        (options.stencil != WallDistStencil::FaceNeighbors && options.stencil != WallDistStencil::NodeNeighbors))
-        mpi::fatal("Invalid wall distance options");
-    aux_detail::require_geometry(m);
-    n_faces = m.n_faces;
-    n_cells = m.n_cells;
-    active_mask = static_cast<AuxGeomType>(static_cast<std::uint32_t>(active_mask) &
-                                          ~static_cast<std::uint32_t>(AuxGeomType::WallDistance));
-    cell_wall_dist.assign(static_cast<std::size_t>(m.n_cells), std::numeric_limits<GeometryReal>::infinity());
-
+/// @brief Relaxes graph paths using the original centroid seeds and global stopping rule.
+/// @tparam Exchange Callable refreshing all ghost distances.
+/// @param m Grouped mesh with current metrics.
+/// @param connectivity Cache supplying the chosen adjacency.
+/// @param comm Mesh communicator for convergence reductions.
+/// @param wall_patch Replicated wall selection.
+/// @param options Graph stencil and convergence settings.
+/// @param cell_wall_dist Distances initialized to infinity.
+/// @param exchange Halo exchange with reusable buffers.
+/// @return Global sweep statistics before the final ghost refresh.
+template<class Exchange>
+WallDistanceStats graph_distance(const MeshPart& m, MeshAuxConnectivity& connectivity, mpi::CommView comm,
+                                 std::span<const std::uint8_t> wall_patch, WallDistanceOptions options,
+                                 std::span<GeometryReal> cell_wall_dist, const Exchange& exchange) {
     // Physical wall faces seed the field; unlabelled faces are not implicitly treated as walls.
     for (auto f = static_cast<std::size_t>(m.n_inner_faces); f < static_cast<std::size_t>(m.n_faces); ++f) {
         const auto patch = m.face_patch[f];
@@ -125,18 +117,9 @@ WallDistanceStats MeshAuxGeometry::add_wall_distance(const MeshPart& m,
                 aux_detail::cell_center(m, static_cast<std::size_t>(neighbours[j])), origin)));
     }
 
-    // Isolate halo tags from the solver and other users of the borrowed communicator.
-    auto halo_comm = mpi::Comm::duplicate(comm);
-    std::vector<GeometryReal> send(m.send_owned_local.size()), receive(m.recv_ghost_local.size());
-    std::size_t request_count = 0;
-    for (std::size_t p = 0; p < m.nb_ranks.size(); ++p) {
-        request_count += chunk_count(m.send_offsets[p + 1] - m.send_offsets[p]);
-        request_count += chunk_count(m.recv_offsets[p + 1] - m.recv_offsets[p]);
-    }
-    std::vector<MPI_Request> requests(request_count);
     WallDistanceStats stats;
     for (int sweep = 0; sweep < options.max_sweeps; ++sweep) {
-        exchange_distances(m, halo_comm.view(), cell_wall_dist, send, receive, requests);
+        exchange();
         double change = relax(cell_wall_dist, offsets, neighbours, edge_distance, false);
         change = std::max(change, relax(cell_wall_dist, offsets, neighbours, edge_distance, true));
         // Every rank participates, including empty ranks and ranks without halo peers.
@@ -147,8 +130,58 @@ WallDistanceStats MeshAuxGeometry::add_wall_distance(const MeshPart& m,
             break;
         }
     }
-    // Owned values changed after the last exchange, even when the sweep limit was reached.
-    exchange_distances(m, halo_comm.view(), cell_wall_dist, send, receive, requests);
+    return stats;
+}
+
+} // namespace
+
+/// @brief Computes the selected distance measure and publishes synchronized owned and ghost values.
+WallDistanceStats MeshAuxGeometry::add_wall_distance(const MeshPart& m,
+                                                     MeshAuxConnectivity& connectivity,
+                                                     mpi::CommView comm,
+                                                     std::span<const std::uint8_t> wall_patch,
+                                                     WallDistanceOptions options) {
+    if (!mpi::is_active() || comm.is_null()) mpi::fatal("Wall distance requires an active MPI communicator");
+    mpi::require_main_thread();
+    if (comm.rank() != m.rank || comm.size() != m.nprocs || wall_patch.size() != m.patches.size())
+        mpi::fatal("Wall distance communicator or patch mask does not match MeshPart");
+    // A mismatch would enter different collective sequences.
+    const auto method = static_cast<std::uint8_t>(options.method);
+    if (mpi::allreduce<mpi::Reduction::max>(comm, method) != method ||
+        (options.method != WallDistanceMethod::Graph && options.method != WallDistanceMethod::Geometric))
+        mpi::fatal("Invalid or inconsistent wall distance method");
+    if (options.method == WallDistanceMethod::Graph &&
+        (options.max_sweeps <= 0 || !std::isfinite(options.relative_tolerance) ||
+         options.relative_tolerance < 0 || options.relative_tolerance >= 1 ||
+         (options.stencil != WallDistStencil::FaceNeighbors && options.stencil != WallDistStencil::NodeNeighbors)))
+        mpi::fatal("Invalid wall distance options");
+    aux_detail::require_geometry(m);
+    n_faces = m.n_faces;
+    n_cells = m.n_cells;
+    active_mask = static_cast<AuxGeomType>(static_cast<std::uint64_t>(active_mask) &
+                                          ~static_cast<std::uint64_t>(AuxGeomType::WallDistance));
+    cell_wall_dist.assign(static_cast<std::size_t>(m.n_cells), std::numeric_limits<GeometryReal>::infinity());
+
+    // Isolate halo tags from the solver and other users of the borrowed communicator.
+    auto halo_comm = mpi::Comm::duplicate(comm);
+    std::vector<GeometryReal> send(m.send_owned_local.size()), receive(m.recv_ghost_local.size());
+    std::size_t request_count = 0;
+    for (std::size_t p = 0; p < m.nb_ranks.size(); ++p) {
+        request_count += chunk_count(m.send_offsets[p + 1] - m.send_offsets[p]);
+        request_count += chunk_count(m.recv_offsets[p + 1] - m.recv_offsets[p]);
+    }
+    std::vector<MPI_Request> requests(request_count);
+    const auto exchange = [&] {
+        exchange_distances(m, halo_comm.view(), cell_wall_dist, send, receive, requests);
+    };
+    WallDistanceStats stats;
+    if (options.method == WallDistanceMethod::Geometric) {
+        wall_detail::geometric_distance(m, halo_comm.view(), wall_patch, cell_wall_dist);
+        stats.converged = true;
+    } else {
+        stats = graph_distance(m, connectivity, comm, wall_patch, options, cell_wall_dist, exchange);
+    }
+    exchange();
     std::uint64_t unreachable = 0;
     for (std::size_t c = 0; c < static_cast<std::size_t>(m.n_own); ++c)
         if (std::isinf(cell_wall_dist[c])) ++unreachable;

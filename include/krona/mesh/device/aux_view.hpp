@@ -83,7 +83,7 @@ struct AuxGeometryArrays {
     MeshArray<GeometryReal, Space, Owning> face_area_over_normal_dist; ///< Ratio `area / dn` used in orthogonal diffusion conductance.
 
     // Cell metrics (`extent == n_cells`, owned and ghost cells in mesh order).
-    MeshArray<GeometryReal, Space, Owning> cell_wall_dist;             ///< Approximate graph distance to wall patches (`+inf` when unreachable).
+    MeshArray<GeometryReal, Space, Owning> cell_wall_dist;             ///< Distance to selected wall patches (`+inf` when unreachable).
     MeshArray<CellSecondMoment, Space, Owning> cell_second_moments;    ///< Volume-averaged central second-moment tensors about cell centroids.
 
     /// @brief Reports whether every requested geometry group is attached.
@@ -133,7 +133,7 @@ struct AuxGeometryArrays {
     KOKKOS_INLINE_FUNCTION bool has_face_area_over_normal_dist() const noexcept {
         return has(AuxGeomType::FaceAreaOverNormalDistance);
     }
-    /// @brief Reports whether the collective graph wall-distance field is attached.
+    /// @brief Reports whether the collective wall-distance field is attached.
     /// @return True when `AuxGeomType::WallDistance` is present.
     KOKKOS_INLINE_FUNCTION bool has_wall_dist() const noexcept { return has(AuxGeomType::WallDistance); }
     /// @brief Reports whether volume-averaged cell second moments are attached.

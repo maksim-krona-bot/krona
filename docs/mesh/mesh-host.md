@@ -168,7 +168,7 @@ Face metrics require grouped faces and complete, synchronized base geometry. Let
 | `FaceInterpolationWeights` | `face_interp_weight` | Owner weight `w` in `phi_f = w*phi_P + (1-w)*phi_N`, using normal-projected distances. Boundary weight is zero; the other value is at the face. |
 | `FaceNonOrthogonalityVector` | `face_non_ortho_x/y/z` | Over-relaxed correction `T = A * (n - dot(n,n)/h * d)`. |
 | `CellSecondMoments` | `cell_second_moments` | Volume average of `r*r^T` about the stored centroid, in `xx, yy, zz, xy, xz, yz` order. One tensor per owned or ghost cell. |
-| `WallDistance` | `cell_wall_dist` | Approximate graph distance for owned and ghost cells; computed by a separate collective call below. |
+| `WallDistance` | `cell_wall_dist` | Graph or geometric distance for owned and ghost cells. Use the collective call below. |
 | `AllFaces` / `All` / `None` | — | All eight face groups / face groups plus both cell groups / no groups. |
 
 `build_aux_geometry(mesh, mask)` and `cache.add_geometry(mesh, mask)` compute the missing requested face metrics in one pass. They also compute `CellSecondMoments` when requested. Requesting an inverse allocates only the inverse array. Compute wall distance with the separate collective call below.
@@ -194,20 +194,41 @@ krona::mpi::require(found_wall, "Expected patch 'wall' was not found");
 
 const auto wall_stats = geometry.add_wall_distance(
     mesh, connectivity, comm, wall_patch,
-    {.stencil = host::WallDistStencil::FaceNeighbors,
-     .max_sweeps = 100, .relative_tolerance = 1.0e-4});
+    {.method = host::WallDistanceMethod::Geometric});
 
-// This example requires a converged field reaching every owned cell.
 krona::mpi::require(wall_stats.converged, "Wall distance did not converge");
 krona::mpi::require(wall_stats.unreachable_owned == 0,
                     "Some cells are unreachable from the selected walls");
 ```
 
-The algorithm seeds wall-adjacent cells with owner-centre-to-face-centroid distance, then relaxes shortest paths along cell-centre edges with halo exchanges. It adds the required connectivity group automatically and refreshes ghost values before returning. This is a graph-path approximation, not exact nearest-surface distance.
+All ranks call this method with the same options, including empty ranks and ranks without local walls. Both methods overwrite `cell_wall_dist`, refresh ghosts from their owners and mark `WallDistance` ready. Inspect the returned statistics before using the field. When no selected face exists anywhere, all distances are positive infinity and `unreachable_owned` counts every owned cell globally.
 
-All ranks participate, including empty ranks. `max_sweeps` must be positive; `relative_tolerance` must be finite and in `[0, 1)`. `FaceNeighbors` is the default; `NodeNeighbors` uses the locally available node stencil, with the halo limitation described above.
+#### Geometric distance
 
-`WallDistanceStats` reports `sweeps`, global maximum `relative_change`, `converged` and global `unreachable_owned`. Unreachable cells retain infinity; convergence alone does not imply reachability. The result is marked ready even if the sweep limit was reached, so inspect the statistics before using it.
+Use `WallDistanceMethod::Geometric` for the shortest Euclidean distance from each cell centroid to the selected wall surfaces. The closest point can lie inside a face, on an edge or at a vertex. The search covers all selected patches across ranks and disconnected mesh components. It uses physical coordinates regardless of intervening cells or surfaces. Select the patches appropriate for the region being modelled.
+
+Provide grouped faces, current geometry, face-to-node loops and vertex coordinates. A triangle defines a flat surface. A quadrilateral uses four triangles around the arithmetic mean of its vertices, as in the face geometry calculation. For a warped quad this choice fixes the surface on which distance is measured. The geometric method leaves the auxiliary connectivity cache unchanged and ignores graph relaxation settings. A completed search reports `converged = true`, `sweeps = 0` and `relative_change = 0`.
+
+Each rank indexes its own selected faces in a bounding volume hierarchy (BVH). It searches the nearer child first and prunes boxes beyond the current minimum. Ranks without local walls use a far-corner distance to a nonempty wall box as an initial search radius. Only measured distances enter the field.
+
+Ranks share wall bounds and search-region bounds. A pair exchanges cell coordinates only when its bounds allow a closer wall. Each peer returns distances in query order. Query buffers hold up to 4096 points per direction and are reused across peers. Wall vertices and face loops stay local.
+
+For `F` local wall faces and `P` ranks, the median-split tree takes expected `O(F log F)` work to build. A query visits at most `O(F)` faces. Actual work depends on box overlap. The tree and rank metadata need `O(F + P)` extra storage, plus fixed batch buffers and the normal halo exchange workspace. The output field stores the running minima. In the worst case all rank boxes overlap and each owned cell may be sent to every other rank. The tree is temporary and is rebuilt on each call.
+
+#### Graph distance
+
+`WallDistanceMethod::Graph` is the default. It seeds adjacent cells with the distance from their centroid to the wall face centroid. It then relaxes shortest paths along cell-centre edges with halo exchanges. On skewed meshes these paths can overestimate the geometric distance even after convergence.
+
+```cpp
+const auto graph_stats = geometry.add_wall_distance(
+    mesh, connectivity, comm, wall_patch,
+    {.stencil = host::WallDistStencil::FaceNeighbors,
+     .max_sweeps = 100, .relative_tolerance = 1.0e-4});
+```
+
+The graph method adds the required connectivity automatically. `FaceNeighbors` is the default. `NodeNeighbors` uses the locally available node stencil with the halo limitation described above. Choose positive `max_sweeps` and finite `relative_tolerance` in `[0, 1)`.
+
+`WallDistanceStats` reports `sweeps`, the global maximum `relative_change`, `converged` and global `unreachable_owned`. Reaching the sweep limit still publishes the last iterate. Cells with no graph path to a selected wall retain infinity, even after convergence.
 
 ## 6. Cache lifetime and mesh changes
 

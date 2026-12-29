@@ -32,3 +32,18 @@ foreach(case IN ITEMS nonmanifold internal_boundary inverted permutation halo)
         TIMEOUT 40
         LABELS "mesh;host;contract")
 endforeach()
+
+add_executable(krona_test_wall_distance test_wall_distance.cpp)
+target_link_libraries(krona_test_wall_distance PRIVATE krona_test_harness_host krona::mesh_host)
+foreach(ranks IN ITEMS 1 2 3 4)
+    foreach(case IN ITEMS planes features exhaustive batches)
+        krona_add_test(
+            NAME "mesh.host.geometric_wall_distance.${case}.np${ranks}"
+            TARGET krona_test_wall_distance
+            CASE "${case}"
+            RANKS "${ranks}"
+            LABELS "mesh;host;mpi"
+            TIMEOUT 60
+            SERIAL)
+    endforeach()
+endforeach()

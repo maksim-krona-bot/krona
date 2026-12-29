@@ -582,7 +582,9 @@ add_library(krona_mesh_host STATIC
     src/mesh/host/aux_connectivity.cpp
     src/mesh/host/aux_geometry.cpp
     src/mesh/host/second_moments.cpp
-    src/mesh/host/wall_distance.cpp)
+    src/mesh/host/wall_distance.cpp
+    src/mesh/host/wall_tree.cpp
+    src/mesh/host/geometric_wall_distance.cpp)
 add_library(krona::mesh_host ALIAS krona_mesh_host)
 krona_public_headers(krona_mesh_host PUBLIC)
 target_link_libraries(krona_mesh_host

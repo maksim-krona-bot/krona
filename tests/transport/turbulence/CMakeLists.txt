@@ -22,3 +22,17 @@ krona_add_expect_failure_test(
     LABELS "transport;turbulence;validation"
     TIMEOUT 60
     SERIAL)
+
+add_executable(krona_test_sa_neg test_sa_neg.cpp)
+target_link_libraries(krona_test_sa_neg PRIVATE
+    krona_test_harness krona::transport_turbulence krona::warnings)
+
+foreach(case IN ITEMS positive negative zero rotation jacobian conservative inputs device)
+    krona_add_test(
+        NAME "transport.turbulence.sa_neg.${case}"
+        TARGET krona_test_sa_neg
+        CASE "${case}"
+        LABELS "transport;turbulence;sa_neg"
+        TIMEOUT 90
+        SERIAL)
+endforeach()

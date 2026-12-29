@@ -9,11 +9,13 @@ The header-only target `krona::transport_turbulence` provides local closures, eq
 namespace turb = krona::transport::turbulence;
 ```
 
+For a working example, see [Spalart-Allmaras (SA-neg)](spalart-allmaras.md). It shows how to use the same model with a velocity flux or a mass flux.
+
 ## Local model
 
 A model is a device-copyable value containing its constants. It satisfies `turb::Model` and provides `real_type`, a positive compile-time `equations` count, a native `form` and a named local `State`. Model methods are `const` and `KOKKOS_INLINE_FUNCTION`. They operate on one point without a cell index, mesh, EOS, linear system or communication.
 
-`FlowState<Real>` carries density, **molecular** dynamic viscosity, distance to the nearest wall and the [velocity gradient](../numerics/numerics-viscous.md#local-kinematics). The model owns the meaning and admissible range of each specific variable in `State`. For example, a negative transported variable sets eddy viscosity to zero, but its raw signed value must not be clamped to zero—it is still needed to advance its own transport equation.
+`FlowState<Real>` carries density, **molecular** dynamic viscosity, distance to the nearest wall and the [velocity gradient](../../numerics/numerics-viscous.md#local-kinematics). The model owns the meaning and admissible range of each specific variable in `State`. For instance, a signed transported variable may yield zero eddy viscosity. The calling code must preserve that variable when evaluating its own transport equation.
 
 | Call on a model `m` of type `M` | Result |
 |---|---|
@@ -77,9 +79,9 @@ data.validate<Exec>(required_entries);
 
 Each gradient contributes three components in Cartesian order. Read `data.value<I>(cell)` and `data.gradient<I>(cell)` inside a kernel to construct the model's named state. The optional second template argument selects the local arithmetic type, defaulting to `ComputeReal`. Packs borrow their original storage and strides. Keep the storage alive and complete the required halo and boundary updates before sampling it.
 
-For mass flux convection, supply conservative coefficients and sources. For a velocity flux use compatible kinematic units. The caller selects the face interpolation rule for each equation coefficient. Use [property and coefficient sums](transport-properties.md#combining-contributions) for additive contributions to mean-flow fluxes.
+For mass flux convection, supply conservative coefficients and sources. For a velocity flux use compatible kinematic units. The caller selects the face interpolation rule for each equation coefficient. Use [property and coefficient sums](../transport-properties.md#combining-contributions) for additive contributions to mean-flow fluxes.
 
-Return the local source vector from a cell provider passed to [`SourceOperator::add_components_async`](transport-balance.md). Its Jacobian provider returns the local matrix to `add_jacobian_async`. The operator adds $V S$ to the residual and $-V\,\partial S/\partial q$ to the diagonal block. Apply the chain rule in the provider if the unknown is $\rho q$ instead of $q$.
+Return the local source vector from a cell provider passed to [`SourceOperator::add_components_async`](../transport-balance.md). Its Jacobian provider returns the local matrix to `add_jacobian_async`. The operator adds $V S$ to the residual and $-V\,\partial S/\partial q$ to the diagonal block. Apply the chain rule in the provider if the unknown is $\rho q$ instead of $q$.
 
 ## Diagnostics
 

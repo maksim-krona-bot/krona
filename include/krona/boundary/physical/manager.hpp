@@ -4,7 +4,7 @@
 #include <krona/boundary/fill_gradient.hpp>
 #include <krona/boundary/patch_manager.hpp>
 #include <krona/numerics/gradient/validation.hpp>
-#include <krona/boundary/physical/config.hpp>
+#include <krona/boundary/physical/configuration.hpp>
 #include <krona/boundary/physical/detail/condition_cast.hpp>
 #include <krona/boundary/physical/detail/kernels.hpp>
 #include <krona/boundary/physical/detail/validation.hpp>

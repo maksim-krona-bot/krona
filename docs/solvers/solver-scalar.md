@@ -12,6 +12,10 @@
 
 ## 1. Ownership and inputs
 
+Use `<krona/solvers/scalar/options.hpp>` and `krona::solver_options` for the numerical controls alone. The default time scheme is backward Euler. The [linear solve](../linalg/linalg.md) uses FGMRES with RELAXATION. Its implicit relative tolerance follows the linear system precision, even when the field storage has a different precision.
+
+For TOML input, link `krona::transport_scalar_config` and include `<krona/transport/scalar/config.hpp>`. Pass the returned `config.solver` to the solver. The application supplies the physical coefficients, initial field, step count and output schedule.
+
 The solver owns the CSR matrix, RHS, linear solver, halo exchanges, gradient operator and limiter workspace, and accepted time levels. It updates two independent writable views for the scalar and its gradient. The caller can allocate each field with `FieldsManager` or a standalone `FieldStorage`. Keep both field allocations, mesh data and partition communicator alive for the life of the solver. Initialize the owned values before the first solve.
 
 Allocate both fields at `FieldLocation::CellExtnd` with `boundary.required_field_size()` rows. Owned cells precede MPI ghosts and one slot per boundary face. The solver initializes the gradient to zero. Each solve or trial update refreshes all rows of both fields, including for upwind and quadratic convection. The last gradient becomes the starting point for the next deferred correction. The application can save [both fields](../io/solver-fields.md#application-snapshots).
@@ -33,14 +37,13 @@ The caller supplies these policies. They run on the selected execution space.
 
 Supply a flux and diffusion policy to the solve methods. `Options::convection` and `Options::diffusion` determine which terms enter the equation.
 
-For a steady solve, select `TimeScheme::Steady` and call `solve_steady`. For a transient solve, initialize the history with the initial field and its mass at the physical start time. Pass that time as the second argument to `initialize_history()` when starting from a saved field. The default start time is zero. `next_time()` exposes the absolute evaluation time so that the caller can bind time-dependent providers before calling `advance`. The implicit time step is fixed. BDF2 starts with backward Euler and then uses two accepted levels. Each accepted layer stores its own mass values, so replacing the current density buffer after a step preserves the history.
+For a steady solve, select `numerics::time::Scheme::Steady` and call `solve_steady`. For a transient solve, initialize the history with the initial field and its mass at the physical start time. Pass that time as the second argument to `initialize_history()` when starting from a saved field. The default start time is zero. `next_time()` exposes the absolute evaluation time so that the caller can bind time-dependent providers before calling `advance`. The implicit time step is fixed. BDF2 starts with backward Euler and then uses two accepted levels. Each accepted layer stores its own mass values, so replacing the current density buffer after a step preserves the history.
 
 ```cpp
 namespace ss = krona::solvers::scalar;
-namespace ts = krona::transport::scalar;
 
 ss::Options options;
-options.time_scheme = ts::TimeScheme::Bdf2;
+options.time_scheme = krona::numerics::time::Scheme::Bdf2;
 options.time_step = 0.01;
 
 ss::Solver solver(host, mesh, connectivity, geometry, halo_plan,

@@ -55,10 +55,10 @@ absolute_tolerance = 1e-8                               # Absolute target for th
 [flow.linear_solver]
 method = "GMRES"                                        # Solver names depend on the backend. See docs/LINALG.md.
 preconditioner = "RELAXATION"                           # Use "NONE" to disable preconditioning.
-relative_tolerance = 0.1                                # Relative tolerance per solve, in [0, 1). Default is 1e-6.
+relative_tolerance = 0.1                                # Relative tolerance per solve, in [0, 1). Defaults to 1e-10 for double and 1e-5 for float (SolverReal).
 absolute_tolerance = 0.0                                # Nonnegative absolute tolerance. At least one tolerance must be positive.
-maximum_iterations = 50                                 # Maximum iterations per linear solve. Default is 100.
-restart_length = 50                                     # Used by restarted Krylov methods such as GMRES. Default is 30.
+maximum_iterations = 50                                 # Maximum iterations per linear solve. Default is 500.
+restart_length = 50                                     # Used by restarted Krylov methods such as GMRES. Default is 50.
 verify_residual = false                                 # Set true to recompute the final linear residual.
 [flow.linear_solver.trilinos]
 # orthogonalization = "IMGS"                            # Override the Belos default. Also accepts "ICGS" and "DGKS".

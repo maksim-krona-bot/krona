@@ -48,7 +48,7 @@ public:
               make_preconditioner_options(options_, std::move(backend_parameters.preconditioner)),
               std::move(custom_factory)) {
         mpi::guarded([&] {
-            relative_tolerance_ = options_.relative_tolerance.value_or(std::is_same_v<Scalar, float> ? 1.0e-5 : 1.0e-10);
+            relative_tolerance_ = options_.effective_relative_tolerance<Scalar>();
             mpi::require(std::isfinite(relative_tolerance_) && relative_tolerance_ >= 0 && relative_tolerance_ < 1 &&
                 std::isfinite(options_.absolute_tolerance) && options_.absolute_tolerance >= 0 &&
                 (relative_tolerance_ > 0 || options_.absolute_tolerance > 0) &&

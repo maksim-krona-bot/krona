@@ -1,12 +1,14 @@
 #include <krona/transport/scalar/config.hpp>
+#include <krona/config.hpp>
 #include <krona/toml_config/file.hpp>
 #include <krona/toml_config/toml.hpp>
 
-#include <algorithm>
-#include <limits>
-
 namespace krona::transport::scalar {
 namespace {
+
+using Quadrature = numerics::face_quadrature::Scheme;
+using numerics::reconstruction::CellLimiter;
+using numerics::reconstruction::RatioLimiter;
 
 /// @brief Rejects an invalid tolerance pair before configuring the linear solver.
 void validate_tolerances(const toml_config::TomlReader& reader, double relative, double absolute) {
@@ -15,73 +17,75 @@ void validate_tolerances(const toml_config::TomlReader& reader, double relative,
 }
 
 /// @brief Reads the spatial schemes and checks dependencies between them.
-void read_numerics(Configuration& c, const toml::table& n, const toml_config::TomlReader& reader) {
+void read_numerics(solvers::scalar::Options& solver, const toml::table& n, const toml_config::TomlReader& reader) {
     reader.check_keys(n, {"gradient", "reconstruction", "convection", "diffusion"}, "numerics");
 
     const auto& convection = reader.table(n, "convection");
     reader.check_keys(convection, {"quadrature"}, "numerics.convection");
-    c.convection_quadrature = reader.choice<FaceQuadrature>(convection, "quadrature", "centroid", {
-        {"centroid", FaceQuadrature::Centroid}, {"gauss", FaceQuadrature::Gauss}});
-    if (!c.convection_enabled && c.convection_quadrature == FaceQuadrature::Gauss)
+    solver.convection_quadrature = reader.choice(convection, "quadrature", solver.convection_quadrature, {
+        {"centroid", Quadrature::Centroid}, {"gauss", Quadrature::Gauss}});
+    if (!solver.convection && solver.convection_quadrature == Quadrature::Gauss)
         reader.error("Gauss quadrature requires enabled convection");
 
     const auto& g = reader.table(n, "gradient");
     reader.check_keys(g, {"method", "interpolation", "pivot_tolerance"}, "gradient");
     using GS = numerics::gradient::Scheme;
     using GI = numerics::gradient::Interpolation;
-    c.gradient.scheme = reader.choice<GS>(g, "method", "least_squares_face", {
+    solver.gradient.scheme = reader.choice(g, "method", solver.gradient.scheme, {
         {"green_gauss_cell", GS::GreenGaussCell}, {"green_gauss_face", GS::GreenGaussFace},
         {"least_squares_face", GS::LeastSquaresFace}});
-    c.gradient.interpolation = reader.choice<GI>(g, "interpolation", "arithmetic", {
+    solver.gradient.interpolation = reader.choice(g, "interpolation", solver.gradient.interpolation, {
         {"arithmetic", GI::Arithmetic}, {"auxiliary_weights", GI::AuxiliaryWeights}});
-    c.gradient.pivot_tolerance = reader.number(g, "pivot_tolerance", c.gradient.pivot_tolerance);
-    if (!(c.gradient.pivot_tolerance > 0 && c.gradient.pivot_tolerance < 1))
+    solver.gradient.pivot_tolerance = reader.number(g, "pivot_tolerance", solver.gradient.pivot_tolerance);
+    if (!(solver.gradient.pivot_tolerance > 0 && solver.gradient.pivot_tolerance < 1))
         reader.error("gradient.pivot_tolerance must be in (0, 1)");
 
     const auto& r = reader.table(n, "reconstruction");
     reader.check_keys(r, {"method", "tvd_limiter", "kappa", "skew_correction", "cell_limiter", "regularization"},
                       "reconstruction");
-    using RM = ReconstructionMethod;
-    using RL = RatioLimiter;
-    using CL = CellLimiter;
-    auto& options = c.reconstruction;
-    options.method = reader.choice<RM>(r, "method", "first_order", {
-        {"first_order", RM::Upwind}, {"linear", RM::Linear}, {"muscl_kappa", RM::MusclKappa},
-        {"tvd", RM::Tvd}, {"quadratic", RM::Quadratic}});
-    options.tvd_limiter = reader.choice<RL>(r, "tvd_limiter", "van_leer", {
-        {"minmod", RL::Minmod}, {"superbee", RL::Superbee}, {"monotonized_central", RL::MonotonizedCentral},
-        {"van_leer", RL::VanLeer}, {"van_albada", RL::VanAlbada}, {"koren", RL::Koren}});
+    using numerics::reconstruction::Method;
+    auto& options = solver.reconstruction;
+    options.method = reader.choice(r, "method", options.method, {
+        {"first_order", Method::FirstOrder}, {"linear", Method::Linear}, {"muscl_kappa", Method::MusclKappa},
+        {"tvd", Method::Tvd}, {"quadratic", Method::Quadratic}});
+    options.tvd_limiter = reader.choice(r, "tvd_limiter", options.tvd_limiter, {
+        {"minmod", RatioLimiter::Minmod}, {"superbee", RatioLimiter::Superbee},
+        {"monotonized_central", RatioLimiter::MonotonizedCentral},
+        {"van_leer", RatioLimiter::VanLeer},
+        {"van_albada", RatioLimiter::VanAlbada}, {"koren", RatioLimiter::Koren}});
     options.kappa = reader.number(r, "kappa", options.kappa);
     options.skew_correction = reader.boolean(r, "skew_correction", options.skew_correction);
-    options.cell_limiter = reader.choice<CL>(r, "cell_limiter", "none", {
-        {"none", CL::None}, {"barth_jespersen", CL::BarthJespersen}, {"venkatakrishnan", CL::Venkatakrishnan}});
+    options.cell_limiter = reader.choice(r, "cell_limiter", options.cell_limiter, {
+        {"none", CellLimiter::None}, {"barth_jespersen", CellLimiter::BarthJespersen},
+        {"venkatakrishnan", CellLimiter::Venkatakrishnan}});
     options.regularization = reader.number(r, "regularization", options.regularization);
     if (options.kappa < -1 || options.kappa > 1) reader.error("reconstruction.kappa must be in [-1, 1]");
     if (options.regularization < 0) reader.error("reconstruction.regularization must be nonnegative");
 
     // Reject explicitly configured options that the selected reconstruction would ignore.
-    if (r.contains("kappa") && options.method != RM::MusclKappa)
+    if (r.contains("kappa") && options.method != Method::MusclKappa)
         reader.error("reconstruction.kappa requires muscl_kappa");
-    if (r.contains("skew_correction") && options.method != RM::MusclKappa && options.method != RM::Tvd)
+    if (r.contains("skew_correction") && options.method != Method::MusclKappa && options.method != Method::Tvd)
         reader.error("reconstruction.skew_correction requires muscl_kappa or tvd");
-    if (r.contains("tvd_limiter") && options.method != RM::Tvd) 
+    if (r.contains("tvd_limiter") && options.method != Method::Tvd)
         reader.error("tvd_limiter requires tvd");
-    if (r.contains("regularization") && options.cell_limiter != CL::Venkatakrishnan)
+    if (r.contains("regularization") && options.cell_limiter != CellLimiter::Venkatakrishnan)
         reader.error("reconstruction.regularization requires venkatakrishnan");
-    if (options.cell_limiter != CL::None && options.method == RM::Upwind)
+    if (options.cell_limiter != CellLimiter::None && !options.reconstructs())
         reader.error("a cell limiter requires a high-order reconstruction");
-    if (!c.convection_enabled && options.method != RM::Upwind) 
+    if (!solver.convection && options.reconstructs())
         reader.error("reconstruction requires enabled convection");
 
     const auto& d = reader.table(n, "diffusion");
     reader.check_keys(d, {"nonorthogonal_correction", "require_orthogonal", "orthogonality_tolerance"}, "diffusion");
-    c.nonorthogonal_correction = reader.boolean(d, "nonorthogonal_correction", c.nonorthogonal_correction);
+    solver.nonorthogonal_correction = reader.boolean(d, "nonorthogonal_correction", solver.nonorthogonal_correction);
     // The uncorrected scheme requires orthogonal geometry by default.
-    c.require_orthogonal = reader.boolean(d, "require_orthogonal", !c.nonorthogonal_correction);
-    c.orthogonality_tolerance = reader.number(d, "orthogonality_tolerance", c.orthogonality_tolerance);
-    if (c.orthogonality_tolerance < 0 || c.orthogonality_tolerance >= 1)
+    auto& geometry = solver.diffusion_geometry;
+    geometry.require_orthogonal = reader.boolean(d, "require_orthogonal", !solver.nonorthogonal_correction);
+    geometry.orthogonality_tolerance = reader.number(d, "orthogonality_tolerance", geometry.orthogonality_tolerance);
+    if (geometry.orthogonality_tolerance < 0 || geometry.orthogonality_tolerance >= 1)
         reader.error("diffusion.orthogonality_tolerance must be in [0, 1)");
-    if (c.nonorthogonal_correction && !c.diffusion_enabled)
+    if (solver.nonorthogonal_correction && !solver.diffusion)
         reader.error("diffusion correction requires enabled diffusion");
 }
 
@@ -95,18 +99,14 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
 
     Configuration c;
     c.field = field;
-    // Scale the default linear tolerance to the least precise participant.
-    const double precision = std::max(static_cast<double>(std::numeric_limits<SolverReal>::epsilon()),
-                                      static_cast<double>(std::numeric_limits<StorageReal>::epsilon()));
-    c.linear.relative_tolerance = std::max(c.linear.relative_tolerance, 20*precision);
-
+    auto& solver = c.solver;
     const auto& p = reader.table(t, "physics");
     reader.check_keys(p, {"density", "diffusion_coefficient", "convection", "diffusion"}, "physics");
     c.density = reader.number(p, "density", c.density);
     c.diffusion = reader.number(p, "diffusion_coefficient", c.diffusion);
-    c.convection_enabled = reader.boolean(p, "convection", c.convection_enabled);
-    c.diffusion_enabled = reader.boolean(p, "diffusion", c.diffusion_enabled);
-    if (!(c.density > 0) || c.diffusion < 0 || (c.diffusion_enabled && !(c.diffusion > 0)))
+    solver.convection = reader.boolean(p, "convection", solver.convection);
+    solver.diffusion = reader.boolean(p, "diffusion", solver.diffusion);
+    if (!(c.density > 0) || c.diffusion < 0 || (solver.diffusion && !(c.diffusion > 0)))
         reader.error("density and enabled diffusion coefficient must be positive");
 
     const auto& initial = reader.table(t, "initial");
@@ -120,46 +120,49 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     }
 
     // Scheme checks use the just-read convection and diffusion switches.
-    read_numerics(c, reader.table(t, "numerics"), reader);
+    read_numerics(solver, reader.table(t, "numerics"), reader);
 
+    using Scheme = numerics::time::Scheme;
     const auto& ti = reader.table(t, "time");
     reader.check_keys(ti, {"scheme", "dt", "steps"}, "time");
-    c.time_scheme = reader.choice<TimeScheme>(ti, "scheme", "backward_euler", {
-        {"steady", TimeScheme::Steady}, {"backward_euler", TimeScheme::BackwardEuler}, {"bdf2", TimeScheme::Bdf2}});
-    c.time_step = reader.number(ti, "dt", c.time_step);
+    solver.time_scheme = reader.choice(ti, "scheme", solver.time_scheme, {
+        {"steady", Scheme::Steady}, {"backward_euler", Scheme::BackwardEuler}, {"bdf2", Scheme::Bdf2}});
+    solver.time_step = reader.number(ti, "dt", solver.time_step);
     c.steps = reader.positive_integer(ti, "steps", c.steps);
-    if (!(c.time_step > 0)) reader.error("time.dt must be positive");
-    if (c.time_scheme == TimeScheme::Steady) {
+    if (!(solver.time_step > 0)) reader.error("time.dt must be positive");
+    if (solver.time_scheme == Scheme::Steady) {
         if (ti.contains("dt") || ti.contains("steps")) 
             reader.error("steady time scheme takes neither dt nor steps");
-        if (!c.convection_enabled && !c.diffusion_enabled)
+        if (!solver.convection && !solver.diffusion)
             reader.error("steady transport requires convection or diffusion");
     }
 
     const auto& o = reader.table(t, "outer_iteration");
     reader.check_keys(o, {"iterations", "relaxation"}, "outer_iteration");
-    c.outer.iterations = reader.positive_integer(o, "iterations", c.outer.iterations);
-    c.outer.relaxation = reader.number(o, "relaxation", c.outer.relaxation);
-    if (!(c.outer.relaxation > 0 && c.outer.relaxation <= 1)) reader.error("relaxation must be in (0, 1]");
+    solver.outer.iterations = reader.positive_integer(o, "iterations", solver.outer.iterations);
+    solver.outer.relaxation = reader.number(o, "relaxation", solver.outer.relaxation);
+    if (!(solver.outer.relaxation > 0 && solver.outer.relaxation <= 1)) reader.error("relaxation must be in (0, 1]");
 
-    const auto& l = reader.table(t, "linear_solver");
-    reader.check_keys(l, {"method", "preconditioner", "relative_tolerance", "absolute_tolerance",
+    auto& linear = solver.linear;
+    const auto& table = reader.table(t, "linear_solver");
+    reader.check_keys(table, {"method", "preconditioner", "relative_tolerance", "absolute_tolerance",
                           "maximum_iterations", "restart_length", "verify_residual", "trilinos"}, "linear_solver");
-    c.linear.method = reader.nonempty_string(l, "method", c.linear.method);
-    c.linear.preconditioner = reader.nonempty_string(l, "preconditioner", c.linear.preconditioner);
-    c.linear.relative_tolerance = reader.number(l, "relative_tolerance", c.linear.relative_tolerance);
-    c.linear.absolute_tolerance = reader.number(l, "absolute_tolerance", c.linear.absolute_tolerance);
-    c.linear.maximum_iterations = reader.positive_integer(l, "maximum_iterations", c.linear.maximum_iterations);
-    c.linear.restart_length = reader.positive_integer(l, "restart_length", c.linear.restart_length);
-    c.linear.verify_residual = reader.boolean(l, "verify_residual", c.linear.verify_residual);
-    validate_tolerances(reader, c.linear.relative_tolerance, c.linear.absolute_tolerance);
+    linear.method = reader.nonempty_string(table, "method", linear.method);
+    linear.preconditioner = reader.nonempty_string(table, "preconditioner", linear.preconditioner);
+    if (table.contains("relative_tolerance"))
+        linear.relative_tolerance = reader.number(table, "relative_tolerance");
+    linear.absolute_tolerance = reader.number(table, "absolute_tolerance", linear.absolute_tolerance);
+    linear.maximum_iterations = reader.positive_integer(table, "maximum_iterations", linear.maximum_iterations);
+    linear.restart_length = reader.positive_integer(table, "restart_length", linear.restart_length);
+    linear.verify_residual = reader.boolean(table, "verify_residual", linear.verify_residual);
+    validate_tolerances(reader, linear.effective_relative_tolerance<SolverReal>(), linear.absolute_tolerance);
 
-    if (l.contains("trilinos")) {
-        const auto& tr = reader.table(l, "trilinos");
+    if (table.contains("trilinos")) {
+        const auto& tr = reader.table(table, "trilinos");
         reader.check_keys(tr, {"orthogonalization", "relaxation_type", "relaxation_sweeps",
                                "relaxation_damping", "rbiluk_level_of_fill", "preconditioner_update_every"},
                           "linear_solver.trilinos");
-        auto& opts = c.linear.trilinos;
+        auto& opts = linear.trilinos;
         if (tr.contains("orthogonalization"))
             opts.orthogonalization = reader.nonempty_string(tr, "orthogonalization");
         if (tr.contains("relaxation_type"))
@@ -198,7 +201,7 @@ Configuration decode(const toml::table& root, std::string_view field, const toml
     const auto& output = reader.table(t, "output");
     reader.check_keys(output, {"directory", "every", "gradients"}, "output");
     if (output.contains("directory")) c.output.directory = reader.nonempty_string(output, "directory");
-    c.output.gradients = reader.boolean(output, "gradients", false);
+    c.output.gradients = reader.boolean(output, "gradients", c.output.gradients);
     c.output.every = reader.integer(output, "every", c.output.every);
     if (c.output.every < 0) reader.error("output.every must be nonnegative");
     return c;

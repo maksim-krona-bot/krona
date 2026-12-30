@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <type_traits>
 #include <utility>
 
 namespace krona::linalg::amgx {
@@ -49,7 +48,7 @@ public:
     /// @param options Method, preconditioner, side, and stopping controls (identical on all ranks).
     explicit Solver(const Matrix& matrix, SolverOptions options = {})
         : matrix_(matrix), options_(std::move(options)),
-          relative_tolerance_(options_.relative_tolerance.value_or(std::is_same_v<Scalar, float> ? 1.0e-5 : 1.0e-10)),
+          relative_tolerance_(options_.effective_relative_tolerance<Scalar>()),
           configuration_(mpi::guarded([&] {
               mpi::require(std::isfinite(relative_tolerance_) && relative_tolerance_ >= 0 && relative_tolerance_ < 1 &&
                            std::isfinite(options_.absolute_tolerance) && options_.absolute_tolerance >= 0 &&

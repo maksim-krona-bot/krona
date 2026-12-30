@@ -31,7 +31,7 @@ struct MomentumBoundaryScratchEntries {
 
 template<class Exec, class Real, class Storage, class Layout>
 Real SimpleSolver<Exec, Real, Storage, Layout>::next_time() const {
-    if (options_.time_scheme == ts::TimeScheme::Steady) return Real{0};
+    if (options_.time_scheme == nt::Scheme::Steady) return Real{0};
     mpi::require(accepted_steps_ < std::numeric_limits<std::size_t>::max(),
                  "Incompressible solver: step counter exhausted");
     const Real next = initial_time_ + static_cast<Real>(accepted_steps_ + 1) * static_cast<Real>(options_.time_step);
@@ -229,9 +229,9 @@ void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residua
     const auto with_traces = [&](const auto& inner, const auto& boundary_trace) {
         const auto traces = rec::FaceTraces{inner, boundary_trace, *stencil_};
         const auto checks = rec::FaceChecks{traces};
-        if (limit == ts::CellLimiter::BarthJespersen) {
+        if (limit == rec::CellLimiter::BarthJespersen) {
             rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors);
-        } else if (limit == ts::CellLimiter::Venkatakrishnan) {
+        } else if (limit == rec::CellLimiter::Venkatakrishnan) {
             const auto eps = static_cast<Real>(options_.reconstruction.regularization);
             rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors,
                 rec::Venkatakrishnan{rec::ConstantRegularization<Real>{eps}});
@@ -722,8 +722,8 @@ StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(const Bounda
     const MassProvider mass_new{mesh_.geometry.cell_volume, rho_};
     const transport::UniformCoefficient<Real> rho_face{rho_};
     const auto grad_p_reader = gr::cell_gradients(grad_p_);
-    const bool use_bdf2 = (options_.time_scheme == ts::TimeScheme::Bdf2 && hist_size_ == 2);
-    const ts::TimeScheme active_scheme = use_bdf2 ? ts::TimeScheme::Bdf2 : ts::TimeScheme::BackwardEuler;
+    const bool use_bdf2 = (options_.time_scheme == nt::Scheme::Bdf2 && hist_size_ == 2);
+    const nt::Scheme active_scheme = use_bdf2 ? nt::Scheme::Bdf2 : nt::Scheme::BackwardEuler;
 
     SolveResult solve;
     if (use_bdf2) {

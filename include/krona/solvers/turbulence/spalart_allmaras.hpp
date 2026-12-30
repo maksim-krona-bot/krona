@@ -2,6 +2,7 @@
 
 #include <krona/solvers/scalar/solver.hpp>
 #include <krona/solvers/turbulence/detail/kernels.hpp>
+#include <krona/solvers/turbulence/options.hpp>
 #include <krona/transport/detail/face_boundary.hpp>
 #include <krona/transport/diffusion/extended_coefficient.hpp>
 #include <krona/transport/diffusion/sum_coefficient.hpp>
@@ -10,22 +11,6 @@
 #include <vector>
 
 namespace krona::solvers::turbulence {
-
-/// @brief Controls for one scalar equation coupled to the flow.
-struct Options {
-    scalar::Options scalar;                                                     ///< Linear solve, discretization, time and relaxation.
-    AccumulationReal relative_tolerance = static_cast<AccumulationReal>(1.e-6); ///< Fraction of the largest residual in this solve.
-    AccumulationReal absolute_tolerance = 0;                                    ///< Absolute tolerance in integrated source units.
-
-    /// @brief Defaults to steady flow with dedicated halo tags.
-    Options() {
-        scalar.time_scheme = transport::scalar::TimeScheme::Steady;
-        scalar.linear.method = "FGMRES";
-        scalar.linear.preconditioner = "RELAXATION";
-        scalar.field_tag = 111;
-        scalar.gradient_tag = 112;
-    }
-};
 
 /// @brief One constant-density SA-neg equation with its own field and accepted history.
 /// @tparam Exec Execution space shared with the flow solver.
@@ -41,7 +26,7 @@ class SpalartAllmaras {
     using Model = transport::turbulence::SpalartAllmarasNegative<Real>;
     using Group = transport::turbulence::DiagnosticGroup<Model>;
     using Solver = scalar::Solver<Exec, Real, Storage>;
-    using Scheme = transport::scalar::TimeScheme;
+    using Scheme = numerics::time::Scheme;
     using Coefficient = fields::FieldStorage<Real, 1, Exec>;
 
 public:
@@ -174,7 +159,7 @@ private:
         mpi::require(options.scalar.field_tag >= 0 && options.scalar.gradient_tag >= 0 &&
                      options.scalar.field_tag != options.scalar.gradient_tag, "SA: use distinct nonnegative MPI tags");
         mpi::require(options.scalar.convection && options.scalar.diffusion &&
-                     options.scalar.convection_quadrature == transport::scalar::FaceQuadrature::Centroid,
+                     options.scalar.convection_quadrature == numerics::face_quadrature::Scheme::Centroid,
                      "SA: use convection and diffusion with one integrated mass flux per face");
         mpi::require(std::isfinite(options.relative_tolerance) && options.relative_tolerance >= 0 &&
                      std::isfinite(options.absolute_tolerance) && options.absolute_tolerance >= 0,

@@ -39,9 +39,9 @@ Keep the mesh storage, `CellFaces` connectivity, auxiliary geometry cache, halo 
 
 ## 2. Options and MPI tags
 
-Construct `Options` directly or copy the numerical controls from a
-[flow configuration](../transport/transport-incompressible.md#8-flow-configuration).
-The `krona::solver_incompressible` target links the configuration reader.
+Use `krona::solver_options` to construct `Options` directly. To read a
+[flow configuration](../transport/transport-incompressible.md#8-flow-configuration),
+link the application to `krona::transport_incompressible_config`.
 
 ```cpp
 #include <krona/transport/incompressible/config.hpp>
@@ -50,10 +50,10 @@ The `krona::solver_incompressible` target links the configuration reader.
 namespace inc = krona::transport::incompressible;
 namespace si = krona::solvers::incompressible;
 const auto config = inc::read_config("flow.toml", comm);
-const si::Options options = si::make_options(config);
+const si::Options& options = config.solver;
 ```
 
-The copy includes both linear solvers and all halo tags. The caller uses
+The solver options include both linear solvers and all halo tags. The caller uses
 `config.dynamic_viscosity` and `config.body_force` to construct providers
 and handles `config.initial`, `config.steps` and `config.output` separately.
 
@@ -69,7 +69,7 @@ Key fields of `krona::solvers::incompressible::Options`:
 | `nonorthogonal_correctors` | `0` | Extra Poisson RHS passes when `nonorthogonal_correction` is true (`poisson_passes() = 1 + nonorthogonal_correctors`). |
 | `diffusion_geometry` | default | Distance and orthogonality checks for diffusion stencils. |
 | `gradient` | default | Cell gradient method shared by pressure and velocity derivatives. |
-| `reconstruction` | default (`Upwind`) | Momentum convection scheme (`Linear`, `MusclKappa` with $|\kappa|\le 1$, `Tvd`, or `Quadratic`) and cell limiter (`None`, `BarthJespersen`, or `Venkatakrishnan`). |
+| `reconstruction` | default (`FirstOrder`) | Momentum convection scheme (`Linear`, `MusclKappa` with $|\kappa|\le 1$, `Tvd`, or `Quadratic`) and cell limiter (`None`, `BarthJespersen`, or `Venkatakrishnan`). |
 | `time_scheme`, `time_step` | `Steady`, `0.01` | `Steady`, `BackwardEuler`, or `Bdf2` with fixed physical step size $\Delta t > 0$. |
 | `velocity_relaxation` | `0.7` | Implicit Patankar under-relaxation $\alpha_u \in (0, 1]$. |
 | `pressure_relaxation` | `0.3` | Pressure update under-relaxation $\alpha_p \in (0, 1]$. |
@@ -134,7 +134,7 @@ For [steady RANS or transient URANS](solver-turbulence.md), pass `CoupledTranspo
 Set `options.time_scheme` to `BackwardEuler` or `Bdf2` and `options.time_step > 0`. Call `initialize_history(boundary, initial_time)` once, then call `advance()` per step. Use `next_time()` to bind time-dependent viscosity or body-force providers before calling `advance()`.
 
 ```cpp
-options.time_scheme = krona::transport::scalar::TimeScheme::Bdf2;
+options.time_scheme = krona::numerics::time::Scheme::Bdf2;
 options.time_step = 0.01;
 // ... construct solver ...
 solver.initialize_history(boundary, Real{0});
@@ -259,7 +259,7 @@ conductivity = 0.5
 source = 0.0
 ```
 
-The application uses `si::make_thermal_options(config)`, a thermal constant-density material and the same physical boundary manager for momentum and energy. Give each velocity inlet a positive absolute temperature. For a pressure outlet with `DIRECTION_TEMPERATURE`, supply a positive backflow temperature. Use `ISOTHERMAL_WALL` for fixed temperature or `HEAT_FLUX_WALL` for specified outward heat flux in W/m². Positive flux removes heat from the fluid.
+The application uses `config.thermal->solver`, a thermal constant-density material and the same physical boundary manager for momentum and energy. Give each velocity inlet a positive absolute temperature. For a pressure outlet with `DIRECTION_TEMPERATURE`, supply a positive backflow temperature. Use `ISOTHERMAL_WALL` for fixed temperature or `HEAT_FLUX_WALL` for specified outward heat flux in W/m². Positive flux removes heat from the fluid.
 
 For steady flow, the energy solve follows the completed SIMPLE loop. For transient flow, both histories start at the same time and advance once per physical step. A step at the SIMPLE iteration limit still advances temperature using the last corrected mass flux. The coupling is one-way. Fluid properties and momentum are independent of temperature. The model omits buoyancy, viscous heating and conduction in solid regions.
 

@@ -52,7 +52,7 @@ StepResult Solver<Exec, Real, Properties, EOS, Storage>::advance(const Boundary&
 
     StepContext step;
     step.time = t;
-    const bool bdf2 = options.scheme == ct::TimeScheme::Bdf2 && history_->size() == 2;
+    const bool bdf2 = options.scheme == nt::Scheme::Bdf2 && history_->size() == 2;
     const auto dt = static_cast<TemporalReal>(options.dt);
     if (bdf2) step.derivative = nt::Bdf2{}.coefficients(dt);
     else step.derivative = nt::BackwardEuler{}.coefficients(dt);
@@ -62,7 +62,7 @@ StepResult Solver<Exec, Real, Properties, EOS, Storage>::advance(const Boundary&
     exec_.fence("Flow: accepted history ready");
     ++steps_;
     time_ = next;
-    return {time_, bdf2 ? ct::TimeScheme::Bdf2 : ct::TimeScheme::BackwardEuler, result};
+    return {time_, bdf2 ? nt::Scheme::Bdf2 : nt::Scheme::BackwardEuler, result};
 }
 
 template<class Exec, class Real, class Properties, class EOS, class Storage>

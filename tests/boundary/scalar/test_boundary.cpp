@@ -1,6 +1,7 @@
 #include <harness/runner.hpp>
 #include <harness/snapshot.hpp>
 
+#include <krona/boundary/scalar/config.hpp>
 #include <krona/boundary/fill_gradient.hpp>
 #include <krona/boundary/scalar/manager.hpp>
 #include <krona/fields/field_storage.hpp>

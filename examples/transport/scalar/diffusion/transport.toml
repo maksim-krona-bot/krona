@@ -47,9 +47,7 @@ orthogonality_tolerance = 1e-06                         # In [0, 1). Used when r
 method = "CG"                                           # CG suits this symmetric positive definite diffusion system.
                                                         # Solver and preconditioner names depend on the backend. See docs/LINALG.md.
 preconditioner = "RELAXATION"                           # Use "NONE" to disable preconditioning.
-                                                        # The default relative tolerance is max(1e-8, 20 * eps), where eps is
-                                                        # the larger of the SolverReal and StorageReal machine epsilons.
-                                                        # relative_tolerance = 1e-8 # FP64 default.
+                                                        # relative_tolerance defaults to 1e-10 for double and 1e-5 for float (SolverReal).
 absolute_tolerance = 0.0
 maximum_iterations = 500
 restart_length = 50                                     # Used by restarted Krylov methods such as GMRES.

@@ -1,10 +1,14 @@
 #include <krona/transport/compressible/config.hpp>
+#include <krona/config.hpp>
 #include <krona/toml_config/file.hpp>
 #include <krona/toml_config/toml.hpp>
 
 namespace krona::transport::compressible {
 namespace {
 
+using Quadrature = numerics::face_quadrature::Scheme;
+using numerics::reconstruction::CellLimiter;
+using numerics::reconstruction::RatioLimiter;
 using toml_config::TomlReader;
 
 void check_tolerances(const TomlReader& reader, double absolute, double relative, std::string_view table) {
@@ -12,27 +16,30 @@ void check_tolerances(const TomlReader& reader, double absolute, double relative
         reader.error(std::string{table} + " tolerances require absolute >= 0, relative in [0, 1), and a positive tolerance");
 }
 
-MolecularOptions decode_molecular(const toml::table& table, const TomlReader& reader) {
+/// @brief Reads transport correlations and the bulk viscosity used by the stress operator.
+/// @param config Application and solver settings to populate.
+/// @param table Molecular transport table.
+/// @param reader Reads and validates the coefficients.
+void read_molecular(Configuration& config, const toml::table& table, const TomlReader& reader) {
     reader.check_keys(table, {"enabled", "viscosity", "conductivity", "dynamic_viscosity", "bulk_viscosity",
         "thermal_conductivity", "prandtl", "reference_viscosity", "reference_temperature",
         "sutherland_temperature"}, "flow.transport");
-    MolecularOptions result;
-    result.viscosity = reader.choice<ViscosityModel>(table, "viscosity", "constant",
-        {{"constant", ViscosityModel::Constant}, {"sutherland", ViscosityModel::Sutherland}});
-    result.conductivity = reader.choice<ConductivityModel>(table, "conductivity", "constant_prandtl",
-        {{"constant", ConductivityModel::Constant}, {"constant_prandtl", ConductivityModel::ConstantPrandtl}});
+    auto& result = config.molecular;
+    result.viscosity = reader.choice(table, "viscosity", result.viscosity,
+        {{"constant", properties::ViscosityModel::Constant}, {"sutherland", properties::ViscosityModel::Sutherland}});
+    result.conductivity = reader.choice(table, "conductivity", result.conductivity,
+        {{"constant", properties::ConductivityModel::Constant}, {"constant_prandtl", properties::ConductivityModel::ConstantPrandtl}});
     result.dynamic_viscosity = reader.number(table, "dynamic_viscosity", result.dynamic_viscosity);
-    result.bulk_viscosity = reader.number(table, "bulk_viscosity", result.bulk_viscosity);
+    config.solver.bulk_viscosity = reader.number(table, "bulk_viscosity", config.solver.bulk_viscosity);
     result.thermal_conductivity = reader.number(table, "thermal_conductivity", result.thermal_conductivity);
     result.prandtl = reader.number(table, "prandtl", result.prandtl);
     result.reference_viscosity = reader.number(table, "reference_viscosity", result.reference_viscosity);
     result.reference_temperature = reader.number(table, "reference_temperature", result.reference_temperature);
     result.sutherland_temperature = reader.number(table, "sutherland_temperature", result.sutherland_temperature);
-    if (result.dynamic_viscosity < 0 || result.bulk_viscosity < 0 || result.thermal_conductivity < 0 ||
+    if (result.dynamic_viscosity < 0 || config.solver.bulk_viscosity < 0 || result.thermal_conductivity < 0 ||
         result.prandtl <= 0 || result.reference_viscosity <= 0 || result.reference_temperature <= 0 ||
         result.sutherland_temperature < 0)
         reader.error("flow.transport has an invalid molecular coefficient or reference state");
-    return result;
 }
 
 /// @brief Reads the cell gradient method and its numerical controls.
@@ -40,10 +47,10 @@ void read_gradient(numerics::gradient::Options& options, const toml::table& tabl
     reader.check_keys(table, {"method", "interpolation", "pivot_tolerance"}, "flow.numerics.gradient");
     using numerics::gradient::Scheme;
     using numerics::gradient::Interpolation;
-    options.scheme = reader.choice<Scheme>(table, "method", "least_squares_face", {
+    options.scheme = reader.choice(table, "method", options.scheme, {
         {"green_gauss_cell", Scheme::GreenGaussCell}, {"green_gauss_face", Scheme::GreenGaussFace},
         {"least_squares_face", Scheme::LeastSquaresFace}});
-    options.interpolation = reader.choice<Interpolation>(table, "interpolation", "arithmetic", {
+    options.interpolation = reader.choice(table, "interpolation", options.interpolation, {
         {"arithmetic", Interpolation::Arithmetic}, {"auxiliary_weights", Interpolation::AuxiliaryWeights}});
     options.pivot_tolerance = reader.number(table, "pivot_tolerance", options.pivot_tolerance);
     if (!(options.pivot_tolerance > 0 && options.pivot_tolerance < 1))
@@ -51,25 +58,26 @@ void read_gradient(numerics::gradient::Options& options, const toml::table& tabl
 }
 
 /// @brief Reads the Riemann flux and its integration rule for the inviscid residual.
-void read_convection(Configuration& config, const toml::table& table, const TomlReader& reader) {
+void read_convection(solvers::compressible::Options& solver, const toml::table& table, const TomlReader& reader) {
     reader.check_keys(table, {"flux", "quadrature"}, "flow.numerics.convection");
-    config.flux = reader.choice<Flux>(table, "flux", "hllc",
+    using Flux = numerics::riemann::Method;
+    solver.flux = reader.choice(table, "flux", solver.flux,
         {{"hllc", Flux::Hllc}, {"hll", Flux::Hll}, {"rusanov", Flux::Rusanov}, {"roe", Flux::Roe}});
-    config.quadrature = reader.choice<FaceQuadrature>(table, "quadrature", "centroid",
-        {{"centroid", FaceQuadrature::Centroid}, {"gauss", FaceQuadrature::Gauss}});
+    solver.quadrature = reader.choice(table, "quadrature", solver.quadrature,
+        {{"centroid", Quadrature::Centroid}, {"gauss", Quadrature::Gauss}});
 }
 
 /// @brief Reads the face reconstruction and checks options specific to each method.
-void read_reconstruction(ReconstructionOptions& options, const toml::table& table, const TomlReader& reader) {
+void read_reconstruction(numerics::reconstruction::Options& options, const toml::table& table, const TomlReader& reader) {
     reader.check_keys(table, {"method", "cell_limiter", "kappa", "tvd_limiter", "skew_correction"},
                       "flow.numerics.reconstruction");
-    using Method = ReconstructionMethod;
-    options.method = reader.choice<Method>(table, "method", "first_order",
+    using Method = numerics::reconstruction::Method;
+    options.method = reader.choice(table, "method", options.method,
         {{"first_order", Method::FirstOrder}, {"linear", Method::Linear},
          {"muscl_kappa", Method::MusclKappa}, {"tvd", Method::Tvd}, {"quadratic", Method::Quadratic}});
-    options.cell_limiter = reader.choice<CellLimiter>(table, "cell_limiter", "none",
+    options.cell_limiter = reader.choice(table, "cell_limiter", options.cell_limiter,
         {{"none", CellLimiter::None}, {"barth_jespersen", CellLimiter::BarthJespersen}});
-    options.tvd_limiter = reader.choice<RatioLimiter>(table, "tvd_limiter", "van_leer",
+    options.tvd_limiter = reader.choice(table, "tvd_limiter", options.tvd_limiter,
         {{"minmod", RatioLimiter::Minmod}, {"superbee", RatioLimiter::Superbee},
          {"monotonized_central", RatioLimiter::MonotonizedCentral}, {"van_leer", RatioLimiter::VanLeer},
          {"van_albada", RatioLimiter::VanAlbada}, {"koren", RatioLimiter::Koren}});
@@ -96,9 +104,10 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
                                         "output", "transport"}, section);
 
     Configuration config;
+    auto& solver = config.solver;
     const auto& transport = reader.table(flow, "transport");
-    config.viscous_enabled = reader.boolean(transport, "enabled", config.viscous_enabled);
-    config.molecular = decode_molecular(transport, reader);
+    solver.viscous_enabled = reader.boolean(transport, "enabled", solver.viscous_enabled);
+    read_molecular(config, transport, reader);
 
     const auto& physics = reader.table(flow, "physics");
     reader.check_keys(physics, {"gamma", "gas_constant"}, section + ".physics");
@@ -123,24 +132,31 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
 
     const auto& numerics = reader.table(flow, "numerics");
     reader.check_keys(numerics, {"convection", "reconstruction", "gradient"}, "flow.numerics");
-    read_convection(config, reader.table(numerics, "convection"), reader);
-    read_reconstruction(config.reconstruction, reader.table(numerics, "reconstruction"), reader);
-    read_gradient(config.gradient, reader.table(numerics, "gradient"), reader);
+    read_convection(solver, reader.table(numerics, "convection"), reader);
+    read_reconstruction(solver.reconstruction, reader.table(numerics, "reconstruction"), reader);
+    read_gradient(solver.gradient, reader.table(numerics, "gradient"), reader);
 
+    using Scheme = numerics::time::Scheme;
     const auto& time = reader.table(flow, "time");
     reader.check_keys(time, {"scheme", "dt", "steps"}, section + ".time");
-    config.time_scheme = reader.choice<TimeScheme>(time, "scheme", "steady", {
-        {"steady", TimeScheme::Steady}, {"backward_euler", TimeScheme::BackwardEuler}, {"bdf2", TimeScheme::Bdf2}});
-    config.time_step = reader.number(time, "dt", config.time_step);
-    config.steps = reader.positive_integer(time, "steps", config.steps);
-    if (!(config.time_step > 0)) reader.error(section + ".time.dt must be positive");
-    if (config.time_scheme == TimeScheme::Steady && (time.contains("dt") || time.contains("steps")))
-        reader.error("steady time scheme takes neither dt nor steps");
+    const auto scheme = reader.choice(time, "scheme", solver.time ? solver.time->scheme : Scheme::Steady, {
+        {"steady", Scheme::Steady}, {"backward_euler", Scheme::BackwardEuler}, {"bdf2", Scheme::Bdf2}});
+    if (scheme == Scheme::Steady) {
+        if (time.contains("dt") || time.contains("steps"))
+            reader.error("steady time scheme takes neither dt nor steps");
+        solver.time.reset();
+    } else {
+        auto& physical = solver.time.emplace();
+        physical.scheme = scheme;
+        physical.dt = reader.number(time, "dt", physical.dt);
+        if (!(physical.dt > 0)) reader.error(section + ".time.dt must be positive");
+        config.steps = reader.positive_integer(time, "steps", config.steps);
+    }
 
     const auto& pseudo = reader.table(flow, "pseudo_time");
     reader.check_keys(pseudo, {"cfl", "relaxation", "absolute_tolerance", "relative_tolerance",
                                           "iterations", "maximum_iterations"}, section + ".pseudo_time");
-    auto& step = config.pseudo_time;
+    auto& step = solver.pseudo_time;
     step.cfl = reader.number(pseudo, "cfl", step.cfl);
     step.relaxation = reader.number(pseudo, "relaxation", step.relaxation);
     step.absolute_tolerance = reader.number(pseudo, "absolute_tolerance", step.absolute_tolerance);
@@ -157,15 +173,16 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     reader.check_keys(linear, {"method", "preconditioner", "absolute_tolerance", "relative_tolerance",
                                "maximum_iterations", "restart_length", "verify_residual", "trilinos"},
                       section + ".linear_solver");
-    auto& solve = config.linear;
+    auto& solve = solver.linear;
     solve.method = reader.nonempty_string(linear, "method", solve.method);
     solve.preconditioner = reader.nonempty_string(linear, "preconditioner", solve.preconditioner);
     solve.absolute_tolerance = reader.number(linear, "absolute_tolerance", solve.absolute_tolerance);
-    solve.relative_tolerance = reader.number(linear, "relative_tolerance", solve.relative_tolerance);
+    if (linear.contains("relative_tolerance"))
+        solve.relative_tolerance = reader.number(linear, "relative_tolerance");
     solve.maximum_iterations = reader.positive_integer(linear, "maximum_iterations", solve.maximum_iterations);
     solve.restart_length = reader.positive_integer(linear, "restart_length", solve.restart_length);
     solve.verify_residual = reader.boolean(linear, "verify_residual", solve.verify_residual);
-    check_tolerances(reader, solve.absolute_tolerance, solve.relative_tolerance, section + ".linear_solver");
+    check_tolerances(reader, solve.absolute_tolerance, solve.effective_relative_tolerance<SolverReal>(), section + ".linear_solver");
 
     if (linear.contains("trilinos")) {
         const auto trilinos_section = section + ".linear_solver.trilinos";
@@ -197,7 +214,7 @@ Configuration decode(const toml::table& root, const TomlReader& reader) {
     const auto& output = reader.table(flow, "output");
     reader.check_keys(output, {"directory", "every", "gradients"}, section + ".output");
     if (output.contains("directory")) config.output_directory = reader.nonempty_string(output, "directory");
-    config.output_gradients = reader.boolean(output, "gradients", false);
+    config.output_gradients = reader.boolean(output, "gradients", config.output_gradients);
     config.output_every = reader.integer(output, "every", config.output_every);
     if (config.output_every < 0) reader.error(section + ".output.every must be nonnegative");
     return config;

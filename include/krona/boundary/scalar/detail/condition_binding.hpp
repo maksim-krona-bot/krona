@@ -2,7 +2,7 @@
 
 #include <krona/boundary/patch_manager.hpp>
 #include <krona/boundary/scalar/conditions.hpp>
-#include <krona/boundary/scalar/config.hpp>
+#include <krona/boundary/scalar/configuration.hpp>
 
 namespace krona::boundary::scalar::detail {
 

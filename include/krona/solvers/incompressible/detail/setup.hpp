@@ -87,7 +87,7 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(const mesh::host::MeshPa
     vel_deriv_halo_.add_field(grad_u_);
     if (options_.reconstructs()) {
         stencil_.emplace(mesh);
-        if (options_.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
+        if (options_.reconstruction.method == rec::Method::Quadratic) {
             mpi::require(host.n_own == mesh.sizes.n_own && host.n_cells == mesh.sizes.n_cells,
                          "Incompressible solver: quadratic host and device cell counts differ");
             quadratic_.emplace(host, exec);
@@ -96,7 +96,7 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(const mesh::host::MeshPa
         }
         factors_.emplace("incompressible_solver/limiter", cells_, fields::FieldLocation::Cell, exec);
         factors_->fill_async(exec_, Storage{1});
-        if (options_.reconstruction.cell_limiter != ts::CellLimiter::None) {
+        if (options_.reconstruction.cell_limiter != rec::CellLimiter::None) {
             cell_stencil_.emplace(mesh, connectivity);
             mpi::require(velocity_.size() >= cell_stencil_->required_value_entries(),
                          "Incompressible solver: velocity field is missing boundary slots for cell limiter");
@@ -105,8 +105,8 @@ SimpleSolver<Exec, Real, Storage, Layout>::SimpleSolver(const mesh::host::MeshPa
     }
     vel_deriv_halo_.prepare();
 
-    if (options_.time_scheme != ts::TimeScheme::Steady) {
-        hist_capacity_ = options_.time_scheme == ts::TimeScheme::Bdf2 ? 2 : 1;
+    if (options_.time_scheme != nt::Scheme::Steady) {
+        hist_capacity_ = options_.time_scheme == nt::Scheme::Bdf2 ? 2 : 1;
         for (std::size_t s = 0; s < hist_capacity_; ++s) {
             u_hist_[s].emplace("incompressible_solver/u_hist", cells_, fields::FieldLocation::Cell, exec);
             u_hist_[s]->fill_async(exec_, Storage{0});
@@ -128,9 +128,9 @@ Options SimpleSolver<Exec, Real, Storage, Layout>::checked(Options options) {
                  "Incompressible solver: density must be finite and positive");
     mpi::require(!options.transpose_viscous || (std::isfinite(bulk) && bulk >= Real{0}),
                  "Incompressible solver: bulk viscosity must be finite and nonnegative");
-    mpi::require(options.time_scheme == ts::TimeScheme::Steady ||
-                     ((options.time_scheme == ts::TimeScheme::BackwardEuler ||
-                       options.time_scheme == ts::TimeScheme::Bdf2) &&
+    mpi::require(options.time_scheme == nt::Scheme::Steady ||
+                     ((options.time_scheme == nt::Scheme::BackwardEuler ||
+                       options.time_scheme == nt::Scheme::Bdf2) &&
                       std::isfinite(dt) && dt > Real{0}),
                  "Incompressible solver: invalid time scheme or step size");
     mpi::require(std::isfinite(alpha_u) && alpha_u > Real{0} && alpha_u <= Real{1},
@@ -147,23 +147,23 @@ Options SimpleSolver<Exec, Real, Storage, Layout>::checked(Options options) {
                      ((options.momentum_tolerance > 0.0 && options.continuity_tolerance > 0.0) ||
                       options.absolute_tolerance > 0.0),
                  "Incompressible solver: invalid stopping tolerances");
-    mpi::require(options.convection_quadrature == ts::FaceQuadrature::Centroid,
+    mpi::require(options.convection_quadrature == numerics::face_quadrature::Scheme::Centroid,
                  "Incompressible solver: centroid quadrature is required for face-integrated mass fluxes");
     if (options.reconstructs()) {
         const auto& r = options.reconstruction;
-        mpi::require(r.method == ts::ReconstructionMethod::Linear ||
-                         r.method == ts::ReconstructionMethod::MusclKappa ||
-                         r.method == ts::ReconstructionMethod::Tvd ||
-                         r.method == ts::ReconstructionMethod::Quadratic,
+        mpi::require(r.method == rec::Method::Linear ||
+                         r.method == rec::Method::MusclKappa ||
+                         r.method == rec::Method::Tvd ||
+                         r.method == rec::Method::Quadratic,
                      "Incompressible solver: invalid reconstruction method");
-        if (r.method == ts::ReconstructionMethod::MusclKappa)
+        if (r.method == rec::Method::MusclKappa)
             mpi::require(std::isfinite(r.kappa) && std::abs(r.kappa) <= 1.0,
                          "Incompressible solver: invalid MUSCL kappa");
-        mpi::require(r.cell_limiter == ts::CellLimiter::None ||
-                         r.cell_limiter == ts::CellLimiter::BarthJespersen ||
-                         r.cell_limiter == ts::CellLimiter::Venkatakrishnan,
+        mpi::require(r.cell_limiter == rec::CellLimiter::None ||
+                         r.cell_limiter == rec::CellLimiter::BarthJespersen ||
+                         r.cell_limiter == rec::CellLimiter::Venkatakrishnan,
                      "Incompressible solver: invalid cell limiter");
-        if (r.cell_limiter == ts::CellLimiter::Venkatakrishnan) {
+        if (r.cell_limiter == rec::CellLimiter::Venkatakrishnan) {
             const auto eps = static_cast<Real>(r.regularization);
             mpi::require(std::isfinite(eps) && eps >= Real{0},
                          "Incompressible solver: invalid limiter regularization");

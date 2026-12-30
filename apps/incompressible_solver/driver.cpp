@@ -8,6 +8,7 @@
 #include <krona/transport/turbulence/boundary/spalart_allmaras.hpp>
 #include "../krona.hpp"
 
+#include <krona/boundary/physical/config.hpp>
 #include <krona/boundary/physical/tabulated_config.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/io/solver_mesh/hdf5_reader.hpp>
@@ -32,7 +33,7 @@ namespace si = solvers::incompressible;
 namespace ph = boundary::physical;
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
-using Scheme = transport::scalar::TimeScheme;
+using Scheme = numerics::time::Scheme;
 namespace inc = transport::incompressible;
 
 /// @brief Reports already reduced residuals as each SIMPLE iteration finishes on rank zero.
@@ -65,7 +66,7 @@ void report_result(const si::SolveResult& result) {
 /// @return Success after the requested run, including a finite solve at the iteration limit.
 template<class Model>
 int run_case(Model model, const inc::Configuration& config, const Options& options, mpi::CommView comm) {
-    const auto settings = si::make_options(config);
+    const auto& settings = config.solver;
     const auto bc = ph::read_config(options.boundary, comm);
     const auto directory = options.output_directory.empty() ? config.output.directory
                                                             : std::filesystem::path{options.output_directory};
@@ -114,11 +115,7 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
     std::optional<solvers::turbulence::SpalartAllmaras<>> sa;
     std::optional<decltype(pressure.view())> q;
     if (config.turbulence) {
-        const auto& input = *config.turbulence;
-        solvers::turbulence::Options controls;
-        controls.scalar = si::make_scalar_options(config, input);
-        controls.relative_tolerance = input.relative_tolerance;
-        controls.absolute_tolerance = input.absolute_tolerance;
+        const auto& controls = config.turbulence->solver;
         sa.emplace(host, device.view(), connectivity.view(), geometry.view(), device.halo_plan(),
                    viscosity, controls, comm, exec);
         q = sa->variable();
@@ -130,7 +127,7 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
     std::optional<si::ThermalCoupling<>> energy;
     if constexpr (Model::thermal)
         energy.emplace(host, device.view(), connectivity.view(), geometry.view(), device.halo_plan(),
-                       *t, grad_t->view(), mass_flux.view(), si::make_thermal_options(config), settings, comm, exec);
+                       *t, grad_t->view(), mass_flux.view(), config.thermal->solver, settings, comm, exec);
     const auto& f = config.body_force;
     const transport::balance::UniformSource<math::Vector3<Real>> force{{f[0], f[1], f[2]}};
 
@@ -250,15 +247,16 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
 /// @return Collective process status.
 int solve(const Options& options, mpi::CommView comm) {
     const auto config = inc::read_config(options.config, comm);
-    mpi::require(config.density <= std::numeric_limits<Real>::max(),
+    mpi::require(config.solver.density <= std::numeric_limits<Real>::max(),
                  "Incompressible flow: density is unrepresentable");
-    const auto rho = static_cast<Real>(config.density);
+    const auto rho = static_cast<Real>(config.solver.density);
     if (config.thermal) {
-        const Real capacity = rho * config.thermal->heat_capacity;
+        const auto cp = static_cast<Real>(config.thermal->solver.heat_capacity);
+        const Real capacity = rho * cp;
         mpi::require(std::isfinite(capacity) && capacity > Real{0},
                      "Incompressible flow: volumetric heat capacity is unrepresentable");
         using Model = ph::Incompressible<thermodynamics::ThermalConstantDensity<Real>, true>;
-        return run_case(Model{{rho, config.thermal->heat_capacity}}, config, options, comm);
+        return run_case(Model{{rho, cp}}, config, options, comm);
     }
     using Model = ph::Incompressible<thermodynamics::ConstantDensity<Real>, false>;
     return run_case(Model{{rho}}, config, options, comm);

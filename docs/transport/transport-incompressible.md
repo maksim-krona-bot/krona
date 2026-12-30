@@ -277,10 +277,7 @@ namespace inc = krona::transport::incompressible;
 const inc::Configuration config = inc::read_config("flow.toml", comm);
 ```
 
-Call `read_config` on every rank. Rank zero reads the file and broadcasts its text.
-Use `parse_config(text)` for a local TOML string. The returned configuration owns
-its values. See [SIMPLE options](../solvers/solver-incompressible.md#2-options-and-mpi-tags)
-for the conversion to solver controls.
+Call `read_config` on every rank. Rank zero reads the file and broadcasts its text. Use `parse_config(text)` for a local TOML string. The returned configuration owns its values. Pass `config.solver` directly to [SIMPLE](../solvers/solver-incompressible.md#2-options-and-mpi-tags). When enabled, `config.thermal->solver` and `config.turbulence->solver` each own scalar controls. They inherit the flow time scheme, step size, gradient settings and diffusion geometry during parsing. Each equation keeps its own reconstruction, linear solver, relaxation and MPI tags.
 
 | Section under `flow` | Purpose |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Physical boundary conditions
 
-`krona::boundary::physical` evaluates coupled pressure, velocity, and optional temperature conditions on exterior boundary faces. Link `krona::boundary_physical` in CMake.
+`krona::boundary::physical` evaluates coupled pressure, velocity, and optional temperature conditions on exterior boundary faces. Link `krona::boundary_physical_ops` for in-memory conditions or `krona::boundary_physical` for file input.
 
 It produces two distinct states, each with its own evaluator:
 
@@ -441,6 +441,7 @@ velocity = [0.0, "profiles/wall_uy.csv", 0.0]
 Each CSV supplies one scalar: header has `value` and 1–3 of `x`, `y`, `z`, with at least two distinct coordinates per active axis forming a full Cartesian grid. Relative paths resolve from rank 0's working directory. Every local face centroid is linearly interpolated and must fall inside the table bounds.
 
 ```cpp
+#include <krona/boundary/physical/config.hpp>
 #include <krona/boundary/physical/tabulated_config.hpp>
 
 const auto config = ph::read_config("bc.toml", comm);

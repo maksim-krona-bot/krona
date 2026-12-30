@@ -18,6 +18,7 @@
 #include <krona/solvers/scalar/detail/kernels.hpp>
 #include <krona/solvers/scalar/detail/quadratic.hpp>
 #include <krona/solvers/scalar/options.hpp>
+#include <krona/solvers/scalar/result.hpp>
 #include <krona/transport/assembly/adapter.hpp>
 #include <krona/transport/scalar/convection/operator.hpp>
 #include <krona/transport/scalar/diffusion/operator.hpp>
@@ -98,7 +99,7 @@ public:
     /// @brief Returns the time at which the next step will evaluate providers and boundary profiles.
     /// @return Zero for a steady solve, or the absolute time of the next transient step.
     [[nodiscard]] Real next_time() const {
-        if (options_.time_scheme == ts::TimeScheme::Steady) return Real{0};
+        if (options_.time_scheme == nt::Scheme::Steady) return Real{0};
         mpi::require(accepted_steps_ < std::numeric_limits<std::size_t>::max(),
                      "Scalar solver: step counter exhausted");
         const Real next = initial_time_ + static_cast<Real>(accepted_steps_ + 1) * static_cast<Real>(options_.time_step);
@@ -334,7 +335,7 @@ private:
                 temporal_.add_system_async(target, status_, derivative, current_mass, layers);
             }
         };
-        if (options_.time_scheme == ts::TimeScheme::Bdf2 && history_->size() == 2)
+        if (options_.time_scheme == nt::Scheme::Bdf2 && history_->size() == 2)
             add(nt::Bdf2{}.coefficients(dt), history_->template history<2>());
         else
             add(nt::BackwardEuler{}.coefficients(dt), history_->template history<1>());

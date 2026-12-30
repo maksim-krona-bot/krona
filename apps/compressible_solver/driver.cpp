@@ -4,6 +4,7 @@
 #include "molecular_properties.hpp"
 #include "output.hpp"
 
+#include <krona/boundary/physical/config.hpp>
 #include <krona/boundary/physical/tabulated_config.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/fields/pack.hpp>
@@ -36,24 +37,6 @@ namespace gr = numerics::gradient;
 using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
 using Gas = thermodynamics::IdealGas<Real>;
-
-linalg::SolverOptions linear_options(const ct::LinearOptions& input) {
-    linalg::SolverOptions options;
-    options.method = input.method;
-    options.preconditioner = input.preconditioner;
-    options.relative_tolerance = input.relative_tolerance;
-    options.absolute_tolerance = input.absolute_tolerance;
-    options.maximum_iterations = input.maximum_iterations;
-    options.restart_length = input.restart_length;
-    options.verify_residual = input.verify_residual;
-    options.trilinos.orthogonalization = input.trilinos.orthogonalization;
-    options.trilinos.relaxation_type = input.trilinos.relaxation_type;
-    options.trilinos.relaxation_sweeps = input.trilinos.relaxation_sweeps;
-    options.trilinos.relaxation_damping = input.trilinos.relaxation_damping;
-    options.trilinos.rbiluk_level_of_fill = input.trilinos.rbiluk_level_of_fill;
-    options.trilinos.preconditioner_update_every = input.trilinos.preconditioner_update_every;
-    return options;
-}
 
 Real compute_value(double value, const char* message) {
     mpi::require(std::abs(value) <= static_cast<double>(Kokkos::finite_max_v<Real>), message);
@@ -102,17 +85,7 @@ int solve(const Options& options, mpi::CommView comm) {
     auto properties = molecular_properties(config.molecular, gas);
 
     // Configure the shared steady/transient solver.
-    cs::Options settings;
-    settings.viscous_enabled = config.viscous_enabled;
-    settings.bulk_viscosity = config.molecular.bulk_viscosity;
-    settings.flux = config.flux;
-    settings.quadrature = config.quadrature;
-    settings.reconstruction = config.reconstruction;
-    settings.gradient = config.gradient;
-    settings.pseudo_time = config.pseudo_time;
-    settings.linear = linear_options(config.linear);
-    if (config.time_scheme != ct::TimeScheme::Steady)
-        settings.time = cs::TimeOptions{config.time_scheme, config.time_step};
+    auto settings = config.solver;
     settings.measure_iteration_time = options.verbosity == Verbosity::detailed;
 
     // read decomposed mesh in krona h5 format
@@ -182,15 +155,15 @@ int solve(const Options& options, mpi::CommView comm) {
                   conserved, primitives, gradients, gas, properties, settings, comm, exec);
 
     const bool root = comm.rank() == 0;
-    const char* flow_name = config.viscous_enabled ? "navier_stokes" : "euler";
+    const char* flow_name = settings.viscous_enabled ? "navier_stokes" : "euler";
 
     if (root && options.verbosity != Verbosity::quiet) {
         std::fwrite(krona::banner::banner.data(), 1, krona::banner::banner.size(), stderr);
         std::fprintf(stderr, "%s: cells=%llu ranks=%d backend=%s CFL=%.6g physics=%s\n",
                      program, static_cast<unsigned long long>(host.n_cells_g), comm.size(), Exec::name(),
-                     config.pseudo_time.cfl, flow_name);
+                     settings.pseudo_time.cfl, flow_name);
     }
-    if (options.verbosity != Verbosity::quiet && config.reconstruction.method == ct::ReconstructionMethod::Quadratic) {
+    if (options.verbosity != Verbosity::quiet && settings.reconstruction.method == numerics::reconstruction::Method::Quadratic) {
         auto degrees = solver.quadratic_degree_counts();
         for (auto& count : degrees) count = mpi::allreduce<mpi::Reduction::sum>(comm, count);
         if (root)
@@ -236,7 +209,7 @@ int solve(const Options& options, mpi::CommView comm) {
             std::fprintf(stderr,
                          "KRONA %s: accepted step=%llu time=%.17g scheme=%s, %s after %d updates, residual %.9e -> %.9e\n",
                          program, static_cast<unsigned long long>(accepted), step.time,
-                         step.scheme == ct::TimeScheme::Bdf2 ? "bdf2" : "backward_euler",
+                         step.scheme == numerics::time::Scheme::Bdf2 ? "bdf2" : "backward_euler",
                          result.converged ? "converged" : "iteration limit reached", result.updates,
                          result.initial_residual, result.final_residual);
         }

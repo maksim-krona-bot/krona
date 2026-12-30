@@ -15,6 +15,7 @@
 #include <krona/solvers/detail/quadratic.hpp>
 #include <krona/solvers/compressible/detail/flux.hpp>
 #include <krona/solvers/compressible/options.hpp>
+#include <krona/solvers/compressible/result.hpp>
 #include <krona/transport/euler/operator.hpp>
 #include <krona/transport/viscous/operator.hpp>
 #include <krona/transport/transient/accepted_history.hpp>
@@ -36,7 +37,6 @@ namespace gr = numerics::gradient;
 namespace rec = numerics::reconstruction;
 namespace ph = boundary::physical;
 namespace tt = transport::transient;
-namespace ct = transport::compressible;
 namespace nt = numerics::time;
 
 /// @brief Solves the five compressible equations on a partitioned static mesh.

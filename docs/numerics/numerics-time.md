@@ -1,5 +1,7 @@
 # Time derivatives
 
+`<krona/numerics/time/scheme.hpp>` defines `numerics::time::Scheme` for steady flow, backward Euler and BDF2. The compressible and incompressible flow solvers report the actual scheme used for each accepted physical step.
+
 `numerics/time/derivative.hpp` computes weights for implicit time derivatives using first-order Backward Euler or second-order BDF2 (equal or variable step). It does not advance solutions, store history, or assemble matrices.
 
 ```cpp

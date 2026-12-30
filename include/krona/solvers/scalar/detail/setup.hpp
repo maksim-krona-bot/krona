@@ -22,7 +22,7 @@ Solver<Exec, Real, Storage, Layout>::Solver(
     const std::size_t cells = static_cast<std::size_t>(mesh.sizes.n_cells);
     if (options_.convection) {
         cv::ConvectionPlan<Exec, Real> plan{mesh, connectivity, comm, exec};
-        if (options_.convection_quadrature == ts::FaceQuadrature::Gauss) {
+        if (options_.convection_quadrature == fq::Scheme::Gauss) {
             mpi::require(host.n_faces == mesh.sizes.n_faces, "Scalar solver: quadrature mesh face counts differ");
             const fq::FaceQuadratureStorage storage(fq::build_face_quadrature(host), exec);
             convection_.template emplace<GaussConvection>(std::move(plan), storage.view(mesh.geometry));
@@ -42,7 +42,7 @@ Solver<Exec, Real, Storage, Layout>::Solver(
     
     if (options_.reconstructs()) {
         stencil_.emplace(mesh);
-        if (options_.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
+        if (options_.reconstruction.method == rec::Method::Quadratic) {
             mpi::require(host.n_own == mesh.sizes.n_own && host.n_cells == mesh.sizes.n_cells,
                          "Scalar solver: quadratic host and device cell counts differ");
             quadratic_.emplace(host, exec);
@@ -50,7 +50,7 @@ Solver<Exec, Real, Storage, Layout>::Solver(
         }
         factors_.emplace("scalar_solver/limiter", cells, fields::FieldLocation::Cell, exec);
         factors_->fill_async(exec, Storage{1});
-        if (options_.reconstruction.cell_limiter != ts::CellLimiter::None) {
+        if (options_.reconstruction.cell_limiter != rec::CellLimiter::None) {
             cell_stencil_.emplace(mesh, connectivity);
             mpi::require(field_.size() >= cell_stencil_->required_value_entries(),
                          "Scalar solver: missing boundary slots for cell limiter");
@@ -59,8 +59,8 @@ Solver<Exec, Real, Storage, Layout>::Solver(
     }
     derivative_halo_.prepare();
 
-    if (options_.time_scheme != ts::TimeScheme::Steady) {
-        history_.emplace(owned_, exec, options_.time_scheme == ts::TimeScheme::Bdf2 ? 2 : 1);
+    if (options_.time_scheme != nt::Scheme::Steady) {
+        history_.emplace(owned_, exec, options_.time_scheme == nt::Scheme::Bdf2 ? 2 : 1);
         mass_values_ = decltype(mass_values_)("scalar_solver/mass", owned_);
     }
 }
@@ -69,33 +69,33 @@ template<class Exec, class Real, class Storage, class Layout>
 Options Solver<Exec, Real, Storage, Layout>::checked(Options options) {
     const Real dt = static_cast<Real>(options.time_step);
     const Real relaxation = static_cast<Real>(options.outer.relaxation);
-    mpi::require(options.time_scheme == ts::TimeScheme::Steady
+    mpi::require(options.time_scheme == nt::Scheme::Steady
                      ? options.convection || options.diffusion
-                     : (options.time_scheme == ts::TimeScheme::BackwardEuler ||
-                        options.time_scheme == ts::TimeScheme::Bdf2) && std::isfinite(dt) && dt > Real{0},
+                     : (options.time_scheme == nt::Scheme::BackwardEuler ||
+                        options.time_scheme == nt::Scheme::Bdf2) && std::isfinite(dt) && dt > Real{0},
                  "Scalar solver: invalid time scheme or step size");
     mpi::require(options.outer.iterations > 0 && std::isfinite(relaxation) &&
                      relaxation > Real{0} && relaxation <= Real{1},
                  "Scalar solver: invalid outer iteration controls");
     mpi::require(!options.nonorthogonal_correction || options.diffusion,
                  "Scalar solver: nonorthogonal correction requires diffusion");
-    mpi::require(options.convection_quadrature == ts::FaceQuadrature::Centroid ||
-                 (options.convection && options.convection_quadrature == ts::FaceQuadrature::Gauss),
+    mpi::require(options.convection_quadrature == fq::Scheme::Centroid ||
+                 (options.convection && options.convection_quadrature == fq::Scheme::Gauss),
                  "Scalar solver: invalid convection quadrature");
     if (options.reconstructs()) {
         const auto& reconstruction = options.reconstruction;
-        mpi::require(reconstruction.method == ts::ReconstructionMethod::Linear ||
-                     reconstruction.method == ts::ReconstructionMethod::MusclKappa ||
-                     reconstruction.method == ts::ReconstructionMethod::Tvd ||
-                     reconstruction.method == ts::ReconstructionMethod::Quadratic,
+        mpi::require(reconstruction.method == rec::Method::Linear ||
+                     reconstruction.method == rec::Method::MusclKappa ||
+                     reconstruction.method == rec::Method::Tvd ||
+                     reconstruction.method == rec::Method::Quadratic,
                      "Scalar solver: invalid reconstruction method");
-        if (reconstruction.method == ts::ReconstructionMethod::MusclKappa)
+        if (reconstruction.method == rec::Method::MusclKappa)
             mpi::require(std::abs(reconstruction.kappa) <= 1, "Scalar solver: invalid MUSCL kappa");
-        mpi::require(reconstruction.cell_limiter == ts::CellLimiter::None ||
-                     reconstruction.cell_limiter == ts::CellLimiter::BarthJespersen ||
-                     reconstruction.cell_limiter == ts::CellLimiter::Venkatakrishnan,
+        mpi::require(reconstruction.cell_limiter == rec::CellLimiter::None ||
+                     reconstruction.cell_limiter == rec::CellLimiter::BarthJespersen ||
+                     reconstruction.cell_limiter == rec::CellLimiter::Venkatakrishnan,
                      "Scalar solver: invalid cell limiter");
-        if (reconstruction.cell_limiter == ts::CellLimiter::Venkatakrishnan) {
+        if (reconstruction.cell_limiter == rec::CellLimiter::Venkatakrishnan) {
             const auto epsilon = static_cast<Real>(reconstruction.regularization);
             mpi::require(std::isfinite(epsilon) && epsilon >= Real{0},
                          "Scalar solver: invalid limiter regularization");

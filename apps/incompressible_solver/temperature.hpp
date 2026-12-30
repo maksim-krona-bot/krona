@@ -5,6 +5,7 @@
 #include <krona/mpi/collectives.hpp>
 #include <krona/solvers/incompressible/solver.hpp>
 #include <krona/transport/balance/providers.hpp>
+#include <krona/transport/incompressible/config.hpp>
 
 #include <Kokkos_Core.hpp>
 
@@ -43,14 +44,14 @@ struct TemperatureRange {
 /// @param exec Execution instance shared with SIMPLE.
 template<class Boundary>
 void solve_temperature(solvers::incompressible::ThermalCoupling<>& energy,
-                       transport::scalar::TimeScheme scheme, const Boundary& boundary,
+                       numerics::time::Scheme scheme, const Boundary& boundary,
                        const transport::incompressible::ThermalConfiguration& thermal,
                        solvers::incompressible::ThermalCoupling<>::Field field, ComputeReal time,
                        Verbosity verbosity, mpi::CommView comm, const execution::ExecutionSpace& exec) {
     const auto projected = transport::incompressible::temperature_boundary_view(boundary);
     const transport::UniformCoefficient<ComputeReal> conductivity{thermal.conductivity};
     const transport::balance::UniformSource<ComputeReal> source{thermal.source};
-    const auto result = scheme == transport::scalar::TimeScheme::Steady
+    const auto result = scheme == numerics::time::Scheme::Steady
         ? energy.solve_steady(projected, conductivity, source)
         : energy.advance(projected, conductivity, source);
     mpi::require(result.time == time, "Incompressible flow: temperature and velocity times differ");

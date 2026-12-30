@@ -2,12 +2,11 @@
 
 #include <krona/numerics/reconstruction/mesh.hpp>
 #include <krona/numerics/reconstruction/reconstruction.hpp>
-#include <krona/transport/scalar/config.hpp>
+#include <krona/numerics/reconstruction/options.hpp>
 
 namespace krona::solvers::scalar::detail {
 
 namespace rec = numerics::reconstruction;
-namespace ts = transport::scalar;
 
 /// @brief Passes a trace bound to its side provider to the visitor before launching device work.
 /// @tparam Real Scalar type storing the selected MUSCL parameter.
@@ -17,9 +16,9 @@ namespace ts = transport::scalar;
 /// @param gradients Supplies the cell derivatives used by the trace.
 /// @param visit Called with the configured trace before any face kernels are launched.
 template<class Real, class Gradients, class Visitor>
-void with_reconstruction(const ts::ReconstructionOptions& options, Gradients gradients, const Visitor& visit) {
-    using Method = ts::ReconstructionMethod;
-    using Limiter = ts::RatioLimiter;
+void with_reconstruction(const rec::Options& options, Gradients gradients, const Visitor& visit) {
+    using Method = rec::Method;
+    using Limiter = rec::RatioLimiter;
     if (options.method == Method::Linear) {
         visit(rec::Trace{rec::PointSides{}, rec::Linear{gradients}});
         return;

@@ -4,7 +4,8 @@
 
 | Header | Main API | Purpose |
 | --- | --- | --- |
-| `krona/numerics/gradient/types.hpp` | `Scheme`, `Interpolation`, `Options`, `Requirements`, `requirements()`, `CellRange` | Scheme selection, mesh-data masks, and owned-cell ranges. |
+| `krona/numerics/gradient/options.hpp` | `Scheme`, `Interpolation`, `Options` | Gradient method, interpolation and pivot tolerance. |
+| `krona/numerics/gradient/types.hpp` | `Requirements`, `requirements()`, `CellRange` | Mesh-data masks and owned-cell ranges. |
 | `krona/numerics/gradient/gradient_operator.hpp` | `GradientOperator` | Prepared operator and async apply methods (`apply_*_async`). |
 | `krona/numerics/gradient/correction.hpp` | `CellGradients`, `cell_gradients()`, `GradientCorrection`, `NoCorrection` | Reads existing gradients and projects them onto geometric vectors. |
 

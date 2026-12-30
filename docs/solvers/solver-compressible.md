@@ -31,6 +31,10 @@ Finalize a [physical boundary manager](../boundary/boundary-physical.md) for the
 
 ## 2. Models and options
 
+Use `<krona/solvers/compressible/options.hpp>` and `krona::solver_options` to construct numerical controls independently of the backend. An empty `Options::time` selects steady flow. The linear defaults are FGMRES with RELAXATION, 500 iterations and a restart length of 50.
+
+To read TOML, link `krona::transport_compressible_config` and include `<krona/transport/compressible/config.hpp>`. The returned `config.solver` contains the numerical controls, including bulk viscosity. The application builds the molecular transport models from `config.molecular` of type `transport::properties::MolecularOptions`.
+
 Use a device-copyable calorically perfect EOS, such as `thermodynamics::IdealGas<Real>`. The solver uses checked acoustic conversions from `(p,T)` and `(rho,e)`, derivatives in `(rho,e)`, and constant `cv()`. Here `e` is specific internal energy. The boundary model must use the same thermodynamic parameters.
 
 Pass a device-copyable molecular property model. In viscous mode its `evaluate<Real>(state)` supplies dynamic viscosity and thermal conductivity. For example, combine a constant or Sutherland viscosity with constant conductivity or a constant Prandtl number. Set bulk viscosity separately with `Options::bulk_viscosity`. See the [property models](../transport/transport-properties.md).
@@ -39,7 +43,7 @@ Pass a device-copyable molecular property model. In viscous mode its `evaluate<R
 | --- | --- |
 | `flux` | Selects HLLC, HLL, Rusanov or Roe for the Euler residual. Roe requires a calorically perfect EOS with a public `gamma` member and `p = (gamma - 1)*rho*e`. |
 | `reconstruction` | Selects first order, linear, MUSCL kappa, TVD or quadratic. Higher-order traces can use the Barth–Jespersen cell limiter. TVD also has its own slope-ratio limiter. |
-| `quadrature` | `transport::compressible::FaceQuadrature::Centroid` (default) or `Gauss` for integration of the inviscid residual. Gauss preparation uses the host face vertices and geometry. |
+| `quadrature` | `numerics::face_quadrature::Scheme::Centroid` (default) or `Gauss` for integration of the inviscid residual. Gauss preparation uses the host face vertices and geometry. |
 | `gradient` | Sets the cell gradient method and its geometry requirements. |
 | `time` | Optional `TimeOptions{scheme, dt}` for a fixed-step transient run. |
 | `pseudo_time` | Sets the CFL, update relaxation, residual tolerances, and maximum number of updates. |
@@ -138,7 +142,7 @@ See [the Euler operator](../transport/transport-euler.md) and [the viscous opera
 
 ## 6. Advance a physical time step
 
-Set `options.time = cs::TimeOptions{krona::transport::compressible::TimeScheme::Bdf2, dt}` before constructing the solver. After initializing the two owned state packs, call `solver.initialize_history(initial_time)` once and then call `solver.advance(boundary)` for each physical step. The caller chooses the number
+Set `options.time = cs::TimeOptions{krona::numerics::time::Scheme::Bdf2, dt}` before constructing the solver. After initializing the two owned state packs, call `solver.initialize_history(initial_time)` once and then call `solver.advance(boundary)` for each physical step. The caller chooses the number
 of steps. The result reports the accepted time, the scheme used, and the convergence report of the inner solve.
 
 Backward Euler stores one accepted conservative layer. BDF2 stores two and starts with Backward Euler when only one layer is available. In each inner iteration the boundary samples, Euler and viscous residuals, and boundary Jacobian use the same new physical time. The trial conservative state changes during the inner solve, while the accepted layers are fixed.

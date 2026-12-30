@@ -54,10 +54,11 @@ maximum_iterations = 37
     const auto& sa = cfg.turbulence.value();
     check(cfg.initial.nu_tilde == -0.25 && sa.inlet == 0.125 && sa.backflow == -0.5, "signed data");
     check(sa.wall_distance == mesh::host::WallDistanceMethod::Graph, "graph distance");
-    check(sa.outer.relaxation == 0.75 && sa.linear.maximum_iterations == 37, "solver settings");
-    check(sa.absolute_tolerance == 0.25 && sa.relative_tolerance == 0.0625, "stopping criteria");
-    check(sa.field_tag == 211 && sa.gradient_tag == 212, "MPI tags");
-    check(sa.reconstruction.method == transport::scalar::ReconstructionMethod::Linear, "linear reconstruction");
+    const auto& equation = sa.solver.scalar;
+    check(equation.outer.relaxation == 0.75 && equation.linear.maximum_iterations == 37, "solver settings");
+    check(sa.solver.absolute_tolerance == 0.25 && sa.solver.relative_tolerance == 0.0625, "stopping criteria");
+    check(equation.field_tag == 211 && equation.gradient_tag == 212, "MPI tags");
+    check(equation.reconstruction.method == numerics::reconstruction::Method::Linear, "linear reconstruction");
     const auto restart = parse_config("[flow.initial]\nsnapshot='saved.h5'\n[flow.turbulence]\nmodel='sa_neg'");
     check(restart.turbulence->wall_distance == mesh::host::WallDistanceMethod::Geometric, "geometric default");
     check(restart.initial.snapshot == "saved.h5", "restart");

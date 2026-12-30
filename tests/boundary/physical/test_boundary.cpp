@@ -1,6 +1,7 @@
 #include <harness/runner.hpp>
 #include <harness/snapshot.hpp>
 
+#include <krona/boundary/physical/config.hpp>
 #include <krona/boundary/physical/manager.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>

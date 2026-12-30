@@ -318,17 +318,16 @@ public:
     }
 
     /// @brief Reads an optional string and maps it to one of the listed values by exact match.
-    /// @details `fallback` is also matched against `choices` when `key` is absent.
     /// @tparam E Mapped result type (typically an enum).
     /// @param t Table to read from.
     /// @param key Key name to look up.
-    /// @param fallback Default string used when `key` is absent (must match an entry in `choices`).
+    /// @param fallback Typed default returned when the key is absent.
     /// @param choices List of `(name, value)` pairs; aborts if no entry matches.
     /// @return Mapped value for the matched entry.
     template<class E>
-    [[nodiscard]] E choice(const toml::table& t, std::string_view key, std::string fallback,
+    [[nodiscard]] E choice(const toml::table& t, std::string_view key, E fallback,
                            std::initializer_list<std::pair<std::string_view, E>> choices) const {
-        return selected(string(t, key, std::move(fallback)), key, choices);
+        return t.contains(key) ? choice<E>(t, key, choices) : fallback;
     }
 
 private:

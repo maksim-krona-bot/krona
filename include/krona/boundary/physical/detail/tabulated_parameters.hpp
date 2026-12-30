@@ -2,7 +2,7 @@
 
 #include <krona/boundary/detail/config_binding.hpp>
 #include <krona/boundary/detail/tabulated_values.hpp>
-#include <krona/boundary/physical/config.hpp>
+#include <krona/boundary/physical/configuration.hpp>
 #include <krona/boundary/physical/detail/parameters.hpp>
 #include <krona/boundary/physical/profiles.hpp>
 

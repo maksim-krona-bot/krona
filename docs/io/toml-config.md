@@ -48,8 +48,8 @@ Config load_config(const std::filesystem::path& path, krona::mpi::CommView comm)
         cfg.steps = reader.positive_integer(root, "steps", 10);
         cfg.cfl = reader.number(root, "cfl");
         cfg.velocity = reader.vector(root, "velocity", {1.0, 0.0, 0.0});
-        cfg.scheme = reader.choice<Scheme>(
-            root, "scheme", "upwind",
+        cfg.scheme = reader.choice(
+            root, "scheme", cfg.scheme,
             {{"upwind", Scheme::Upwind}, {"central", Scheme::Central}});
         return cfg;
     });
@@ -110,7 +110,7 @@ Every overload with a `fallback` uses it **only when the key is absent**. If the
 | `integer<T = std::int64_t>(t, key[, fallback])` | TOML integers fitting in `T` (excludes `bool`) | Floats, out-of-range values |
 | `positive_integer<T>(t, key, fallback)` | Integers `> 0` fitting in `T` | `<= 0` (including `fallback`), floats, out-of-range |
 | `vector<N = 3>(t, key[, fallback])` | Array of exact length `N` of finite numbers (integers accepted) | Wrong length, non-finite or non-numeric element |
-| `choice<E>(t, key[, fallback], choices)` | Exact string match against `{name, value}` list | Unknown string (including `fallback`) |
+| `choice<E>(t, key[, fallback], choices)` | Exact string match against `{name, value}` list. A missing key returns the supplied value of type `E` | Unknown string |
 
 When using `integer(t, key, fallback)` or `positive_integer(t, key, fallback)`, `T` is deduced from `fallback` (for example, `10` gives `int`, `std::size_t{10}` gives `std::size_t`).
 

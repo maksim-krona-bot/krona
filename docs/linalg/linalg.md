@@ -235,8 +235,8 @@ Pass `SolverOptions` to `Solver{A, options}`. Names are **case-insensitive** (no
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `method` | `"GMRES"` | Solver name (see backend tables below). |
-| `preconditioner` | `"AMG"` | Preconditioner name (see backend tables below). `""` or `"NONE"` disables it. |
+| `method` | `"FGMRES"` | Solver name (see backend tables below). |
+| `preconditioner` | `"RELAXATION"` | Preconditioner name (see backend tables below). `""` or `"NONE"` disables it. |
 | `relative_tolerance` | Unset → `1e-5` (`float`), `1e-10` (`double`) | Relative target in `[0, 1)`. |
 | `absolute_tolerance` | `0` | Absolute target (`>= 0`). At least one tolerance must be `> 0`. |
 | `verify_residual` | `false` | Recompute true `b - A*x` after iteration and base `converged` on its norm. |
@@ -250,8 +250,8 @@ Pass `SolverOptions` to `Solver{A, options}`. Names are **case-insensitive** (no
 
 | `options.method` | Backend manager | `side = Automatic` | Allowed `side` | Notes |
 | --- | --- | --- | --- | --- |
-| `"GMRES"` (default) | Belos `GMRES` | `Right` | `Left` or `Right` | `restart_length` sets `Num Blocks` unless overridden in `SolverParameters::solver`. |
-| `"FGMRES"` | Belos `FLEXIBLE GMRES` (alias) | `Right` | **`Right` only** (when preconditioned) | `FGMRES` is rewritten to `FLEXIBLE GMRES` automatically. |
+| `"GMRES"` | Belos `GMRES` | `Right` | `Left` or `Right` | `restart_length` sets `Num Blocks` unless overridden in `SolverParameters::solver`. |
+| `"FGMRES"` (default) | Belos `FLEXIBLE GMRES` (alias) | `Right` | **`Right` only** (when preconditioned) | `FGMRES` is rewritten to `FLEXIBLE GMRES` automatically. |
 | `"FLEXIBLE GMRES"` | Belos `FLEXIBLE GMRES` | `Right` | **`Right` only** (when preconditioned) | Same as `"FGMRES"`. |
 | `"BICGSTAB"` | Belos `BICGSTAB` | `Right` | **`Right` only** (when preconditioned) | Rejects `Left` when preconditioning is enabled. |
 | Any name ending in `"CG"` (e.g. `"CG"`, `"PSEUDOBLOCK CG"`) | Belos manager | `Left` | `Left` or `Right` | Marks linear problem Hermitian/symmetric (`setHermitian(true)`). |
@@ -316,8 +316,8 @@ AmgX has no separate `Preconditioner` class and no native parameter-list overrid
 
 | `options.method` | AmgX solver | `side = Automatic` | Allowed `side` | Notes |
 | --- | --- | --- | --- | --- |
-| `"GMRES"` (default) | `GMRES` | `Right` | **`Right` only** | Uses `gmres_n_restart = restart_length`. |
-| `"FGMRES"` / `"FLEXIBLE GMRES"` | `FGMRES` | `Right` | **`Right` only** | Uses `gmres_n_restart = restart_length`. |
+| `"GMRES"` | `GMRES` | `Right` | **`Right` only** | Uses `gmres_n_restart = restart_length`. |
+| `"FGMRES"` (default) / `"FLEXIBLE GMRES"` | `FGMRES` | `Right` | **`Right` only** | Uses `gmres_n_restart = restart_length`. |
 | `"CG"` / `"PCG"` | `PCG` | `Left` | **`Left` only** | Symmetric solver. |
 | `"BICGSTAB"` / `"PBICGSTAB"` | `PBICGSTAB` | `Right` | **`Right` only** | — |
 | `"AMG"` | Standalone aggregation `AMG` | — | Must have `preconditioner` empty, `"NONE"`, or `"NOSOLVER"` | `V`-cycle, `selector=SIZE_2`, 1 pre/post `BLOCK_JACOBI` sweep (`relaxation_factor=0.8`), `coarse_solver=NOSOLVER`. `maximum_iterations` caps V-cycles. |

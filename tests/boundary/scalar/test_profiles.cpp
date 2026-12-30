@@ -1,6 +1,7 @@
 #include <harness/runner.hpp>
 #include <harness/snapshot.hpp>
 
+#include <krona/boundary/scalar/config.hpp>
 #include <krona/boundary/scalar/tabulated_config.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>

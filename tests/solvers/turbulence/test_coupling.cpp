@@ -20,7 +20,7 @@ using S = StorageReal;
 namespace si = solvers::incompressible;
 namespace bp = boundary::physical;
 namespace turb = transport::turbulence;
-using Scheme = transport::scalar::TimeScheme;
+using Scheme = numerics::time::Scheme;
 using Model = bp::Incompressible<thermodynamics::ConstantDensity<R>>;
 using SA = turb::SpalartAllmarasNegative<R>;
 

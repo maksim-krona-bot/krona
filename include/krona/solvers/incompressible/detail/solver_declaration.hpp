@@ -17,6 +17,7 @@
 #include <krona/solvers/incompressible/detail/kernels.hpp>
 #include <krona/solvers/incompressible/detail/quadratic.hpp>
 #include <krona/solvers/incompressible/options.hpp>
+#include <krona/solvers/incompressible/result.hpp>
 #include <krona/solvers/incompressible/coupling.hpp>
 #include <krona/transport/incompressible/boundary_adapters.hpp>
 #include <krona/transport/incompressible/continuity.hpp>

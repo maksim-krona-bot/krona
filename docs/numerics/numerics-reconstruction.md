@@ -1,5 +1,7 @@
 # Reconstruction
 
+`<krona/numerics/reconstruction/options.hpp>` defines `numerics::reconstruction::Options` and the shared `Method`, `CellLimiter` and `RatioLimiter` selections. `Method::FirstOrder` disables reconstruction. Scalar and incompressible transport support the Venkatakrishnan limiter. Compressible flow accepts only `None` and `BarthJespersen`.
+
 `krona::numerics::reconstruction` estimates field values at a point (usually a face) starting from a cell value and adding a correction. On an inner face, the owner and neighbor cells each produce a trace (`left` and `right`). On a physical boundary face, reconstruction produces the interior trace from the adjacent cell.
 
 ```text

@@ -147,9 +147,9 @@ void Solver<Exec, Real, Storage, Layout>::with_convection_correction(const Bound
             visit([&](const auto& rhs) {
                 convection.add_correction_async(rhs, boundary, status_, flux, reconstruction, time);
             }, [&] {
-                if (limit == ts::CellLimiter::BarthJespersen) {
+                if (limit == rec::CellLimiter::BarthJespersen) {
                     rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors);
-                } else if (limit == ts::CellLimiter::Venkatakrishnan) {
+                } else if (limit == rec::CellLimiter::Venkatakrishnan) {
                     const auto epsilon = static_cast<Real>(options_.reconstruction.regularization);
                     rec::compute_limiters_async<Real>(exec_, values, *cell_stencil_, checks, factors,
                         rec::Venkatakrishnan{rec::ConstantRegularization<Real>{epsilon}});

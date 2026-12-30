@@ -2,6 +2,7 @@
 #include "cli.hpp"
 #include "velocity.hpp"
 
+#include <krona/boundary/scalar/config.hpp>
 #include <krona/boundary/scalar/tabulated_config.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/io/solver_fields/hdf5.hpp>
@@ -9,6 +10,7 @@
 #include <krona/mesh/device/aux_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
 #include <krona/solvers/scalar/solver.hpp>
+#include <krona/transport/scalar/config.hpp>
 #include <krona/transport/diffusion/isotropic.hpp>
 #include <krona/transport/balance/providers.hpp>
 
@@ -42,24 +44,6 @@ using Exec = execution::ExecutionSpace;
 using Real = ComputeReal;
 using Clock = std::chrono::steady_clock;
 
-linalg::SolverOptions solver_options(const ts::LinearOptions& input) {
-    linalg::SolverOptions options;
-    options.method = input.method;
-    options.preconditioner = input.preconditioner;
-    options.relative_tolerance = input.relative_tolerance;
-    options.absolute_tolerance = input.absolute_tolerance;
-    options.maximum_iterations = input.maximum_iterations;
-    options.restart_length = input.restart_length;
-    options.verify_residual = input.verify_residual;
-    options.trilinos.orthogonalization = input.trilinos.orthogonalization;
-    options.trilinos.relaxation_type = input.trilinos.relaxation_type;
-    options.trilinos.relaxation_sweeps = input.trilinos.relaxation_sweeps;
-    options.trilinos.relaxation_damping = input.trilinos.relaxation_damping;
-    options.trilinos.rbiluk_level_of_fill = input.trilinos.rbiluk_level_of_fill;
-    options.trilinos.preconditioner_update_every = input.trilinos.preconditioner_update_every;
-    return options;
-}
-
 int solve(const Options& options, mpi::CommView comm) {
     const auto start = Clock::now();
     const bool verbose = comm.rank() == 0 && options.verbosity != Verbosity::quiet;
@@ -68,7 +52,8 @@ int solve(const Options& options, mpi::CommView comm) {
     const auto config = ts::read_config(options.config, options.field, comm);
     const auto bc_config = bc::read_config(options.boundary, options.field, comm);
     
-    const bool steady = config.time_scheme == ts::TimeScheme::Steady;
+    const auto& solver_config = config.solver;
+    const bool steady = solver_config.time_scheme == numerics::time::Scheme::Steady;
 
     const auto output_directory = options.output_directory.empty()
         ? config.output.directory : std::filesystem::path{options.output_directory};
@@ -77,7 +62,7 @@ int solve(const Options& options, mpi::CommView comm) {
     const Real density = static_cast<Real>(config.density);
     const Real diffusion_coefficient = static_cast<Real>(config.diffusion);
     mpi::require(std::isfinite(density) && density > 0 &&
-                 (!config.diffusion_enabled || (std::isfinite(diffusion_coefficient) && diffusion_coefficient > 0)),
+                 (!solver_config.diffusion || (std::isfinite(diffusion_coefficient) && diffusion_coefficient > 0)),
                  "Scalar transport: physics or step controls are unrepresentable in ComputeReal");
 
     mpi::require(std::abs(config.source) <= std::numeric_limits<Real>::max(),
@@ -103,10 +88,10 @@ int solve(const Options& options, mpi::CommView comm) {
     // Attach only the additional face metrics used by the selected operators.
     using mesh::AuxConnType;
     using mesh::AuxGeomType;
-    auto geometry_mask = grad::requirements(config.gradient).geometry;
-    if (config.diffusion_enabled)
+    auto geometry_mask = grad::requirements(solver_config.gradient).geometry;
+    if (solver_config.diffusion)
         geometry_mask = geometry_mask | AuxGeomType::FaceNormalDistance | AuxGeomType::FaceAreaOverNormalDistance;
-    if (config.nonorthogonal_correction)
+    if (solver_config.nonorthogonal_correction)
         geometry_mask = geometry_mask | AuxGeomType::FaceInterpolationWeights | AuxGeomType::FaceNonOrthogonalityVector;
 
     const auto host_conn = mesh::host::build_aux_connectivity(host, AuxConnType::CellFaces);
@@ -152,22 +137,9 @@ int solve(const Options& options, mpi::CommView comm) {
         Kokkos::deep_copy(exec, q_owned, static_cast<StorageReal>(value));
     }
 
-    scalar_solver::Options solver_config;
-    solver_config.convection = config.convection_enabled;
-    solver_config.diffusion = config.diffusion_enabled;
-    solver_config.nonorthogonal_correction = config.nonorthogonal_correction;
-    solver_config.diffusion_geometry = {config.require_orthogonal, config.orthogonality_tolerance};
-    solver_config.gradient = config.gradient;
-    solver_config.reconstruction = config.reconstruction;
-    solver_config.convection_quadrature = config.convection_quadrature;
-    solver_config.time_scheme = config.time_scheme;
-    solver_config.time_step = config.time_step;
-    solver_config.outer = config.outer;
-    solver_config.linear = solver_options(config.linear);
-
     scalar_solver::Solver<Exec, Real> solver(host, m, connectivity.view(), geometry.view(),
                                            device.halo_plan(), phi.view(), gradient.view(), solver_config, comm, exec);
-    if (config.reconstruction.method == ts::ReconstructionMethod::Quadratic) {
+    if (solver_config.reconstruction.method == numerics::reconstruction::Method::Quadratic) {
         auto counts = solver.quadratic_degree_counts();
         for (auto& count : counts) count = mpi::allreduce<mpi::Reduction::sum>(comm, count);
         if (comm.rank() == 0)
@@ -193,7 +165,7 @@ int solve(const Options& options, mpi::CommView comm) {
     }
 
     const bool periodic = !steady && config.output.every > 0;
-    const double dt = steady ? 0 : static_cast<double>(static_cast<Real>(config.time_step));
+    const double dt = steady ? 0 : static_cast<double>(static_cast<Real>(solver_config.time_step));
     for (int step = 0; step < steps; ++step) {
         const auto result = steady ? solver.solve_steady(boundary, flux, law, source)
                                    : solver.advance(boundary, flux, law, mass, source);

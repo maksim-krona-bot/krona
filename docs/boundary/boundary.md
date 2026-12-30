@@ -10,9 +10,12 @@ of the mapping. It has no patch array or per-face storage of its own.
 | Target | Use |
 | --- | --- |
 | `krona::boundary_core` | Layout, patch assignment, providers, projections and face dispatch |
-| `krona::boundary_scalar_ops` | Scalar relations, diagnostics and extended component filling |
+| `krona::boundary_scalar_ops` | Scalar manager, relations, diagnostics and extended component filling |
 | `krona::boundary_scalar` | Scalar manager with TOML and CSV configuration support |
-| `krona::boundary_physical` | Physical manager, flow models and physical configuration support |
+| `krona::boundary_physical_ops` | Physical manager, flow models and typed conditions |
+| `krona::boundary_physical` | Physical manager with TOML and CSV configuration support |
+
+In both boundary modules, `configuration.hpp` defines the patch data and `config.hpp` declares the TOML readers. Applications that call `read_config` or `parse_config` include the latter explicitly. The operator targets work with in-memory patch data.
 
 ## Derive temperature from interface data
 

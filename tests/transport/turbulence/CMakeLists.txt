@@ -40,7 +40,7 @@ endforeach()
 add_executable(krona_test_turbulence_boundary test_boundary.cpp)
 target_link_libraries(krona_test_turbulence_boundary PRIVATE
     krona_test_harness krona::transport_turbulence_boundary krona::transport_scalar_diffusion
-    krona::transport_incompressible)
+    krona::transport_incompressible krona::mesh_host)
 
 foreach(case IN ITEMS faces fluxes profiles open temperature)
     krona_add_test(

@@ -19,7 +19,7 @@ using test::Exec;
 using test::check;
 using R = ComputeReal;
 using Solver = solvers::scalar::Solver<>;
-using Scheme = transport::scalar::TimeScheme;
+using Scheme = numerics::time::Scheme;
 using Mass = transport::transient::UniformMass<R>;
 using Sample = transport::balance::LinearizedSource<R>;
 using SA = transport::turbulence::SpalartAllmarasNegative<R>;
@@ -80,7 +80,7 @@ struct Box {
         options.linear.method = "FGMRES";
         options.linear.preconditioner = "NONE";
         options.nonorthogonal_correction = deferred;
-        if (deferred) options.reconstruction.method = transport::scalar::ReconstructionMethod::Linear;
+        if (deferred) options.reconstruction.method = numerics::reconstruction::Method::Linear;
         return Solver(mesh.host, device.mesh.view(), device.connectivity.view(), device.geometry.view(),
                       mesh.halo_plan(), q.view(), grad.view(), options, comm, exec);
     }

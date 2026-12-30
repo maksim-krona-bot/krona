@@ -1,6 +1,7 @@
 #pragma once
 
 #include <krona/solvers/incompressible/options.hpp>
+#include <krona/solvers/incompressible/thermal_options.hpp>
 #include <krona/solvers/scalar/solver.hpp>
 #include <krona/transport/incompressible/boundary/temperature_boundary.hpp>
 #include <krona/transport/transient/mass.hpp>
@@ -160,7 +161,7 @@ private:
                      "Incompressible thermal: heat capacity must be finite and positive");
         mpi::require(std::isfinite(rho) && rho > Real{0},
                      "Incompressible thermal: flow density must be finite and positive");
-        mpi::require(thermal.scalar.convection_quadrature == transport::scalar::FaceQuadrature::Centroid,
+        mpi::require(thermal.scalar.convection_quadrature == numerics::face_quadrature::Scheme::Centroid,
                      "Incompressible thermal: centroid quadrature is required for face-integrated mass fluxes");
         mpi::require(thermal.scalar.field_tag >= 0 && thermal.scalar.gradient_tag >= 0 &&
                          thermal.scalar.field_tag != thermal.scalar.gradient_tag,

@@ -1,6 +1,6 @@
 # Scalar boundary conditions
 
-`krona::boundary::scalar` assigns conditions to exterior boundary faces, fills face-value slots in extended scalar fields, and supplies affine value/derivative relations to operators. Link `krona::boundary_scalar` in CMake.
+`krona::boundary::scalar` assigns conditions to exterior boundary faces, fills face-value slots in extended scalar fields, and supplies affine value/derivative relations to operators. Link `krona::boundary_scalar_ops` for in-memory conditions or `krona::boundary_scalar` for file input.
 
 The caller supplies exchanged cell values. See [patch managers and projections](boundary.md) for deriving conditions from a shared interface description.
 
@@ -297,6 +297,7 @@ y,value
 - KRONA linearly interpolates the table at each local face centroid using only the listed axes. Coordinates do not need to match mesh nodes, but every centroid must lie inside the table bounds.
 
 ```cpp
+#include <krona/boundary/scalar/config.hpp>
 #include <krona/boundary/scalar/tabulated_config.hpp>
 
 const auto config = scalar::read_config("bc.toml", "temperature", comm);

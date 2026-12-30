@@ -1,5 +1,7 @@
 # Face quadrature
 
+`<krona/numerics/face_quadrature/scheme.hpp>` defines `numerics::face_quadrature::Scheme`. The scalar and compressible solvers support `Centroid` and `Gauss`. SIMPLE uses `Centroid`.
+
 `krona::numerics::face_quadrature` provides face-integration points and area weights for Kokkos kernels—either a single face-centroid point (`CentroidRule`) or higher-order triangle/quad rules built once on the host and uploaded to the device (`FaceQuadratureStorage` / `PreparedRule`).
 
 Include `<krona/numerics/face_quadrature.hpp>` and link `krona::face_quadrature`.

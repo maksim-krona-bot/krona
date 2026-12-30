@@ -26,7 +26,6 @@ namespace {
 using namespace krona;
 namespace inc = transport::incompressible;
 namespace si = solvers::incompressible;
-namespace ts = transport::scalar;
 namespace bp = boundary::physical;
 namespace bs = boundary::scalar;
 
@@ -296,7 +295,7 @@ void test_poiseuille_transient(const Exec& exec) {
     auto opt = make_poiseuille_options(rho, 0.7, 0.3, 1.0e-8, 300);
     if constexpr (std::is_same_v<Storage, float>)
         opt.absolute_tolerance = precision_tol(0.0, u_max, 512.0);
-    opt.time_scheme = ts::TimeScheme::Bdf2;
+    opt.time_scheme = numerics::time::Scheme::Bdf2;
     opt.time_step = 0.25;
 
     FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
@@ -313,7 +312,7 @@ void test_poiseuille_transient(const Exec& exec) {
               "transient Poiseuille step did not converge: step=" + std::to_string(step) +
                   " mom_rel=" + std::to_string(sr.solve.history.back().momentum_relative_residual) +
                   " cont_rel=" + std::to_string(sr.solve.history.back().continuity_relative_residual));
-        check(sr.scheme == (step == 0 ? ts::TimeScheme::BackwardEuler : ts::TimeScheme::Bdf2),
+        check(sr.scheme == (step == 0 ? numerics::time::Scheme::BackwardEuler : numerics::time::Scheme::Bdf2),
               "BDF2 startup must use BackwardEuler on step 1 and BDF2 thereafter");
         check(sr.solve.history.back().post_correction_continuity_residual <= precision_tol(1.0e-8, 10.0, 4096.0),
               "transient Poiseuille continuity residual too large");
@@ -447,7 +446,7 @@ void test_taylor_green_temporal(const Exec& exec) {
     mgr.set(5, bp::Symmetry{});
     mgr.finalize();
 
-    const auto run_case = [&](ts::TimeScheme scheme, int steps) {
+    const auto run_case = [&](numerics::time::Scheme scheme, int steps) {
         fields::FieldStorage<Storage, 3, Exec> u("test/u_tg", dev.layout.required_field_size(),
                                                  fields::FieldLocation::CellExtnd, exec);
         fields::FieldStorage<Storage, 1, Exec> p("test/p_tg", dev.layout.required_field_size(),
@@ -498,11 +497,11 @@ void test_taylor_green_temporal(const Exec& exec) {
         return std::sqrt(sum / static_cast<double>(fix.host.n_own));
     };
 
-    const auto ref = run_case(ts::TimeScheme::Bdf2, 32);
-    const double be_4 = l2_diff(run_case(ts::TimeScheme::BackwardEuler, 4), ref);
-    const double be_8 = l2_diff(run_case(ts::TimeScheme::BackwardEuler, 8), ref);
-    const double bdf_4 = l2_diff(run_case(ts::TimeScheme::Bdf2, 4), ref);
-    const double bdf_8 = l2_diff(run_case(ts::TimeScheme::Bdf2, 8), ref);
+    const auto ref = run_case(numerics::time::Scheme::Bdf2, 32);
+    const double be_4 = l2_diff(run_case(numerics::time::Scheme::BackwardEuler, 4), ref);
+    const double be_8 = l2_diff(run_case(numerics::time::Scheme::BackwardEuler, 8), ref);
+    const double bdf_4 = l2_diff(run_case(numerics::time::Scheme::Bdf2, 4), ref);
+    const double bdf_8 = l2_diff(run_case(numerics::time::Scheme::Bdf2, 8), ref);
 
     const double be_order = std::log2(be_4 / be_8);
     const double bdf_order = std::log2(bdf_4 / bdf_8);
@@ -638,7 +637,7 @@ void test_variable_viscosity_and_thermal(const Exec& exec) {
 
     si::ThermalOptions t_opt;
     t_opt.heat_capacity = cp;
-    t_opt.scalar.time_scheme = ts::TimeScheme::Steady;
+    t_opt.scalar.time_scheme = numerics::time::Scheme::Steady;
     t_opt.scalar.linear.method = "FGMRES";
     t_opt.scalar.linear.preconditioner = "RELAXATION";
     fields::FieldStorage<Storage, 3, Exec> grad_t("test/grad_t", temp.view().size(), fields::FieldLocation::CellExtnd, exec);
@@ -867,7 +866,7 @@ void reject_steady_on_transient(const Exec& exec) {
     fields::FieldStorage<Storage, 1, Exec> p("test/p_st", dev.layout.required_field_size(),
                                              fields::FieldLocation::CellExtnd, exec);
     si::Options opt;
-    opt.time_scheme = ts::TimeScheme::BackwardEuler;
+    opt.time_scheme = numerics::time::Scheme::BackwardEuler;
     FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
@@ -887,7 +886,7 @@ void reject_advance_without_history(const Exec& exec) {
     fields::FieldStorage<Storage, 1, Exec> p("test/p_adv", dev.layout.required_field_size(),
                                              fields::FieldLocation::CellExtnd, exec);
     si::Options opt;
-    opt.time_scheme = ts::TimeScheme::BackwardEuler;
+    opt.time_scheme = numerics::time::Scheme::BackwardEuler;
     FlowWorkspace<Storage> work(p.view().size(), fix.host.n_faces, exec);
     si::SimpleSolver<Exec, Real, Storage> solver(
         fix.host, dev.mesh.view(), dev.connectivity.view(), dev.geometry.view(),
@@ -1001,8 +1000,8 @@ void test_quadratic_without_limiter_extended_fields(const Exec& exec) {
     opt.convection = true;
     opt.transpose_viscous = false;
     opt.nonorthogonal_correction = false;
-    opt.reconstruction.method = ts::ReconstructionMethod::Quadratic;
-    opt.reconstruction.cell_limiter = ts::CellLimiter::None;
+    opt.reconstruction.method = numerics::reconstruction::Method::Quadratic;
+    opt.reconstruction.cell_limiter = numerics::reconstruction::CellLimiter::None;
     opt.max_iterations = 3;
     opt.compatibility.relative_tolerance = std::max(1.0e-10, precision_tol(1.0e-10, 1.0, 4096.0));
     check(opt.reconstructs(), "Quadratic reconstruction must be active");
@@ -1285,7 +1284,7 @@ void test_hydrostatic_body_force(const Exec& exec) {
 
         si::Options opt;
         opt.density = 1.0;
-        opt.time_scheme = ts::TimeScheme::BackwardEuler;
+        opt.time_scheme = numerics::time::Scheme::BackwardEuler;
         opt.time_step = 0.1;
         opt.max_iterations = 2;
         opt.momentum_tolerance = std::max(1.0e-12, tol);

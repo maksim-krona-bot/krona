@@ -28,7 +28,7 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
       derivative_halo_(mesh, halo_plan, comm, options_.gradient_tag, exec) {
     const std::size_t owned = static_cast<std::size_t>(mesh.sizes.n_own);
     if (options_.time) {
-        const std::size_t layers = options_.time->scheme == ct::TimeScheme::Bdf2 ? 2 : 1;
+        const std::size_t layers = options_.time->scheme == nt::Scheme::Bdf2 ? 2 : 1;
         history_.emplace(owned, exec, layers);
     }
     const std::size_t cells = static_cast<std::size_t>(mesh.sizes.n_cells);
@@ -40,7 +40,7 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
     field_halo_.add_pack(field_);
     field_halo_.prepare();
 
-    if (options_.quadrature == ct::FaceQuadrature::Gauss) {
+    if (options_.quadrature == fq::Scheme::Gauss) {
         mpi::require(host.n_faces == mesh.sizes.n_faces, "Flow: quadrature mesh face counts differ");
         const fq::FaceQuadratureStorage storage(fq::build_face_quadrature(host), exec_);
         quadrature_.emplace(storage.view(mesh.geometry));
@@ -52,14 +52,14 @@ Solver<Exec, Real, Properties, EOS, Storage>::Solver(
         viscous_.emplace(euler_.plan(), properties_, eos_, static_cast<Real>(options_.bulk_viscosity));
     }
 
-    if (options_.reconstruction.method == ct::ReconstructionMethod::Quadratic)
+    if (options_.reconstruction.method == rec::Method::Quadratic)
         quadratic_.emplace(host, exec_);
 
     derivative_halo_.add_pack(gradients_);
     if (quadratic_)
         for (const auto& field : quadratic_->derivative_fields())
             derivative_halo_.add_field(field);
-    if (options_.reconstruction.cell_limiter == ct::CellLimiter::BarthJespersen) {
+    if (options_.reconstruction.cell_limiter == rec::CellLimiter::BarthJespersen) {
         mpi::require(field_.size() >= cell_stencil_.required_value_entries(),
                      "Flow: missing primitive boundary slots for the cell limiter");
         factors_.emplace("compressible_solver/limiter", cells, fields::FieldLocation::Cell, exec_);
@@ -85,34 +85,34 @@ Options Solver<Exec, Real, Properties, EOS, Storage>::checked(Options options) {
                  "Flow: bulk viscosity must be finite, nonnegative and representable");
 
     const auto flux = options.flux;
-    mpi::require(flux == ct::Flux::Hllc || flux == ct::Flux::Hll || flux == ct::Flux::Rusanov || flux == ct::Flux::Roe,
+    mpi::require(flux == numerics::riemann::Method::Hllc || flux == numerics::riemann::Method::Hll || flux == numerics::riemann::Method::Rusanov || flux == numerics::riemann::Method::Roe,
                  "Flow: unknown numerical flux");
-    mpi::require(options.quadrature == ct::FaceQuadrature::Centroid || options.quadrature == ct::FaceQuadrature::Gauss,
+    mpi::require(options.quadrature == fq::Scheme::Centroid || options.quadrature == fq::Scheme::Gauss,
                  "Flow: unknown inviscid face quadrature");
     const auto& reconstruction = options.reconstruction;
-    using Method = ct::ReconstructionMethod;
+    using Method = rec::Method;
     mpi::require(reconstruction.method == Method::FirstOrder || reconstruction.method == Method::Linear ||
                  reconstruction.method == Method::MusclKappa || reconstruction.method == Method::Tvd ||
                  reconstruction.method == Method::Quadratic,
                  "Flow: unknown reconstruction");
     const auto limiter = reconstruction.cell_limiter;
-    mpi::require(limiter == ct::CellLimiter::None ||
-                (limiter == ct::CellLimiter::BarthJespersen && reconstruction.reconstructs()),
+    mpi::require(limiter == rec::CellLimiter::None ||
+                (limiter == rec::CellLimiter::BarthJespersen && reconstruction.reconstructs()),
                 "Flow: invalid cell limiter for the reconstruction");
     if (reconstruction.method == Method::MusclKappa)
         mpi::require(std::abs(reconstruction.kappa) <= 1, "Flow: MUSCL kappa must be in [-1, 1]");
     if (reconstruction.method == Method::Tvd)
-        mpi::require(reconstruction.tvd_limiter >= ct::RatioLimiter::Minmod &&
-                     reconstruction.tvd_limiter <= ct::RatioLimiter::Koren, "Flow: unknown TVD limiter");
+        mpi::require(reconstruction.tvd_limiter >= rec::RatioLimiter::Minmod &&
+                     reconstruction.tvd_limiter <= rec::RatioLimiter::Koren, "Flow: unknown TVD limiter");
     if (options.time) {
         const auto scheme = options.time->scheme;
-        mpi::require(scheme == ct::TimeScheme::BackwardEuler || scheme == ct::TimeScheme::Bdf2,
+        mpi::require(scheme == nt::Scheme::BackwardEuler || scheme == nt::Scheme::Bdf2,
                      "Flow: transient options require backward_euler or bdf2");
         const double dt = options.time->dt;
         mpi::require(std::isfinite(dt) && dt > 0 && dt <= std::numeric_limits<TemporalReal>::max(),
                      "Flow: physical dt must be finite, positive and representable");
         const auto step = static_cast<TemporalReal>(dt);
-        if (scheme == ct::TimeScheme::Bdf2) (void)nt::Bdf2{}.coefficients(step);
+        if (scheme == nt::Scheme::Bdf2) (void)nt::Bdf2{}.coefficients(step);
         else (void)nt::BackwardEuler{}.coefficients(step);
     }
     return options;

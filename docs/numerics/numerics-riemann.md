@@ -1,5 +1,7 @@
 # Riemann solvers
 
+`<krona/numerics/riemann/method.hpp>` defines `numerics::riemann::Method` for selecting HLLC, HLL, Rusanov or Roe at runtime.
+
 `krona::numerics::riemann` computes approximate inviscid Euler fluxes from two prepared states (`left` and `right`) and a face normal pointing from left to right. It does not reconstruct fields, evaluate boundary conditions, pick time steps, or assemble residuals.
 
 ```cpp

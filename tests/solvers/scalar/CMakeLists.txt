@@ -1,8 +1,8 @@
 add_executable(krona_test_nonlinear_scalar test_nonlinear.cpp)
 target_link_libraries(krona_test_nonlinear_scalar PRIVATE
-    krona_test_harness krona::solver_scalar krona::transport_turbulence)
+    krona_test_harness krona::solver_scalar krona::transport_turbulence_boundary)
 
-foreach(case IN ITEMS steady constrained transient sa_neg deferred legacy)
+foreach(case IN ITEMS steady constrained transient sa_neg sa_backflow deferred legacy)
     krona_add_test(
         NAME "solvers.scalar.nonlinear.${case}"
         TARGET krona_test_nonlinear_scalar
@@ -12,7 +12,7 @@ foreach(case IN ITEMS steady constrained transient sa_neg deferred legacy)
         SERIAL)
 endforeach()
 
-foreach(case IN ITEMS steady deferred)
+foreach(case IN ITEMS steady sa_backflow deferred)
     krona_add_test(
         NAME "solvers.scalar.nonlinear.${case}.mpi2"
         TARGET krona_test_nonlinear_scalar

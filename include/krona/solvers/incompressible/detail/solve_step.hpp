@@ -98,10 +98,11 @@ void SimpleSolver<Exec, Real, Storage, Layout>::initialize_history(const Boundar
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class PressureBoundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::fill_pressure_samples(
-    const Boundary& boundary, const PressureBoundary& pressure_boundary, Real time, bool corrected) {
-    constexpr bool use_default =
-        std::is_same_v<std::remove_cvref_t<PressureBoundary>, detail::DefaultPressureBoundary>;
+void SimpleSolver<Exec, Real, Storage, Layout>::fill_pressure_samples(const Boundary& boundary, 
+                                                                      const PressureBoundary& pressure_boundary, 
+                                                                      Real time, bool corrected) {
+    constexpr bool use_default = std::is_same_v<std::remove_cvref_t<PressureBoundary>, 
+                                                                    detail::DefaultPressureBoundary>;
     const auto fill = [&](auto correction) {
         status_.begin_async();
         if constexpr (use_default) {
@@ -125,10 +126,11 @@ void SimpleSolver<Exec, Real, Storage, Layout>::fill_pressure_samples(
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class PressureBoundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(
-    const Boundary& boundary, const PressureBoundary& pressure_boundary, Real time, bool refresh_twice) {
-    constexpr bool use_default =
-        std::is_same_v<std::remove_cvref_t<PressureBoundary>, detail::DefaultPressureBoundary>;
+void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(const Boundary& boundary, 
+                                                                       const PressureBoundary& pressure_boundary, 
+                                                                       Real time, bool refresh_twice) {
+    constexpr bool use_default = std::is_same_v<std::remove_cvref_t<PressureBoundary>, 
+                                                                    detail::DefaultPressureBoundary>;
     const auto update = [&] {
         fill_pressure_samples(boundary, pressure_boundary, time, options_.nonorthogonal_correction);
         gradient_.apply_async(pressure_, grad_p_);
@@ -142,8 +144,8 @@ void SimpleSolver<Exec, Real, Storage, Layout>::prepare_pressure_field(
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::fill_velocity_samples(
-    const Boundary& boundary, Real time, bool corrected) {
+void SimpleSolver<Exec, Real, Storage, Layout>::fill_velocity_samples(const Boundary& boundary, 
+                                                                      Real time, bool corrected) {
     const auto fill = [&](auto correction) {
         status_.begin_async();
         inc::fill_velocity_boundary_async(
@@ -164,8 +166,6 @@ void SimpleSolver<Exec, Real, Storage, Layout>::fill_velocity_samples(
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary>
 void SimpleSolver<Exec, Real, Storage, Layout>::prepare_velocity_derivatives(const Boundary& boundary, Real time) {
-    fill_velocity_samples(boundary, time, options_.nonorthogonal_correction);
-    gradient_.apply_async(velocity_, grad_u_);
     if (quadratic_) quadratic_->fit_async(exec_, fields::pack(velocity_));
     if (cell_stencil_ && options_.nonorthogonal_correction) fill_velocity_samples(boundary, time, true);
     if (!stencil_) vel_deriv_halo_.exchange();
@@ -204,8 +204,9 @@ void SimpleSolver<Exec, Real, Storage, Layout>::accept_current_step() {
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class Visit>
-void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residual(
-    const Boundary& boundary, Real time, const Visit& visit) {
+void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residual(const Boundary& boundary, 
+                                                                                  Real time, 
+                                                                                  const Visit& visit) {
     const auto flux = cv::FaceMassFlux<ConstFluxView>{mass_flux_};
     const transport::UniformCoefficient<Real> rho_face{rho_};
     if (!convection_) {
@@ -224,6 +225,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residua
     const auto values = fields::pack(velocity_);
     const auto factors = fields::pack(factors_->view());
     const auto limit = options_.reconstruction.cell_limiter;
+
     const auto with_traces = [&](const auto& inner, const auto& boundary_trace) {
         const auto traces = rec::FaceTraces{inner, boundary_trace, *stencil_};
         const auto checks = rec::FaceChecks{traces};
@@ -255,8 +257,7 @@ void SimpleSolver<Exec, Real, Storage, Layout>::with_momentum_convection_residua
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-std::array<int, 3> SimpleSolver<Exec, Real, Storage, Layout>::solve_momentum_deltas(
-    const std::array<double, 3>& mom_res) {
+std::array<int, 3> SimpleSolver<Exec, Real, Storage, Layout>::solve_momentum_deltas(const std::array<double, 3>& mom_res) {
     std::array<int, 3> iters{};
     const auto r_view = mom_r_.view();
     for (std::size_t c = 0; c < 3; ++c) {
@@ -283,8 +284,7 @@ std::array<int, 3> SimpleSolver<Exec, Real, Storage, Layout>::solve_momentum_del
 }
 
 template<class Exec, class Real, class Storage, class Layout>
-const typename SimpleSolver<Exec, Real, Storage, Layout>::MaskView&
-SimpleSolver<Exec, Real, Storage, Layout>::ensure_pin_mask() {
+const typename SimpleSolver<Exec, Real, Storage, Layout>::MaskView& SimpleSolver<Exec, Real, Storage, Layout>::ensure_pin_mask() {
     if (!pin_mask_) {
         pin_selection_ = inc::select_pressure_pin(comm_, mesh_.sizes.n_own);
         pin_mask_.emplace(inc::build_pin_mask_from_halo(
@@ -295,8 +295,8 @@ SimpleSolver<Exec, Real, Storage, Layout>::ensure_pin_mask() {
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary>
-void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
-    const Boundary& boundary, Real time, IterationRecord& record) {
+void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(const Boundary& boundary, 
+                                                                          Real time, IterationRecord& record) {
     const auto p_bc = inc::pressure_correction_boundary_view(boundary);
     const transport::UniformCoefficient<Real> rho_face{rho_};
     const auto p_diff_law = transport::IsotropicDiffusion{inc::pressure_diffusivity(rho_face, d_p_.view().component(0))};
@@ -317,8 +317,8 @@ void SimpleSolver<Exec, Real, Storage, Layout>::solve_pressure_correction(
     const bool anchored = inc::has_global_diffusion_anchor(comm_, local_anchor);
     auto raw_compat_opts = options_.compatibility;
     raw_compat_opts.fail_on_incompatible = false;
-    const auto compat = inc::check_pressure_compatibility(
-        comm_, exec_, mesh_, base_p_rhs_, mass_flux_star_, anchored, raw_compat_opts);
+    const auto compat = inc::check_pressure_compatibility(comm_, exec_, mesh_, base_p_rhs_, mass_flux_star_, anchored, raw_compat_opts);
+
     if (!compat.anchored) {
         AccumulationReal local_abs[2]{AccumulationReal{0}, AccumulationReal{0}};
         if (mesh_.sizes.n_inner_faces > 0) {
@@ -459,12 +459,22 @@ void SimpleSolver<Exec, Real, Storage, Layout>::update_fields_and_check_continui
 }
 
 template<class Exec, class Real, class Storage, class Layout>
+template<class Boundary>
+void SimpleSolver<Exec, Real, Storage, Layout>::refresh_velocity(const Boundary& boundary, Real time) {
+    velocity_halo_.exchange();
+    fill_velocity_samples(boundary, time, options_.nonorthogonal_correction);
+    gradient_.apply_async(velocity_, grad_u_);
+}
+
+template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary,
          class TimeTerm, class RcTransient>
-SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
-    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force,
-    const PressureBoundary& pressure_boundary,
-    Real time, const TimeTerm& add_time, const RcTransient& run_rhie_chow) {
+SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(const Boundary& boundary, 
+                                                                       const Viscosity& material, 
+                                                                       const BodyForce& body_force,
+                                                                       const PressureBoundary& pressure_boundary,
+                                                                       Real time, const TimeTerm& add_time, 
+                                                                       const RcTransient& run_rhie_chow) {
     using CondReal = inc::detail::boundary_real_t<std::remove_cvref_t<Boundary>>;
     static_assert(std::is_same_v<Real, CondReal>,
                   "Incompressible solver: Real must match the physical boundary manager's scalar type");
@@ -476,7 +486,28 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
     const Real alpha_u = static_cast<Real>(options_.velocity_relaxation);
     const transport::UniformCoefficient<Real> rho_face{rho_};
     const transport::UniformCoefficient<Real> bulk_visc{static_cast<Real>(options_.bulk_viscosity)};
-    const transport::IsotropicDiffusion<Viscosity> mu_law{viscosity};
+
+    const auto& viscosity = [&]() -> decltype(auto) {
+        if constexpr (detail::coupled<Viscosity>) {
+            mpi::require(std::isfinite(bulk_visc.value) && bulk_visc.value >= 0,
+                         "SIMPLE: bulk viscosity must be finite and nonnegative");
+            auto& equation = material.equation;
+            const auto& scalar = equation.options().scalar;
+            mpi::require(&material.boundary.layout() == &boundary.layout(),
+                         "SIMPLE: coupled equation must share the flow boundary layout");
+            mpi::require(scalar.time_scheme == options_.time_scheme &&
+                         (!hist_capacity_ || scalar.time_step == options_.time_step),
+                         "SIMPLE: coupled time scheme or time step differs from the flow");
+            for (const auto tag : options_.mpi_tags())
+                mpi::require(tag != scalar.field_tag && tag != scalar.gradient_tag,
+                             "SIMPLE: coupled MPI tags must differ from flow tags");
+            equation.begin(material.boundary, mesh_, comm_, exec_, rho_, time_, time, accepted_steps_);
+            return equation.viscosity();
+        } else {
+            return (material);
+        }
+    }();
+    const auto mu_law = transport::IsotropicDiffusion{viscosity};
     const auto r_view = mom_r_.view();
     auto rx = r_view.component(0);
     auto ry = r_view.component(1);
@@ -492,7 +523,8 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
         IterationRecord rec{};
         rec.iteration = iter;
 
-        velocity_halo_.exchange();
+        // A coupled iteration already prepared the corrected velocity for the scalar source.
+        if (!detail::coupled<Viscosity> || iter == 0) refresh_velocity(boundary, time);
         snapshot_previous_iterate();
         prepare_pressure_field(boundary, pressure_boundary, time, iter == 0);
         prepare_velocity_derivatives(boundary, time);
@@ -548,7 +580,7 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
         });
 
         inc::add_pressure_source_async(sources_, rx, ry, rz, grad_p_reader, status_);
-        if (options_.transpose_viscous) {
+        if (detail::coupled<Viscosity> || options_.transpose_viscous) {
             const auto gu = gr::cell_gradients(grad_u_, 0);
             const auto gv = gr::cell_gradients(grad_u_, 1);
             const auto gw = gr::cell_gradients(grad_u_, 2);
@@ -615,8 +647,13 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
                                           options_.momentum_tolerance * mom_ref);
         const double cont_limit = std::max(options_.absolute_tolerance,
                                            options_.continuity_tolerance * cont_ref);
-        const bool converged =
-            (rec.total_momentum_residual <= mom_limit) && (rec.continuity_residual <= cont_limit);
+        bool converged = rec.total_momentum_residual <= mom_limit && rec.continuity_residual <= cont_limit;
+        if constexpr (detail::coupled<Viscosity>) {
+            // Use the corrected velocity for production and the corrected face flux for transport.
+            refresh_velocity(boundary, time);
+            const bool ready = material.equation.iterate(material.boundary, mass_flux_provider(), grad_u_);
+            converged = converged && ready;
+        }
 
         result.pressure_anchored = rec.pressure_anchored;
         result.history.push_back(rec);
@@ -627,15 +664,16 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
             break;
         }
     }
+
     // The pressure correction has changed both primary fields. Keep its conservative face flux intact.
     solvers::detail::update_fields(pressure_halo_, grad_p_halo_, [&] {
         fill_pressure_samples(boundary, pressure_boundary, time, options_.nonorthogonal_correction);
         gradient_.apply_async(pressure_, grad_p_);
     }, [&] { fill_pressure_samples(boundary, pressure_boundary, time, true); });
-    solvers::detail::update_fields(velocity_halo_, vel_deriv_halo_, [&] {
-        fill_velocity_samples(boundary, time, options_.nonorthogonal_correction);
-        gradient_.apply_async(velocity_, grad_u_);
-    }, [&] { fill_velocity_samples(boundary, time, true); });
+
+    if constexpr (!detail::coupled<Viscosity>) refresh_velocity(boundary, time);
+    vel_deriv_halo_.exchange();
+    fill_velocity_samples(boundary, time, true);
     status_.begin_async();
     boundary.template apply_gradient_async<inc::DiagnosticGroup, inc::detail::AssemblyFlag::BadBoundary>(
         fields::pack(velocity_, pressure_), fields::pack(grad_u_, grad_p_), status_);
@@ -646,9 +684,10 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::run_simple_loop(
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary>
-SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(
-    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force,
-    const PressureBoundary& pressure_boundary) {
+SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(const Boundary& boundary, 
+                                                                    const Viscosity& viscosity, 
+                                                                    const BodyForce& body_force,
+                                                                    const PressureBoundary& pressure_boundary) {
     mpi::require(hist_capacity_ == 0,
                  "Incompressible solver: solve_steady requires the steady time scheme");
     if (!mass_flux_initialized_) {
@@ -672,9 +711,10 @@ SolveResult SimpleSolver<Exec, Real, Storage, Layout>::solve_steady(
 
 template<class Exec, class Real, class Storage, class Layout>
 template<class Boundary, class Viscosity, class BodyForce, class PressureBoundary>
-StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(
-    const Boundary& boundary, const Viscosity& viscosity, const BodyForce& body_force,
-    const PressureBoundary& pressure_boundary) {
+StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(const Boundary& boundary, 
+                                                                    const Viscosity& viscosity, 
+                                                                    const BodyForce& body_force,
+                                                                    const PressureBoundary& pressure_boundary) {
     mpi::require(hist_capacity_ > 0 && hist_size_ > 0,
                  "Incompressible solver: initialize transient history before advancing");
     const Real next = next_time();
@@ -750,6 +790,7 @@ StepResult<Real> SimpleSolver<Exec, Real, Storage, Layout>::advance(
             });
     }
 
+    if constexpr (detail::coupled<Viscosity>) viscosity.equation.accept_step();
     accept_current_step();
     time_ = next;
     return {next, active_scheme, std::move(solve)};

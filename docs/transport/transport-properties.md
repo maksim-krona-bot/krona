@@ -172,7 +172,9 @@ const double gradient = law.normal_gradient(context, -6.0); // -(-6) / 2 = 3
 | `InterpolatedCellCoefficient{view}` | Harmonic interpolation on interior faces (when `neighbour` and `owner_weight` exist and `neighbour >= 0`); owner value on exterior faces. |
 | `InterpolatedCellCoefficient{view, ArithmeticCoefficient{}}` | Same as above, using arithmetic interpolation. |
 
-View-based providers accept rank-1 Kokkos views (including strided subviews) and do not check array extents or exchange ghosts. `InterpolatedCellCoefficient` computes in the common type of the view scalar and `context.distance`.
+The providers above accept rank-1 Kokkos views (including strided subviews) and do not check array extents or exchange ghosts. `InterpolatedCellCoefficient` computes in the common type of the view scalar and `context.distance`.
+
+For a field with boundary values, include `<krona/transport/diffusion/extended_coefficient.hpp>` and pass `ExtendedCoefficient{values, n_cells, n_inner_faces}`. Its `validate<Exec>(mesh)` method checks the layout and the extent of a Kokkos view. The caller fills ghosts and boundary slots. Interior faces use arithmetic interpolation by default, which allows a zero contribution. Boundary face `f` reads entry `n_cells + f - n_inner_faces`. This lets the [SA solver](../solvers/solver-turbulence.md) use zero eddy viscosity at a wall.
 
 For an interior face with `w = owner_weight` in `[0, 1]` (where `phi_f = w * phi_owner + (1 - w) * phi_neighbour`, so `w = d_neighbour / (d_owner + d_neighbour)`):
 

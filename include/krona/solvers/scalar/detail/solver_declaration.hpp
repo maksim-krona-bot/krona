@@ -177,6 +177,18 @@ public:
         return result;
     }
 
+    /// @brief Exchanges the initial field and fills its gradients and boundary slots.
+    /// @details Use this before another equation reads the scalar for the first time.
+    /// @tparam Boundary Scalar manager or projected view.
+    /// @tparam Law Diffusion law for any prescribed flux.
+    /// @param boundary,law Conditions and coefficients for the current field.
+    /// @param time Time at which to sample profiles.
+    template<class Boundary, class Law>
+    void synchronize(const Boundary& boundary, const Law& law, Real time = Real{0}) {
+        mpi::require(boundary.execution_space() == exec_, "Scalar solver: boundary uses another execution instance");
+        refresh_fields(boundary, law, time);
+    }
+
     /// @brief Rebuilds the steady equation and applies one relaxed increment.
     /// @tparam Boundary,Flux,Law Scalar boundary view, face flux and diffusion law.
     /// @tparam Source Device provider returning a LinearizedSource at the current field.

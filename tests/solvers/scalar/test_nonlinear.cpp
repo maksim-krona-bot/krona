@@ -1,4 +1,7 @@
 #include <krona/solvers/scalar/solver.hpp>
+#include <krona/boundary/physical/manager.hpp>
+#include <krona/boundary/physical/models.hpp>
+#include <krona/transport/turbulence/boundary/spalart_allmaras.hpp>
 #include <krona/transport/turbulence/models/spalart_allmaras/negative.hpp>
 #include <krona/linalg/runtime.hpp>
 #include <harness/runner.hpp>
@@ -9,7 +12,7 @@
 #include <cmath>
 #include <limits>
 
-namespace {
+namespace nonlinear_scalar_tests {
 
 using namespace krona;
 using test::Exec;
@@ -203,6 +206,25 @@ void sa_neg(const Exec& exec) {
     box.verify(exec, R{-0.5});
 }
 
+/// @brief Checks one SA-neg update with flow entering through the pressure outlet.
+/// @param exec Execution instance for this case.
+void sa_backflow(const Exec& exec) {
+    namespace bp = boundary::physical;
+    using Flow = bp::Incompressible<thermodynamics::ConstantDensity<R>>;
+    Box box(exec, -2);
+    bp::Manager<Flow, Exec, R> flow(box.device.layout, Flow{{R{1}}});
+    flow.set(0, bp::PressureOutlet<R>{});
+    flow.set(1, bp::PressureOutlet<R>{0, {bp::BackflowMode::DirectionTemperature, {}, {-1, 0, 0}, 0}});
+    for (mesh::PatchId p = 2; p < 6; ++p) flow.set(p, bp::Symmetry{});
+    flow.finalize();
+    const auto view = transport::turbulence::sa::boundary_view(flow, R{-1}, R{-1});
+    auto solver = box.solver(exec, Scheme::Steady);
+    // At q = -1 the linearized source vanishes and both ends carry the same scalar flux.
+    const auto result = solver.iterate_steady(view, Flux{-1}, law, SignedSource{box.q.view(), box.grad.view()});
+    check(result.residual > 0, "the initial field is out of balance");
+    box.verify(exec, -1);
+}
+
 /// @brief Reads a gradient evaluated during the current iteration.
 struct GradientSource {
     Solver::Gradient grad; ///< Current cell gradients.
@@ -284,16 +306,18 @@ void run_case(const Exec& exec) {
     linalg::Runtime runtime(mpi::CommView::world());
     Run(exec);
 }
-} // namespace
+} // namespace nonlinear_scalar_tests
 
 /// @brief Runs the selected case.
 /// @param argc,argv Arguments passed to the test runner.
 /// @return Status from the test runner.
 int main(int argc, char** argv) {
+    using namespace nonlinear_scalar_tests;
     using krona::test::Case;
     const std::array cases{
         Case{"steady", run_case<steady>}, Case{"constrained", run_case<constrained>},
         Case{"transient", run_case<transient>}, Case{"sa_neg", run_case<sa_neg>},
+        Case{"sa_backflow", run_case<sa_backflow>},
         Case{"deferred", run_case<deferred>}, Case{"legacy", run_case<legacy>},
         Case{"reject_double_accept", run_case<reject_double_accept>},
         Case{"reject_slope", run_case<reject_slope>}, Case{"reject_advance", run_case<reject_advance>}};

@@ -95,6 +95,8 @@ inc::fill_velocity_boundary_async(boundary, u.component(0), u.component(1), u.co
 - `TemperatureInflow{}` supplies fluid temperature on `VelocityInlet`, `IsothermalWall`, and `PressureOutlet` when `backflow.mode == BackflowMode::DirectionTemperature` and both `pressure` (finite) and `backflow.temperature` (finite, positive) are valid.
 - Unsupported, rejected, or invalid inflow faces return quiet `NaN` so scalar convection flags `BadInflow`.
 
+For a projected temperature field, use `temperature_boundary_view(manager)`. Its pressure outlets use the [scalar outlet rule](scalar/transport-scalar-convection.md#6-inflow-and-boundary-profiles). Only inward convection reads the backflow temperature. Diffusion keeps a zero normal gradient. `TemperatureBoundaryInflow` names the default scalar inflow policy.
+
 ### Momentum boundary assembly
 
 `add_momentum_boundary_async(target, boundary, status, viscosity, prev_velocity, normal_speed, correction = {}, time = 0)` (`boundary/momentum_boundary.hpp`) adds boundary viscous terms to one shared matrix diagonal and three component RHS views.

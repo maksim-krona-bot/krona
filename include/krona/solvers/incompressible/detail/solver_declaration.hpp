@@ -17,6 +17,7 @@
 #include <krona/solvers/incompressible/detail/kernels.hpp>
 #include <krona/solvers/incompressible/detail/quadratic.hpp>
 #include <krona/solvers/incompressible/options.hpp>
+#include <krona/solvers/incompressible/coupling.hpp>
 #include <krona/transport/incompressible/boundary_adapters.hpp>
 #include <krona/transport/incompressible/continuity.hpp>
 #include <krona/transport/incompressible/diagnostic_group.hpp>
@@ -81,11 +82,8 @@ class SimpleSolver {
                                           inc::DiagnosticGroup>;
 
 public:
-    /// @brief Writable 3-component velocity field in local mesh order.
-    using VelocityField = fields::FieldView<Storage, 3, Space, Layout>;
-    /// @brief Writable scalar pressure field in local mesh order (must include boundary-face slots).
-    using PressureField = fields::FieldView<Storage, 1, Space, Layout>;
-
+    using VelocityField = fields::FieldView<Storage, 3, Space, Layout>;    ///< Writable 3-component velocity field in local mesh order.
+    using PressureField = fields::FieldView<Storage, 1, Space, Layout>;    ///< Writable scalar pressure field in local mesh order.
     using VelocityGradient = fields::FieldView<Storage, 9, Space, Layout>; ///< Cartesian triples for u, v and w.
     using PressureGradient = fields::FieldView<Storage, 3, Space, Layout>; ///< Cartesian pressure gradient.
     using MassFlux = fields::FieldView<Storage, 1, Space, Layout>;         ///< One signed, integrated mass flow per local face.
@@ -179,13 +177,12 @@ public:
 
     /// @brief Collectively solves the steady incompressible equations via segregated SIMPLE.
     /// @tparam Boundary Finalized `boundary::physical::Manager` with `boundary_real_t<Boundary> == Real`.
-    /// @tparam Viscosity Face dynamic viscosity provider (`mu >= 0`) accepted by `DiffusionOperator`,
-    ///                   `add_momentum_boundary_async`, and `add_transpose_viscous_async`.
+    /// @tparam Viscosity Face dynamic viscosity provider or CoupledTransport.
     /// @tparam BodyForce `detail::NoMomentumSource` or device-callable returning `math::Vector3<...>` per owned cell.
     /// @tparam PressureBoundary `detail::DefaultPressureBoundary` or a finalized scalar pressure boundary view
     ///                          (`boundary::scalar::Manager` or `PressureProjectionView`) for physical `p`.
     /// @param boundary Finalized physical boundary manager for this mesh and execution instance.
-    /// @param viscosity Dynamic viscosity provider (constant, cell-interpolated, or face-valued).
+    /// @param viscosity Face law or an equation that supplies it and joins the convergence check.
     /// @param body_force Optional volumetric momentum source `f_P` (defaults to zero).
     /// @param pressure_boundary Optional boundary view for filling physical `p` slots (for example,
     ///                          `NormalGradient{rho * dot(g, n)}` under body forces). Defaults to
@@ -203,12 +200,12 @@ public:
 
     /// @brief Collectively advances one fixed transient step (`BackwardEuler` or `BDF2`) and accepts the state.
     /// @tparam Boundary Finalized `boundary::physical::Manager` with `boundary_real_t<Boundary> == Real`.
-    /// @tparam Viscosity Face dynamic viscosity provider (`mu >= 0`).
+    /// @tparam Viscosity Face dynamic viscosity provider or CoupledTransport.
     /// @tparam BodyForce `detail::NoMomentumSource` or device-callable returning `math::Vector3<...>` per owned cell.
     /// @tparam PressureBoundary `detail::DefaultPressureBoundary` or a finalized scalar pressure boundary view
     ///                          (`boundary::scalar::Manager` or `PressureProjectionView`) for physical `p`.
     /// @param boundary Finalized physical boundary manager for this mesh and execution instance.
-    /// @param viscosity Dynamic viscosity provider evaluated at `next_time()`.
+    /// @param viscosity Face law or an equation that advances with the flow.
     /// @param body_force Optional volumetric momentum source `f_P` evaluated at `next_time()`.
     /// @param pressure_boundary Optional boundary view for filling physical `p` slots at `next_time()`.
     ///                          When supplied, `extrapolate_inlet_pressure` is skipped so explicit patch
@@ -357,7 +354,7 @@ private:
     void prepare_pressure_field(const Boundary& boundary, const PressureBoundary& pressure_boundary,
                                 Real time, bool refresh_twice);
 
-    /// @brief Refreshes velocity boundary slots, derivatives, quadratic fits, and limiter factors.
+    /// @brief Fits the velocity reconstruction and prepares the derivative exchange.
     /// @tparam Boundary Finalized physical boundary manager.
     /// @param boundary Physical boundary manager.
     /// @param time Evaluation time.
@@ -367,12 +364,19 @@ private:
     /// @brief Copies `velocity_` (with current ghosts) and `mass_flux_` into the previous-iteration lag buffers.
     void snapshot_previous_iterate();
 
+    /// @brief Exchanges velocity and computes owned gradients without changing face fluxes.
+    /// @tparam Boundary Physical boundary manager.
+    /// @param boundary Flow patches for the corrected velocity.
+    /// @param time Current physical time.
+    template<class Boundary>
+    void refresh_velocity(const Boundary& boundary, Real time);
+
     /// @brief Copies the current `velocity_` (owned + ghosts) and `mass_flux_` into the next transient slot.
     void accept_current_step();
 
     /// @brief Runs the segregated SIMPLE outer loop for steady or single-step transient solves.
     /// @tparam Boundary Finalized physical boundary manager.
-    /// @tparam Viscosity Face dynamic viscosity provider.
+    /// @tparam Viscosity Face dynamic viscosity provider or CoupledTransport.
     /// @tparam BodyForce `NoMomentumSource` or volumetric force functor.
     /// @tparam PressureBoundary `DefaultPressureBoundary` or explicit scalar pressure boundary view.
     /// @tparam TimeTerm Callable adding transient Jacobian and residual terms, or no-op in steady mode.

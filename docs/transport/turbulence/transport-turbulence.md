@@ -11,6 +11,8 @@ namespace turb = krona::transport::turbulence;
 
 For a working example, see [Spalart-Allmaras (SA-neg)](spalart-allmaras.md). It shows how to use the same model with a velocity flux or a mass flux.
 
+See [SIMPLE with Spalart-Allmaras](../../solvers/solver-turbulence.md) for the coupled iteration and time stepping.
+
 See [turbulence boundary conditions](boundary.md) for wall values, inlet profiles and outlet backflow.
 
 ## Local model

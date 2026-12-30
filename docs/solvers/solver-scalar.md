@@ -97,6 +97,8 @@ After the final update, the solver exchanges scalar ghosts, evaluates boundary s
 
 `solve_steady()` and `advance()` are collective and blocking. Call them in the same order on every rank. Use the solver's execution instance for dependent work or finish external producers before the solver reads their inputs.
 
+Call `solver.synchronize(boundary, law, time)` when another equation needs the initial scalar values before the first solve. This exchanges ghosts and refreshes boundary values and gradients without solving a system or advancing time. The [SA solver](solver-turbulence.md) uses it to compute the first eddy viscosity.
+
 The solver uses one [diagnostic status](../diagnostics/diagnostics.md) for scalar boundary conditions, convection, diffusion, sources and time contributions. It checks base assembly before solving and commits native matrix and vector writes before the collective linear solve. With explicit corrections, it opens another batch on that status and checks the boundary values and corrections together after the outer loop, before accepting the step. A reported device assembly error or linear nonconvergence aborts the MPI job.
 
 See the operator guides for [convection](../transport/scalar/transport-scalar-convection.md), [diffusion](../transport/scalar/transport-scalar-diffusion.md), and [time integration](../transport/transport-transient.md). For stencil inputs and preparation order, see [gradients](../numerics/numerics-gradient.md#1-input-and-output) and [cell limiter factors](../numerics/numerics-reconstruction.md#3-prepare-and-use-cell-factors).

@@ -860,6 +860,7 @@ krona_interface(transport_incompressible
 if(NOT KRONA_LINALG_BACKEND STREQUAL "NONE")
     krona_interface(solver_scalar krona::transport_scalar krona::time_derivative krona::linalg krona::mesh_host
                     krona::face_quadrature)
+    krona_interface(solver_turbulence krona::solver_scalar krona::transport_turbulence_boundary)
     krona_interface(solver_incompressible krona::transport_incompressible_config
                     krona::transport_incompressible krona::transport_scalar
                     krona::solver_scalar krona::time_derivative krona::linalg krona::mesh_host

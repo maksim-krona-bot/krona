@@ -64,7 +64,7 @@ Key fields of `krona::solvers::incompressible::Options`:
 | `density` | `1.0` | Constant positive fluid density $\rho$. |
 | `convection` | `true` | Enable momentum convection (centroid quadrature only). |
 | `transpose_viscous` | `false` | Add explicit $\nabla\cdot(\tau - \mu\nabla\mathbf u)$ (useful for variable viscosity). |
-| `bulk_viscosity` | `0.0` | Bulk viscosity $\zeta \ge 0$ (used only when `transpose_viscous` is true). |
+| `bulk_viscosity` | `0.0` | Bulk viscosity $\zeta \ge 0$ for the full stress. Coupled runs always use the full stress. |
 | `nonorthogonal_correction` | `false` | Apply explicit nonorthogonal diffusion corrections to momentum and $p'$. |
 | `nonorthogonal_correctors` | `0` | Extra Poisson RHS passes when `nonorthogonal_correction` is true (`poisson_passes() = 1 + nonorthogonal_correctors`). |
 | `diffusion_geometry` | default | Distance and orthogonality checks for diffusion stencils. |
@@ -127,6 +127,8 @@ const auto result = solver.solve_steady(boundary, mu);
 - **Optional `pressure_boundary`:** fourth argument to `solve_steady()` or `advance()`. Pass a finalized `boundary::scalar::Manager` or `PressureProjectionView` to override how physical `p` face slots are filled (for example, `NormalGradient{rho * dot(g, n)}` under gravity). When supplied, `extrapolate_inlet_pressure` is skipped so your patch bindings stay intact. The pressure-correction solve for `p'` always uses `pressure_correction_boundary_view(boundary)`.
 - **Mass flux initialization:** `solve_steady()` automatically exchanges velocity ghosts and runs `initialize_mass_flux()` if needed. Call `reset_mass_flux()` after manually overwriting `velocity` if you want the next steady solve to reinitialize `mass_flux` from it.
 
+For [steady RANS or transient URANS](solver-turbulence.md), pass `CoupledTransport{equation, patches}` in place of the viscosity provider. The equation supplies the effective face viscosity.
+
 ### Transient stepping
 
 Set `options.time_scheme` to `BackwardEuler` or `Bdf2` and `options.time_step > 0`. Call `initialize_history(boundary, initial_time)` once, then call `advance()` per step. Use `next_time()` to bind time-dependent viscosity or body-force providers before calling `advance()`.
@@ -165,12 +167,13 @@ Each outer iteration inside `solve_steady()` or `advance()` runs the following s
    - Unanchored systems are pinned symmetrically once on pass `0` with a lazily built pin mask (`select_pressure_pin()` + `build_pin_mask_from_halo()`).
 6. **Solve Poisson passes and correct fluxes.** Run `poisson_passes()` solves from zero. Passes after `0` add the explicit nonorthogonal correction using the previous pass's `grad(p')` and zero the pinned RHS entry. After each solve, exchange `p'`, apply `correct_face_fluxes_async()` on the last pass using the frozen `grad(p')`, fill `p'` boundary slots, recompute `grad(p')`, and exchange `grad(p')` if another pass remains.
 7. **Update fields and check continuity.** Apply `u <- u^* - d_P * grad(p')` and `p <- p + alpha_p * p'`, then compute the post-correction continuity residual and net outward boundary mass imbalance.
+8. **Update the coupled equation, if present.** Exchange the corrected velocity, fill its boundary values and compute its gradient. Take one scalar increment using this gradient and the corrected mass flux. The next iteration reuses the gradient in step 1 and the updated viscosity in step 2.
 
 Boundary profiles and providers evaluate at time `0` during `solve_steady()` and at `next_time()` during `advance()`.
 
 ## 5. Convergence, diagnostics, and output state
 
-The solver stops when both conditions hold (or when `max_iterations` is reached):
+Both flow residuals must meet the limits below. A coupled run also checks the [turbulence residual](solver-turbulence.md#stopping-and-time-steps) in the same iteration. The loop ends at `max_iterations` even if a residual is still too large.
 
 $$\|r_{\mathrm{mom}}\|_2 \le \max(\mathrm{abs\_tol},\; \mathrm{momentum\_tol}\cdot r_{\mathrm{mom,ref}}), \qquad
   \|r_{\mathrm{cont}}\|_2 \le \max(\mathrm{abs\_tol},\; \mathrm{continuity\_tol}\cdot r_{\mathrm{cont,ref}}).$$

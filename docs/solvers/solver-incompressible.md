@@ -222,7 +222,7 @@ const auto res = thermal.solve_steady(temp_boundary, k);
 
 ## 7. Command-line application
 
-`krona_incompressible_solver` runs steady or transient SIMPLE with constant density, uniform viscosity and a uniform volumetric force. An optional energy equation uses the corrected face mass flow rates. See [flow configuration](../transport/transport-incompressible.md) for the `[flow]` schema.
+`krona_incompressible_solver` runs steady or transient SIMPLE with constant density, uniform molecular viscosity and a uniform volumetric force. Enable [SA-neg](solver-turbulence.md#run-from-toml) to add a spatially varying eddy viscosity. An optional energy equation uses the corrected face mass flow rates. See [flow configuration](../transport/transport-incompressible.md) for the `[flow]` schema.
 
 ```sh
 mpirun -np 2 krona_incompressible_solver mesh.h5 flow.toml bc.toml --outdir results -v
@@ -234,6 +234,14 @@ Use the same MPI size as the mesh partition. The application reads physical patc
 - `--outdir` overrides `[flow.output].directory`. Without either setting, no snapshots are written. Steady solves and transient runs with `every = 0` write `incompressible.h5`. For `every > 0`, transient runs write `step_N.h5` at multiples of the interval and at the final step.
 - A [snapshot](../io/solver-fields.md#application-snapshots) contains pressure, velocity and, for thermal runs, temperature on owned cells and boundary faces. The same groups can include their gradients. `[flow.initial].snapshot` replaces all uniform initial fields. A thermal restart requires a positive temperature field in the snapshot. Use the same decomposition. A steady snapshot starts physical time and step numbering at zero. A transient snapshot continues both, and `steps` counts additional steps.
 - Restart reconstructs mass fluxes from velocity and begins with one history level. BDF2 therefore uses backward Euler on the first step after restart. The reconstructed flux and missing older level can change the trajectory compared with an uninterrupted run.
+
+### Turbulent runs
+
+Use `[flow.turbulence]` for the [SA-neg equation](solver-turbulence.md#run-from-toml).
+The application computes wall distances once from the physical no-slip patches.
+With `-vv`, each SIMPLE iteration also reports the SA residual and linear iteration count.
+A restart reads the signed working variable from the flow snapshot.
+See [snapshot fields](../io/solver-fields.md#application-snapshots) for the wall and viscosity data.
 
 ### Thermal runs
 
@@ -255,4 +263,4 @@ The application uses `si::make_thermal_options(config)`, a thermal constant-dens
 
 For steady flow, the energy solve follows the completed SIMPLE loop. For transient flow, both histories start at the same time and advance once per physical step. A step at the SIMPLE iteration limit still advances temperature using the last corrected mass flux. The coupling is one-way. Fluid properties and momentum are independent of temperature. The model omits buoyancy, viscous heating and conduction in solid regions.
 
-Use `-v` for global temperature extrema and `-vv` for linear iterations per temperature update. Each update solves a frozen scalar system. If deferred terms are active, choose enough updates to resolve them. The SIMPLE residuals describe the flow equations only. For steady conduction in a closed domain, provide a temperature reference such as an isothermal wall. Prescribing heat flux alone leaves the absolute temperature undetermined.
+Use `-v` for global temperature extrema and `-vv` for linear iterations per temperature update. Each update solves a frozen scalar system. If deferred terms are active, choose enough updates to resolve them. Temperature does not enter the SIMPLE stopping test. With SA-neg enabled, temperature uses the same corrected mass flux and the specified molecular conductivity. There is no turbulent heat flux in this temperature solve. For steady conduction in a closed domain, provide a temperature reference such as an isothermal wall. Prescribing heat flux alone leaves the absolute temperature undetermined.

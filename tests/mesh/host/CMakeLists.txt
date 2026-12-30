@@ -36,7 +36,7 @@ endforeach()
 add_executable(krona_test_wall_distance test_wall_distance.cpp)
 target_link_libraries(krona_test_wall_distance PRIVATE krona_test_harness_host krona::mesh_host)
 foreach(ranks IN ITEMS 1 2 3 4)
-    foreach(case IN ITEMS planes features exhaustive batches)
+    foreach(case IN ITEMS planes features exhaustive batches unlabelled)
         krona_add_test(
             NAME "mesh.host.geometric_wall_distance.${case}.np${ranks}"
             TARGET krona_test_wall_distance

@@ -55,6 +55,19 @@ public:
              static_cast<std::size_t>(block_.boundary_faces.count), Indices{});
     }
 
+    /// @brief Registers boundary data without adding a cell dataset.
+    /// @tparam Field Field in boundary face order, starting at row zero.
+    /// @param name Dataset name in the boundary group.
+    /// @param field Stable storage for this block's boundary faces.
+    template<class Field>
+    void add_boundary_field(std::string_view name, const Field& field) {
+        const auto pack = fields::pack(field);
+        mpi::require(block_.boundary_faces.count == pack.size(), "Snapshot: incorrect boundary field length");
+        using Indices = std::make_index_sequence<decltype(pack)::components>;
+        const auto& key = names_.emplace_back(name);
+        bind(key, Location::BoundaryFaces, pack, 0, pack.size(), Indices{});
+    }
+
     /// @brief Refreshes the registered host spans and writes the current solution collectively.
     /// @param path Snapshot destination shared by all ranks.
     /// @param step Metadata of the accepted solution.

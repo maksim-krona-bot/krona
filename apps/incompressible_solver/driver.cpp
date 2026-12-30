@@ -2,6 +2,10 @@
 #include "cli.hpp"
 #include "snapshot.hpp"
 #include "temperature.hpp"
+#include "turbulence.hpp"
+
+#include <krona/solvers/turbulence/spalart_allmaras.hpp>
+#include <krona/transport/turbulence/boundary/spalart_allmaras.hpp>
 #include "../krona.hpp"
 
 #include <krona/boundary/physical/tabulated_config.hpp>
@@ -77,8 +81,10 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
                 numerics::gradient::requirements(settings.gradient).geometry;
     if (settings.nonorthogonal_correction)
         mask = mask | AuxGeomType::FaceInterpolationWeights | AuxGeomType::FaceNonOrthogonalityVector;
-    const auto host_geom = mesh::host::build_aux_geometry(host, mask);
-    const auto host_conn = mesh::host::build_aux_connectivity(host, mesh::AuxConnType::CellFaces);
+    auto host_geom = mesh::host::build_aux_geometry(host, mask);
+    auto host_conn = mesh::host::build_aux_connectivity(host, mesh::AuxConnType::CellFaces);
+    WallPatches walls;
+    if (config.turbulence) walls.prepare(host, host_conn, host_geom, bc, *config.turbulence, comm);
     const mesh::device::MeshStorage device(host, {}, exec);
     const mesh::device::AuxConnectivityStorage connectivity(host_conn, exec);
     const mesh::device::AuxGeometryStorage geometry(host_geom, exec);
@@ -93,7 +99,7 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
     fields::FieldStorage<StorageReal, 1, Exec> pressure("pressure", size, FieldLocation::CellExtnd, exec);
     fields::FieldStorage<StorageReal, 9, Exec> grad_u("velocity_gradient", size, FieldLocation::CellExtnd, exec);
     fields::FieldStorage<StorageReal, 3, Exec> grad_p("pressure_gradient", size, FieldLocation::CellExtnd, exec);
-    fields::FieldStorage<StorageReal, 1, Exec> mass_flux("mass_flux", host.n_faces, FieldLocation::Face, exec);
+    fields::FieldStorage<StorageReal, 1, Exec> mass_flux("mass_flux", static_cast<std::size_t>(host.n_faces), FieldLocation::Face, exec);
     const auto u = velocity.view();
     const auto p = pressure.view();
     std::optional<fields::FieldStorage<StorageReal, 1, Exec>> temperature;
@@ -104,7 +110,20 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
         grad_t.emplace("temperature_gradient", size, FieldLocation::CellExtnd, exec);
         t = temperature->view();
     }
-    const auto initial = initialize_fields(exec, config.initial, block, comm, p, u, t);
+    const transport::UniformCoefficient<Real> viscosity{config.dynamic_viscosity};
+    std::optional<solvers::turbulence::SpalartAllmaras<>> sa;
+    std::optional<decltype(pressure.view())> q;
+    if (config.turbulence) {
+        const auto& input = *config.turbulence;
+        solvers::turbulence::Options controls;
+        controls.scalar = si::make_scalar_options(config, input);
+        controls.relative_tolerance = input.relative_tolerance;
+        controls.absolute_tolerance = input.absolute_tolerance;
+        sa.emplace(host, device.view(), connectivity.view(), geometry.view(), device.halo_plan(),
+                   viscosity, controls, comm, exec);
+        q = sa->variable();
+    }
+    const auto initial = initialize_fields(exec, config.initial, block, comm, p, u, t, q);
     si::SimpleSolver<Exec, Real> solver(host, device.view(), connectivity.view(), geometry.view(),
                                         device.halo_plan(), u, p, grad_u.view(), grad_p.view(), mass_flux.view(),
                                         settings, comm, exec);
@@ -112,7 +131,6 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
     if constexpr (Model::thermal)
         energy.emplace(host, device.view(), connectivity.view(), geometry.view(), device.halo_plan(),
                        *t, grad_t->view(), mass_flux.view(), si::make_thermal_options(config), settings, comm, exec);
-    const transport::UniformCoefficient<Real> viscosity{config.dynamic_viscosity};
     const auto& f = config.body_force;
     const transport::balance::UniformSource<math::Vector3<Real>> force{{f[0], f[1], f[2]}};
 
@@ -125,7 +143,23 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
                      static_cast<unsigned long long>(host.n_cells_g), comm.size(), Exec::name(),
                      settings.density, static_cast<double>(config.dynamic_viscosity));
     }
-    if (detailed) solver.set_iteration_observer(report_iteration);
+    if (detailed) solver.set_iteration_observer([&sa](const si::IterationRecord& record) {
+        report_iteration(record);
+        if (sa) {
+            const auto& update = sa->history().back();
+            std::fprintf(stderr, "KRONA %s: nu_tilde=%.9e linear iterations=%d\n", program,
+                         static_cast<double>(update.residual), update.linear_iterations);
+        }
+    });
+
+    // Use the same choice of material for steady runs and every physical step.
+    const auto with_material = [&](const auto& solve_flow) {
+        if (!sa) return solve_flow(viscosity);
+        const auto& input = *config.turbulence;
+        const auto patches = transport::turbulence::sa::boundary_view(
+            boundary, input.inlet.value_or(Real{0}), BackflowProfile{input.backflow});
+        return solve_flow(si::CoupledTransport{*sa, patches});
+    };
 
     // Each energy solve uses the corrected mass flux of the just completed flow solve.
     const auto update_temperature = [&](Real time) {
@@ -135,11 +169,17 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
         }
     };
 
+    std::optional<TurbulenceOutput> diagnostics;
     SnapshotWriter snapshot(exec, block);
     if (!directory.empty()) {
         snapshot.add_field("pressure", p);
         snapshot.add_field("velocity", u);
         if constexpr (Model::thermal) snapshot.add_field("temperature", *t);
+        if (sa) {
+            snapshot.add_field("nu_tilde", *q);
+            diagnostics.emplace(exec, host, walls, snapshot);
+            if (config.output.gradients) snapshot.add_field("nu_tilde_gradient", sa->gradient());
+        }
         if (config.output.gradients) {
             snapshot.add_field("pressure_gradient", grad_p.view());
             snapshot.add_field("velocity_gradient", grad_u.view());
@@ -147,11 +187,20 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
         }
     }
 
+    const auto save = [&](const std::filesystem::path& path, io::solver_fields::Step step) {
+        if (diagnostics)
+            diagnostics->refresh(device.view(), geometry.view(), grad_u.view(), sa->eddy_viscosity(),
+                                 static_cast<Real>(settings.density), config.dynamic_viscosity);
+        snapshot.write(path, step, comm);
+    };
+
     if (settings.time_scheme == Scheme::Steady) {
-        const auto result = solver.solve_steady(boundary, viscosity, force);
+        const auto result = with_material([&](const auto& material) {
+            return solver.solve_steady(boundary, material, force);
+        });
         update_temperature(Real{0});
         if (!directory.empty())
-            snapshot.write(directory / final_name, {static_cast<std::uint64_t>(result.iterations), 0, 0}, comm);
+            save(directory / final_name, {static_cast<std::uint64_t>(result.iterations), 0, 0});
         if (root) {
             std::fprintf(stderr, "KRONA %s: ", program);
             report_result(result);
@@ -173,7 +222,9 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
         const auto accepted = offset + i + 1;
         if (detailed)
             std::fprintf(stderr, "KRONA %s: physical step %llu\n", program, static_cast<unsigned long long>(accepted));
-        const auto step = solver.advance(boundary, viscosity, force);
+        const auto step = with_material([&](const auto& material) {
+            return solver.advance(boundary, material, force);
+        });
         time = step.time;
         update_temperature(time);
         if (!step.solve.converged) ++limited;
@@ -185,7 +236,7 @@ int run_case(Model model, const inc::Configuration& config, const Options& optio
         }
         const auto path = snapshot_path(directory, final_name, every, accepted, i + 1 == steps);
         if (!path.empty())
-            snapshot.write(path, {accepted, static_cast<double>(time), settings.time_step}, comm);
+            save(path, {accepted, static_cast<double>(time), settings.time_step});
     }
     if (root)
         std::fprintf(stderr, "KRONA %s: completed %d physical step(s) at t=%.17g, %d accepted at the iteration limit\n",

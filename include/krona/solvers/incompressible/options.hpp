@@ -177,6 +177,28 @@ struct ThermalOptions {
     }
 };
 
+/// @brief Shares the flow geometry and time settings with a transported scalar.
+/// @tparam Equation Settings for reconstruction, the linear solve and halo exchange.
+/// @param config Flow controls.
+/// @param equation Controls specific to this scalar.
+/// @return Options for the scalar solver.
+template<class Equation>
+[[nodiscard]] inline solvers::scalar::Options make_scalar_options(const transport::incompressible::Configuration& config,
+                                                                  const Equation& equation) {
+    solvers::scalar::Options scalar;
+    scalar.time_scheme = config.time_scheme;
+    scalar.time_step = config.time_step;
+    scalar.gradient = config.gradient;
+    scalar.diffusion_geometry = config.diffusion_geometry;
+    scalar.nonorthogonal_correction = config.nonorthogonal_correction;
+    scalar.reconstruction = equation.reconstruction;
+    scalar.outer = equation.outer;
+    scalar.linear = detail::linear_options(equation.linear);
+    scalar.field_tag = equation.field_tag;
+    scalar.gradient_tag = equation.gradient_tag;
+    return scalar;
+}
+
 /// @brief Builds temperature controls with the same time integration and mesh numerics as SIMPLE.
 /// @param config Flow configuration with a thermal equation.
 /// @return Independent thermal solver settings.
@@ -184,17 +206,7 @@ struct ThermalOptions {
     const auto& thermal = config.thermal.value();
     ThermalOptions options;
     options.heat_capacity = thermal.heat_capacity;
-    auto& scalar = options.scalar;
-    scalar.time_scheme = config.time_scheme;
-    scalar.time_step = config.time_step;
-    scalar.gradient = config.gradient;
-    scalar.diffusion_geometry = config.diffusion_geometry;
-    scalar.nonorthogonal_correction = config.nonorthogonal_correction;
-    scalar.reconstruction = thermal.reconstruction;
-    scalar.outer = thermal.outer;
-    scalar.linear = detail::linear_options(thermal.linear);
-    scalar.field_tag = thermal.field_tag;
-    scalar.gradient_tag = thermal.gradient_tag;
+    options.scalar = make_scalar_options(config, thermal);
     return options;
 }
 

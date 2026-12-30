@@ -13,6 +13,22 @@ using aux_detail::Vector;
 using Real = Vector::value_type;
 inline constexpr Real infinity = std::numeric_limits<Real>::infinity();
 
+/// @brief Selects the same faces for the graph and geometric distance methods.
+struct WallSelection {
+    std::span<const std::uint8_t> patches; ///< One flag for each labelled patch.
+    bool unlabelled;                       ///< Common condition for all remaining boundary faces.
+
+    /// @brief Checks a boundary face against the replicated wall flags.
+    /// @param patch Face label or invalid_patch_id.
+    /// @return Whether the face contributes to wall distance.
+    bool operator()(PatchId patch) const {
+        if (patch == invalid_patch_id) return unlabelled;
+        const auto id = static_cast<std::size_t>(patch);
+        if (id >= patches.size()) mpi::fatal("Invalid wall patch index");
+        return patches[id] != 0;
+    }
+};
+
 /// @brief Bounds a set of wall faces or cell search regions. An inverted box is empty.
 struct Box {
     Vector low{infinity, infinity, infinity};     ///< Coordinate minima.
@@ -39,7 +55,7 @@ public:
     /// @brief Indexes the selected local boundary faces.
     /// @param mesh Grouped mesh that outlives the tree.
     /// @param mask Patch selection in mesh order.
-    WallTree(const MeshPart& mesh, std::span<const std::uint8_t> mask);
+    WallTree(const MeshPart& mesh, WallSelection mask);
 
     /// @brief Returns the root bounds for distributed pruning.
     /// @return Empty box if this rank has no selected faces.
@@ -81,7 +97,7 @@ private:
 /// @param comm Private communicator for point queries.
 /// @param mask Replicated wall selection.
 /// @param distance Output array initialized to infinity. Only owned entries are written.
-void geometric_distance(const MeshPart& mesh, mpi::CommView comm, std::span<const std::uint8_t> mask,
+void geometric_distance(const MeshPart& mesh, mpi::CommView comm, WallSelection mask,
                         std::span<GeometryReal> distance);
 
 } // namespace krona::mesh::host::wall_detail

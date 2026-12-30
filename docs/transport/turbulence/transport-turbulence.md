@@ -92,3 +92,23 @@ Return the local source vector from a cell provider passed to [`SourceOperator::
 Register `DiagnosticGroup<M>` in a `diagnostics::Status` batch. In each thread use `diagnostics::DeviceErrors` with a fresh local failure flag and the group's device flags. Call `check_inputs(model, flow, state, errors)` before evaluation. The shared checks require positive density, nonnegative molecular viscosity and finite coefficients and velocity derivatives. A model may require strictly positive viscosity or finite wall distance through `admissible` and supply a static `state_error` message.
 
 Use `check_coefficient(value, slot, errors)` with `Error::Viscosity` or `Error::Diffusivity` before publishing a coefficient. Skip failed evaluations and call `status.check()` on the host after the batch. The balance operator checks sources, derivatives and integrated values through its own group.
+
+## Wall quantities
+
+Include `<krona/transport/turbulence/wall_units.hpp>` to evaluate one resolved no-slip face.
+Pass the velocity gradient at the face, the outward unit normal, the normal distance from the
+owner centre to that face, the wall density and the molecular dynamic viscosity.
+The boundary gradient already includes the prescribed face velocity, even at a moving wall.
+
+`wall_units` returns the shear vector **on the wall**, the friction velocity and the owner height in wall units.
+For outward normal $n$, Newtonian stress $\tau$ and normal distance $h$,
+
+$$
+\tau_w = -(I-n n^T)\tau n, \qquad
+u_\tau = \sqrt{\|\tau_w\|/\rho}, \qquad
+y^+ = \rho u_\tau h / \mu .
+$$
+
+Use the distance to this face for $h$. At a corner, two faces of the same cell can have
+different heights. The SA source still uses the distance to the nearest wall.
+Check `valid` before using the result. A wall at rest with zero shear has valid zero values.

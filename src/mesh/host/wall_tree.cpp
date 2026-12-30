@@ -48,7 +48,7 @@ Real Box::distance_squared(const Vector& p) const noexcept {
     return sum;
 }
 
-WallTree::WallTree(const MeshPart& mesh, std::span<const std::uint8_t> mask) : mesh_(mesh) {
+WallTree::WallTree(const MeshPart& mesh, WallSelection mask) : mesh_(mesh) {
     const auto faces = static_cast<std::size_t>(mesh.n_faces);
     const auto nodes = static_cast<std::size_t>(mesh.n_nodes);
     if (mesh.face_nodes_offsets.size() != faces + 1 || mesh.face_nodes_offsets.back() != mesh.face_nodes.size() ||
@@ -57,11 +57,7 @@ WallTree::WallTree(const MeshPart& mesh, std::span<const std::uint8_t> mask) : m
         mpi::fatal("Geometric wall distance requires face loops and node coordinates and grouped faces");
 
     for (auto f = static_cast<std::size_t>(mesh.n_inner_faces); f < faces; ++f) {
-        const auto patch = mesh.face_patch[f];
-        if (patch < 0) continue;
-        const auto id = static_cast<std::size_t>(patch);
-        if (id >= mask.size()) mpi::fatal("Invalid wall patch index");
-        if (!mask[id]) continue;
+        if (!mask(mesh.face_patch[f])) continue;
         const auto first = mesh.face_nodes_offsets[f], end = mesh.face_nodes_offsets[f + 1];
         if (end > mesh.face_nodes.size() || first > end || (end - first != 3 && end - first != 4))
             mpi::fatal("Geometric wall distance requires triangular or quadrilateral faces");

@@ -47,7 +47,7 @@ class ThermalCoupling {
 
 public:
     using scalar_solver_type = solvers::scalar::Solver<Exec, Real, Storage, Layout>; ///< Reused scalar solver type.
-    using MassFlux = fields::FieldView<const Storage, 1, Space, Layout>; ///< Shared signed face flux in local mesh order.
+    using MassFlux = fields::FieldView<const Storage, 1, Space, Layout>;             ///< Shared signed face flux in local mesh order.
     using Field = typename scalar_solver_type::Field;                                ///< Borrowed writable temperature field view.
 
     /// @brief Constructs the coupled energy solver and checks tag separation against `flow_options`.

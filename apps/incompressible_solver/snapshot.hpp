@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace krona::apps::incompressible_solver {
@@ -25,16 +26,19 @@ namespace krona::apps::incompressible_solver {
 /// @param pressure Extended pressure field.
 /// @param velocity Cell or extended velocity field.
 /// @param temperature Optional absolute temperature field.
+/// @param nu_tilde Optional signed SA working variable.
 /// @return Snapshot metadata or a zero step for uniform initialization.
 template<class Exec, class Pressure, class Velocity>
 io::solver_fields::Step initialize_fields(const Exec& exec, const transport::incompressible::InitialOptions& initial,
                                           const io::solver_mesh::BlockLayout& block, mpi::CommView comm,
-                                          Pressure pressure, Velocity velocity, std::optional<Pressure> temperature) {
+                                          Pressure pressure, Velocity velocity, std::optional<Pressure> temperature,
+                                          std::optional<Pressure> nu_tilde = {}) {
     if (initial.snapshot.empty()) {
         Kokkos::deep_copy(exec, pressure.component(0), initial.pressure);
         for (std::size_t i = 0; i < 3; ++i)
             Kokkos::deep_copy(exec, velocity.component(static_cast<int>(i)), initial.velocity[i]);
         if (temperature) Kokkos::deep_copy(exec, temperature->component(0), initial.temperature);
+        if (nu_tilde) Kokkos::deep_copy(exec, nu_tilde->component(0), initial.nu_tilde);
         return {};
     }
 
@@ -51,20 +55,24 @@ io::solver_fields::Step initialize_fields(const Exec& exec, const transport::inc
         InitialSnapshotField<StorageReal>{"pressure", 1, {hp.data(), count}},
         InitialSnapshotField<StorageReal>{"velocity", 3, {hu.data(), 3 * count}},
     };
-    std::optional<decltype(hp)> ht;
-    if (temperature) {
-        const auto t = Kokkos::subview(temperature->component(0), owned);
-        ht.emplace(Kokkos::create_mirror_view(Kokkos::WithoutInitializing, t));
-        requests.push_back({"temperature", 1, {ht->data(), count}});
-    }
+    std::optional<decltype(hp)> ht, hq;
+    const auto request = [&](const char* name, const auto& field, auto& buffer) {
+        if (!field) return;
+        const auto values = Kokkos::subview(field->component(0), owned);
+        buffer.emplace(Kokkos::create_mirror_view(Kokkos::WithoutInitializing, values));
+        requests.push_back({name, 1, {buffer->data(), count}});
+    };
+    request("nu_tilde", nu_tilde, hq);
+    request("temperature", temperature, ht);
     const auto step = read_initial_snapshot<StorageReal>(initial.snapshot, block, comm, requests);
     if (temperature) {
-        const auto values = requests.back().owned;
+        const std::span<const StorageReal> values{ht->data(), count};
         mpi::require(std::all_of(values.begin(), values.end(), [](StorageReal t) { return t > 0; }),
                      "Incompressible flow: initial temperature must be positive");
         const auto t = Kokkos::subview(temperature->component(0), owned);
         Kokkos::deep_copy(exec, t, *ht);
     }
+    if (nu_tilde) Kokkos::deep_copy(exec, Kokkos::subview(nu_tilde->component(0), owned), *hq);
     Kokkos::deep_copy(exec, p, hp);
     Kokkos::deep_copy(exec, u, hu);
     fields::copy_from_dofs(exec, u, velocity);

@@ -2,6 +2,7 @@
 
 #include <krona/config.hpp>
 #include <krona/mpi/communicator.hpp>
+#include <krona/mesh/host/aux_geometry.hpp>
 #include <krona/transport/incompressible/compatibility_options.hpp>
 #include <krona/transport/scalar/config.hpp>
 #include <krona/transport/scalar/diffusion/types.hpp>
@@ -19,6 +20,7 @@ struct InitialOptions {
     StorageReal pressure = 0;                                   ///< Uniform starting pressure, which may be gauge pressure.
     std::array<StorageReal, 3> velocity{};                      ///< Uniform starting Cartesian velocity.
     StorageReal temperature = 300;                              ///< Uniform absolute temperature in thermal runs.
+    StorageReal nu_tilde = 0;                                   ///< Signed SA working variable in m^2/s.
     std::filesystem::path snapshot;                             ///< HDF5 field snapshot path, mutually exclusive with uniform fields.
 };
 
@@ -54,9 +56,25 @@ struct ThermalConfiguration {
     int gradient_tag = 102;                         ///< Temperature derivative halo tag.
 };
 
+/// @brief Controls for the SA-neg equation and its incoming fluid.
+struct TurbulenceConfiguration {
+    mesh::host::WallDistanceMethod wall_distance 
+            = mesh::host::WallDistanceMethod::Geometric;                        ///< Distance to no-slip walls.
+    std::optional<ComputeReal> inlet;                                           ///< Working variable at velocity inlets.
+    std::optional<ComputeReal> backflow;                                        ///< Working variable on incoming pressure outlet faces.
+    scalar::ReconstructionOptions reconstruction;                               ///< Convection scheme for nu_tilde.
+    scalar::IterationOptions outer;                                             ///< One relaxed update per SIMPLE iteration.
+    LinearOptions linear{"FGMRES", "RELAXATION"};       ///< Linear system for the increment.
+    AccumulationReal relative_tolerance = static_cast<AccumulationReal>(1e-6);  ///< Fraction of the largest residual.
+    AccumulationReal absolute_tolerance = 0;                                    ///< Absolute residual target.
+    int field_tag = 111;                                                        ///< Working variable halo tag.
+    int gradient_tag = 112;                                                     ///< Derivative halo tag.
+};
+
 /// @brief Host configuration of a constant-density flow from the `[flow]` table.
 /// @details The application owns the initial fields, physical data providers and output schedule.
 struct Configuration {
+    std::optional<TurbulenceConfiguration> turbulence;          ///< Present for SA-neg runs.
     std::optional<ThermalConfiguration> thermal;                ///< Present when [flow.thermal] is configured.
     InitialOptions initial;                                     ///< Uniform initial fields or an HDF5 snapshot.
     ComputeReal dynamic_viscosity = static_cast<ComputeReal>(1e-3); ///< Uniform dynamic viscosity.

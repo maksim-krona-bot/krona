@@ -31,6 +31,7 @@ struct WallDistanceOptions {
     int max_sweeps = 100;                                     ///< Maximum number of forward/backward sweeps.
     double relative_tolerance = 1.0e-4;                       ///< Stop when the largest relative decrease meets this bound.
     WallDistanceMethod method = WallDistanceMethod::Graph;    ///< Measure used by the collective call.
+    bool include_unlabelled = false;                          ///< Treat faces without a patch label as walls.
 };
 
 /// @brief Replicated wall-distance convergence information; unreachable cells retain infinity.

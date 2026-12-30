@@ -6,15 +6,21 @@ Link `krona::mesh_io` for the mesh reader and `krona::solver_fields` for field I
 
 ## Application snapshots
 
-The three solver applications write the same field names in `/fields/owned_cells` and `/fields/boundary_faces`. Each row holds one cell or one boundary face. Velocity components follow Cartesian order. MPI ghosts are omitted.
+The three solver applications write their solution fields in `/fields/owned_cells` and `/fields/boundary_faces`. Each row holds one cell or one boundary face. Velocity components follow Cartesian order. MPI ghosts are omitted.
 
 | Application | Fields in each group |
 | --- | --- |
 | `krona_scalar_transport` | The selected scalar, usually `phi`. |
 | `krona_compressible_solver` | `pressure`, `velocity`, `temperature`. For the perfect gas, compute density as `pressure / (gas_constant * temperature)` using the configured specific gas constant. |
-| `krona_incompressible_solver` | `pressure`, `velocity`, and `temperature` when the energy equation is active. |
+| `krona_incompressible_solver` | `pressure`, `velocity`, and `temperature` when the energy equation is active. SA-neg adds `nu_tilde`, `turbulent_viscosity` and `turbulent_viscosity_ratio`. |
 
-Set `gradients = true` in `[flow.output]` or `[scalars.<name>.output]` to include derivatives in both groups. The default is false. Append `_gradient` to the corresponding field name. A scalar has three columns in x, y, z order. Velocity has nine columns ordered by component first, then derivative axis, from du/dx through dw/dz. Gradient computation runs regardless of this setting.
+[SA-neg](../solvers/solver-turbulence.md#run-from-toml) also writes three datasets only in `boundary_faces`.
+The vector `wall_shear_stress` is the tangential stress exerted by the fluid on the wall in Pa.
+The scalars `friction_velocity` and `y_plus` give the friction speed in m/s and the dimensionless owner height.
+Non-wall rows contain zeros. Use patch labels to distinguish these rows from a wall at zero shear.
+Restart reads `nu_tilde` and recomputes all five derived fields.
+
+Set `gradients = true` in `[flow.output]` or `[scalars.<name>.output]` to include derivatives in both groups. The default is false. Append `_gradient` to the corresponding field name. A scalar has three columns in x, y, z order. Velocity has nine columns ordered by component first, then derivative axis, from du/dx through dw/dz. For SA-neg this adds `nu_tilde_gradient`. Derived quantities have no gradient datasets. Gradient computation runs regardless of this setting.
 
 Each solver completes the accepted fields at the physical step time. Saving reads those fields without evaluating conditions, recomputing gradients or changing the next iteration. The values represent samples at boundary face centres. The numerical flux and its quadrature states are separate quantities. In particular, a velocity sample does not encode the corrected SIMPLE mass flux.
 
@@ -34,6 +40,8 @@ for (const auto& step : steps) {
     if (save(step)) snapshot.write(path_for(step), step, comm);
 }
 ```
+
+Use `add_boundary_field(name, field)` for a boundary-only array with one row per local boundary face, starting at row zero.
 
 Registration allocates the host buffers needed by HDF5. A contiguous host scalar is read directly. Other host fields are packed into their output buffers. With separate device memory, contiguous scalars copy directly to the host. Strided and multi-component fields share one device buffer that grows during registration to fit the largest owned or boundary slice. The execution instance orders each copy before the next use of this buffer. The writer waits once before collective I/O.
 

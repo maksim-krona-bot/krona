@@ -80,3 +80,32 @@ foreach(case message IN ZIP_LISTS reject_cases reject_messages)
         TIMEOUT 60
         SERIAL)
 endforeach()
+
+add_executable(krona_test_sa_setup test_setup.cpp)
+target_link_libraries(krona_test_sa_setup PRIVATE
+    krona_test_harness krona::transport_turbulence krona::transport_incompressible_config krona::warnings)
+
+foreach(case IN ITEMS wall_units configuration)
+    krona_add_test(
+        NAME "transport.turbulence.setup.${case}"
+        TARGET krona_test_sa_setup
+        CASE "${case}"
+        LABELS "transport;turbulence"
+        TIMEOUT 60
+        SERIAL)
+endforeach()
+
+set(setup_failures reject_model reject_viscosity reject_restart reject_tags reject_disabled)
+set(setup_messages "model must be sa_neg" "requires positive flow.transport.dynamic_viscosity"
+    "mutually exclusive" "tags must not overlap" "nu_tilde settings require")
+foreach(case message IN ZIP_LISTS setup_failures setup_messages)
+    krona_add_expect_failure_test(
+        NAME "transport.turbulence.setup.${case}"
+        TARGET krona_test_sa_setup
+        CASE "${case}"
+        EXPECT "${message}"
+        REQUIRE_FATAL_PREFIX "[KRONA fatal]"
+        LABELS "transport;turbulence;validation"
+        TIMEOUT 60
+        SERIAL)
+endforeach()

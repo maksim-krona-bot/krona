@@ -72,6 +72,28 @@ void planes(mpi::CommView comm) {
     check(result.converged && result.unreachable_owned == 0 && geometry.cell_wall_dist.empty(), "Empty mesh");
 }
 
+/// @brief Includes unlabelled faces only when the caller marks them as walls.
+/// @param comm Partition communicator.
+void unlabelled(mpi::CommView comm) {
+    auto mesh = fixture::migrate(fixture::chain(comm, 7), comm);
+    (void)host::compute_mesh_geometry(mesh, comm);
+    host::reorder_local_mesh(mesh, host::ReorderMethod::RCM);
+    for (auto& patch : mesh.face_patch)
+        if (patch == 0) patch = krona::mesh::invalid_patch_id;
+    const std::array<std::uint8_t, 2> none{};
+    host::MeshAuxConnectivity connectivity;
+    host::MeshAuxGeometry geometry;
+    for (const auto method : {host::WallDistanceMethod::Graph, host::WallDistanceMethod::Geometric}) {
+        const auto missing = geometry.add_wall_distance(mesh, connectivity, comm, none, {.method = method});
+        check(missing.unreachable_owned == mesh.n_cells_g, "Unlabelled faces are ignored by default");
+        const auto found = geometry.add_wall_distance(mesh, connectivity, comm, none,
+                                                      {.method = method, .include_unlabelled = true});
+        check(found.converged && !found.unreachable_owned, "Unlabelled wall was missed");
+        for (std::size_t i = 0; i < mesh.cell_gid.size(); ++i)
+            compare(geometry.cell_wall_dist[i], static_cast<double>(mesh.cell_gid[i]) + 0.5);
+    }
+}
+
 /// @brief Builds a geometry-only fixture for probing prescribed locations, without volume topology.
 /// @param comm Partition communicator.
 /// @param queries Local query points used as cell centroids.
@@ -199,7 +221,7 @@ void batches(mpi::CommView comm) {
 /// @param argv Runtime arguments.
 /// @return Test harness exit code.
 int main(int argc, char** argv) {
-    constexpr std::array cases{Case{"planes", planes}, Case{"features", features},
+    constexpr std::array cases{Case{"planes", planes}, Case{"features", features}, Case{"unlabelled", unlabelled},
                                Case{"exhaustive", exhaustive}, Case{"batches", batches}};
     return krona::test::host::run(argc, argv, "mesh.host.geometric_wall_distance", cases);
 }

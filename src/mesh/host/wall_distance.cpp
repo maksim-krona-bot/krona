@@ -92,10 +92,9 @@ template<class Exchange>
 WallDistanceStats graph_distance(const MeshPart& m, MeshAuxConnectivity& connectivity, mpi::CommView comm,
                                  std::span<const std::uint8_t> wall_patch, WallDistanceOptions options,
                                  std::span<GeometryReal> cell_wall_dist, const Exchange& exchange) {
-    // Physical wall faces seed the field; unlabelled faces are not implicitly treated as walls.
+    const wall_detail::WallSelection selected{wall_patch, options.include_unlabelled};
     for (auto f = static_cast<std::size_t>(m.n_inner_faces); f < static_cast<std::size_t>(m.n_faces); ++f) {
-        const auto patch = m.face_patch[f];
-        if (patch < 0 || wall_patch[static_cast<std::size_t>(patch)] == 0) continue;
+        if (!selected(m.face_patch[f])) continue;
         const auto owner = static_cast<std::size_t>(m.face_owner[f]);
         const auto seed = aux_detail::positive(aux_detail::length(
             aux_detail::subtract(aux_detail::face_center(m, f), aux_detail::cell_center(m, owner))));
@@ -176,7 +175,7 @@ WallDistanceStats MeshAuxGeometry::add_wall_distance(const MeshPart& m,
     };
     WallDistanceStats stats;
     if (options.method == WallDistanceMethod::Geometric) {
-        wall_detail::geometric_distance(m, halo_comm.view(), wall_patch, cell_wall_dist);
+        wall_detail::geometric_distance(m, halo_comm.view(), {wall_patch, options.include_unlabelled}, cell_wall_dist);
         stats.converged = true;
     } else {
         stats = graph_distance(m, connectivity, comm, wall_patch, options, cell_wall_dist, exchange);

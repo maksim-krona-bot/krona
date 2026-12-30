@@ -285,11 +285,12 @@ for the conversion to solver controls.
 | Section under `flow` | Purpose |
 | --- | --- |
 | `physics`, `transport` | Constant density, force per unit volume, dynamic and bulk viscosity, and transpose viscous terms. |
-| `initial` | Uniform gauge pressure, velocity and optional temperature or a field snapshot. Omit all uniform values when using `snapshot`. |
+| `initial` | Uniform gauge pressure, velocity, optional temperature and signed `nu_tilde`, or a field snapshot. Omit all uniform values when using `snapshot`. |
 | `numerics` | Convection, reconstruction, gradients and diffusion. Momentum uses centroid quadrature. Enabling nonorthogonal correction disables the orthogonality requirement by default. |
 | `time` | Choose `steady`, `backward_euler` or `bdf2`. Only transient runs accept `dt` and `steps`. |
 | `simple`, `compatibility` | Iteration limit, relaxation, residual tolerances and pure-Neumann mass balance. |
-| `linear_solver.momentum`, `linear_solver.pressure`, `linear_solver.temperature` | Independent Krylov controls and optional `trilinos` overrides. An omitted relative tolerance keeps the precision-dependent backend default. |
+| `linear_solver.momentum`, `linear_solver.pressure`, `linear_solver.temperature`, `linear_solver.nu_tilde` | Independent Krylov controls and optional `trilinos` overrides. An omitted relative tolerance keeps the precision-dependent backend default. |
+| `turbulence`, `turbulence.reconstruction` | Optional [SA-neg equation](../solvers/solver-turbulence.md#run-from-toml) with its own advection, relaxation, stopping criteria and halo tags. |
 | `thermal` | Optional constant-property temperature equation. Requires positive `heat_capacity` in J/(kg K) and `conductivity` in W/(m K). The uniform `source` in W/m³ defaults to zero. |
 | `thermal.reconstruction` | Independent temperature convection controls using the same methods as momentum. Defaults to first order. |
 | `mpi` | Eight nonnegative, distinct halo tags. |

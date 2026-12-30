@@ -151,7 +151,7 @@ void query_peer(mpi::CommView comm, Rank peer, const MeshPart& mesh, const WallT
 
 } // namespace
 
-void geometric_distance(const MeshPart& mesh, mpi::CommView comm, std::span<const std::uint8_t> mask,
+void geometric_distance(const MeshPart& mesh, mpi::CommView comm, WallSelection mask,
                         std::span<GeometryReal> distance) {
     const WallTree tree(mesh, mask);
     const auto local = tree.bounds();

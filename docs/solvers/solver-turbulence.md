@@ -93,3 +93,65 @@ limit is reached. In that case `step.solve.converged` is false.
 Keep convection and diffusion enabled. Use centroid convection because SIMPLE supplies one
 integrated mass flux per face. The default SA halo tags are 111 and 112. Keep them distinct
 from each other and from all flow tags.
+
+## Run from TOML
+
+Omit `[flow.turbulence]` to run the laminar solver. To enable SA-neg, start with the
+[channel example](../../examples/transport/incompressible/turbulent_channel/README.md).
+These are the additional settings for a uniform start.
+
+```toml
+[flow.initial]
+pressure = 0.0
+velocity = [1.0, 0.0, 0.0]
+nu_tilde = 0.0005
+
+[flow.turbulence]
+model = "sa_neg"
+inlet = 0.0005
+backflow = 0.0005
+wall_distance = "geometric"
+relaxation = 0.7
+relative_tolerance = 1e-6
+absolute_tolerance = 1e-12
+field_tag = 111
+gradient_tag = 112
+
+[flow.turbulence.reconstruction]
+method = "first_order"
+cell_limiter = "none"
+
+[flow.linear_solver.nu_tilde]
+method = "FGMRES"
+preconditioner = "RELAXATION"
+```
+
+Set a positive `[flow.transport].dynamic_viscosity`. Supply `nu_tilde` explicitly, even for
+a zero start. All three working variable inputs are signed and use m²/s. Each velocity inlet
+uses `inlet`. At a pressure outlet `backflow` is needed only if the corrected flux points inward.
+The physical outlet must also allow reverse flow. The TOML values are uniform across patches.
+The [C++ boundary view](../transport/turbulence/boundary.md) also accepts per-patch profiles.
+
+The application selects stationary and moving no-slip walls from the physical conditions,
+including those with CSV data. Slip and symmetry faces are excluded. Use `"geometric"` (default)
+or `"graph"` for [wall distance](../mesh/mesh-host.md#add-wall-distance).
+Every cell must have a finite positive distance.
+
+SA shares the flow's gradient scheme, diffusion geometry, nonorthogonal correction and time controls.
+Its own reconstruction defaults to first order. The relaxation factor defaults to 1 and must be in (0, 1].
+The relative tolerance must be in [0, 1) and the absolute tolerance must be nonnegative.
+Keep the halo tags separate from the temperature tags when running both equations.
+Temperature keeps the specified conductivity. The application does not add turbulent heat transport.
+
+For a restart replace the entire initial table with
+
+```toml
+[flow.initial]
+snapshot = "out/steady/incompressible.h5"
+```
+
+Use the same decomposed mesh. The [snapshot](../io/solver-fields.md#application-snapshots)
+must include `nu_tilde`, pressure and velocity, plus temperature for a thermal run.
+The solver reads owned values, rebuilds boundary and ghost values, and recomputes viscosity.
+A transient snapshot continues its step number and time. The first step after loading a
+single time level uses backward Euler, even when BDF2 is selected.

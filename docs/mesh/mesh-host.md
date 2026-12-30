@@ -201,6 +201,8 @@ krona::mpi::require(wall_stats.unreachable_owned == 0,
                     "Some cells are unreachable from the selected walls");
 ```
 
+Set `include_unlabelled = true` in `WallDistanceOptions` when the common condition for faces without a patch label is a no-slip wall. Both methods ignore those faces by default. The mask still has exactly one entry per labelled patch.
+
 All ranks call this method with the same options, including empty ranks and ranks without local walls. Both methods overwrite `cell_wall_dist`, refresh ghosts from their owners and mark `WallDistance` ready. Inspect the returned statistics before using the field. When no selected face exists anywhere, all distances are positive infinity and `unreachable_owned` counts every owned cell globally.
 
 #### Geometric distance

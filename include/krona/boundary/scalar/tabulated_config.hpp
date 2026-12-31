@@ -35,12 +35,8 @@ void configure_tabulated(Manager<Exec, Real, CustomConditions...>& manager, cons
                  "Scalar boundary: CSV configuration requires the mesh communicator");
     const auto& exec = manager.execution_space();
     manager.configure(config, [&](const ConditionConfig& spec, PatchRange range, const auto& assign) {
-        const auto& path = std::get<std::filesystem::path>(spec.parameter);
-        // Sample once during setup and keep the per-face values with the assigned condition.
-        const auto provider = boundary::detail::load_patch_values<Real>(
-            path, range, host, comm, exec, [](double value) {
-                return boundary::detail::checked_parameter<Real>(value, "Scalar boundary");
-            });
+        const auto provider = boundary::detail::bind_parameter<Real>(
+            spec.parameter, range, host, comm, exec, [](Real) {});
         detail::bind_parameter<Real>(spec.kind, provider, assign);
     });
 }

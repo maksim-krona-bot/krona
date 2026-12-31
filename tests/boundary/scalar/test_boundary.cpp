@@ -529,7 +529,7 @@ void config_case(const Exec& exec)
     equal(manager.catalog().patches()[0].range.begin, krona::LocalIndex{1}, "Bind by ID, not file order");
     equal(manager.catalog().patches()[0].range.end, krona::LocalIndex{3}, "Absolute patch end");
     equal(manager.catalog().unlabelled().empty(), true, "Internal face_patch=-1 is not a boundary patch");
-    const auto empty = scalar::parse_config("boundary_condition = []", "temperature");
+    const auto empty = scalar::parse_config("boundary = []", "temperature");
     equal(empty.patches.size(), std::size_t{0}, "Explicit empty patch array is accepted");
 }
 
@@ -810,32 +810,32 @@ void unlabelled_case(const Exec& exec) {
 /// @brief Rejects an unsupported scalar condition type.
 void unknown_type_case(const Exec&) {
     (void)scalar::parse_config(
-        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
-        "[boundary_condition.scalar.phi]\ntype='INLET_TOTAL_TP'\n",
+        "[[boundary]]\npatch_id=0\nname='fixed'\n"
+        "[boundary.scalar.phi]\ntype='INLET_TOTAL_TP'\n",
         "phi");
 }
 
 /// @brief Rejects unknown TOML keys instead of silently ignoring misspelled parameters.
 void typo_case(const Exec&) {
     (void)scalar::parse_config(
-        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
-        "[boundary_condition.scalar.phi]\ntype='FIXED_VALUE'\nvalue=3\nvlaue=4\n",
+        "[[boundary]]\npatch_id=0\nname='fixed'\n"
+        "[boundary.scalar.phi]\ntype='FIXED_VALUE'\nvalue=3\nvlaue=4\n",
         "phi");
 }
 
 /// @brief Rejects duplicate patch entries in a scalar configuration.
 void duplicate_case(const Exec&) {
     const std::string entry =
-        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
-        "[boundary_condition.scalar.phi]\ntype='ZERO_GRADIENT'\n";
+        "[[boundary]]\npatch_id=0\nname='fixed'\n"
+        "[boundary.scalar.phi]\ntype='ZERO_GRADIENT'\n";
     (void)scalar::parse_config(entry + entry, "phi");
 }
 
 /// @brief Rejects a patch entry lacking the specifically requested scalar configuration.
 void missing_scalar_case(const Exec&) {
     (void)scalar::parse_config(
-        "[[boundary_condition]]\npatch_id=0\nname='fixed'\n"
-        "[boundary_condition.scalar.other]\ntype='ZERO_GRADIENT'\n",
+        "[[boundary]]\npatch_id=0\nname='fixed'\n"
+        "[boundary.scalar.other]\ntype='ZERO_GRADIENT'\n",
         "phi");
 }
 

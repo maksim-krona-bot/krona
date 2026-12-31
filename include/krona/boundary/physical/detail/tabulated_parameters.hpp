@@ -6,7 +6,6 @@
 #include <krona/boundary/physical/detail/parameters.hpp>
 #include <krona/boundary/physical/profiles.hpp>
 
-#include <algorithm>
 #include <utility>
 
 namespace krona::boundary::physical::detail {
@@ -89,132 +88,143 @@ using TabulatedStaticFlow = StaticFlowParameters<Real, Condition, TabulatedScala
 template<class Model, class Exec, class Real>
 class TabulatedParameters {
 public:
-    using Space = typename Exec::memory_space;
+    using Space = typename Exec::memory_space; ///< Memory used for the sampled values.
 
     /// @brief Opens a binder for one patch. File reads occur when bind() asks for a parameter.
-    /// @param spec Numeric defaults and the list of CSV overrides.
     /// @param range Local face interval for sampling.
     /// @param host Host mesh supplying local face centroids.
     /// @param comm Mesh communicator used by the profile loader.
     /// @param exec Execution instance receiving the sampled data.
-    TabulatedParameters(const TabulatedConditionConfig& spec, PatchRange range, const mesh::host::MeshPart& host,
+    TabulatedParameters(PatchRange range, const mesh::host::MeshPart& host,
                         mpi::CommView comm, const Exec& exec)
-        : spec_(spec), range_(range), host_(host), comm_(comm), exec_(exec) {}
+        : range_(range), host_(host), comm_(comm), exec_(exec) {}
 
-
-    // Each binding lists the parameters its condition accepts. Separate
-    // statements and braced initialization keep collective reads ordered.
-    [[nodiscard]] auto bind(const SlipWall<double>& wall) {
-        return slip_wall<Real>(vector(P::Velocity, wall.velocity));
+    /// @brief Binds the slip wall velocity.
+    /// @param wall Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const SlipWall<InputParameter>& wall) {
+        return slip_wall<Real>(vector(wall.velocity));
     }
 
-    [[nodiscard]] auto bind(const AdiabaticWall<double>& wall) {
-        return adiabatic_wall<Real>(vector(P::Velocity, wall.velocity));
+    /// @brief Binds the adiabatic wall velocity.
+    /// @param wall Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const AdiabaticWall<InputParameter>& wall) {
+        return adiabatic_wall<Real>(vector(wall.velocity));
     }
 
-    [[nodiscard]] auto bind(const IsothermalWall<double>& wall) {
-        auto temperature = scalar(P::Temperature, wall.temperature);
-        return isothermal_wall<Real>(std::move(temperature), vector(P::Velocity, wall.velocity));
+    /// @brief Binds the wall temperature and velocity.
+    /// @param wall Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const IsothermalWall<InputParameter>& wall) {
+        auto temperature = scalar(wall.temperature);
+        return isothermal_wall<Real>(std::move(temperature), vector(wall.velocity));
     }
 
-    [[nodiscard]] auto bind(const HeatFluxWall<double>& wall) {
-        auto flux = scalar(P::Flux, wall.flux);
-        return heat_flux_wall<Real>(std::move(flux), vector(P::Velocity, wall.velocity));
+    /// @brief Binds the wall heat flux and velocity.
+    /// @param wall Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const HeatFluxWall<InputParameter>& wall) {
+        auto flux = scalar(wall.flux);
+        return heat_flux_wall<Real>(std::move(flux), vector(wall.velocity));
     }
 
-    [[nodiscard]] auto bind(const VelocityInlet<double>& inlet) {
-        auto velocity = vector(P::Velocity, inlet.velocity);
-        return velocity_inlet<Real>(std::move(velocity), scalar(P::Temperature, inlet.temperature));
+    /// @brief Binds the inlet velocity and temperature.
+    /// @param inlet Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const VelocityInlet<InputParameter>& inlet) {
+        auto velocity = vector(inlet.velocity);
+        return velocity_inlet<Real>(std::move(velocity), scalar(inlet.temperature));
     }
 
-    [[nodiscard]] auto bind(const TotalConditionsInlet<double>& inlet) {
-        auto pressure = scalar(P::TotalPressure, inlet.total_pressure);
-        auto temperature = scalar(P::TotalTemperature, inlet.total_temperature);
-        auto direction = vector(P::Direction, inlet.direction);
+    /// @brief Binds the reservoir pressure, temperature and direction.
+    /// @param inlet Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const TotalConditionsInlet<InputParameter>& inlet) {
+        auto pressure = scalar(inlet.total_pressure);
+        auto temperature = scalar(inlet.total_temperature);
+        auto direction = vector(inlet.direction);
         return total_conditions_inlet<Real>(std::move(pressure), std::move(temperature),
                                            std::move(direction), inlet.allow_choking);
     }
 
-    [[nodiscard]] auto bind(const SupersonicInlet<double>& inlet) {
+    /// @brief Binds the supersonic inlet state.
+    /// @param inlet Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const SupersonicInlet<InputParameter>& inlet) {
         return bind_static_flow(inlet);
     }
 
-    [[nodiscard]] auto bind(const FarField<double>& ambient) {
+    /// @brief Binds the far-field state.
+    /// @param ambient Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const FarField<InputParameter>& ambient) {
         return bind_static_flow(ambient);
     }
 
-    [[nodiscard]] auto bind(const PressureOutlet<double>& outlet) {
-        auto pressure = scalar(P::Pressure, outlet.pressure);
+    /// @brief Binds the outlet pressure and backflow data.
+    /// @param outlet Parsed condition.
+    /// @return A condition with local face values.
+    [[nodiscard]] auto bind(const PressureOutlet<InputParameter>& outlet) {
+        auto pressure = scalar(outlet.pressure);
         return pressure_outlet<Real>(std::move(pressure), backflow(outlet.backflow));
     }
 
-    /// @brief Checks that every requested CSV override was consumed exactly once.
-    void require_complete() const {
-        mpi::require(used_ == spec_.profiles.size(), "Physical boundary: unused or duplicate CSV profile parameter");
-    }
-
 private:
-    using P = ProfileParameter;
-
+    /// @brief Binds a state prescribed by velocity or by Mach number and direction.
+    /// @tparam Condition Supersonic inlet or far field.
+    /// @param condition Prescribed state.
+    /// @return A provider for the complete state.
     template<template<class> class Condition>
-    [[nodiscard]] auto bind_static_flow(const Condition<double>& condition) {
+    [[nodiscard]] auto bind_static_flow(const Condition<InputParameter>& condition) {
+        const auto* mach = std::get_if<std::double_t>(&condition.mach);
+        const bool use_mach = !mach || *mach != 0;
         return profiled<Condition<Real>>(TabulatedStaticFlow<Real, Space, Condition>{
-            scalar(P::Pressure, condition.pressure), scalar(P::Temperature, condition.temperature),
-            vector(P::Velocity, condition.velocity), scalar(P::Mach, condition.mach),
-            vector(P::Direction, condition.direction)});
+            scalar(condition.pressure), scalar(condition.temperature), vector(condition.velocity),
+            scalar(condition.mach, use_mach), vector(condition.direction)});
     }
 
-    // Resolve one parameter by its meaning and vector component. Unmatched entries use the numeric value.
-    [[nodiscard]] TabulatedScalar<Real, Space> scalar(ProfileParameter parameter, double constant,
-                                                      std::size_t component = 0) {
-        const auto found = std::ranges::find_if(spec_.profiles, [&](const ParameterProfile& profile) {
-            return profile.parameter == parameter && profile.component == component;
+    /// @brief Loads one component and checks prescribed Mach numbers after conversion.
+    /// @param input Constant or CSV path.
+    /// @param positive Require positive values for a prescribed Mach number.
+    /// @return An inline constant or local face samples.
+    [[nodiscard]] TabulatedScalar<Real, Space> scalar(const InputParameter& input, bool positive = false) {
+        return boundary::detail::bind_parameter<Real>(input, range_, host_, comm_, exec_, [positive](Real value) {
+            mpi::require(!positive || value > Real{0}, "Physical boundary: prescribed Mach number must be positive");
         });
-        const bool mach_required = parameter == ProfileParameter::Mach &&
-                                   (constant > 0 || found != spec_.profiles.end());
-        const auto convert = [&](double value) {
-            const auto converted = boundary::detail::checked_parameter<Real>(value, "Physical boundary");
-            mpi::require(!mach_required || converted > Real{0},
-                         "Physical boundary: prescribed Mach number must be positive");
-            return converted;
-        };
-        if (found == spec_.profiles.end()) {
-            TabulatedScalar<Real, Space> result;
-            result.constant = convert(constant);
-            return result;
-        }
-        ++used_;
-        return boundary::detail::load_patch_values<Real>(found->path, range_, host_, comm_, exec_, convert);
     }
 
-    [[nodiscard]] TabulatedVector<Real, Space> vector(ProfileParameter parameter, Vector<double> constant) {
-        return {scalar(parameter, constant.x, 0), scalar(parameter, constant.y, 1),
-                scalar(parameter, constant.z, 2)};
+    /// @brief Binds components in the same order on every rank.
+    /// @param input Cartesian components.
+    /// @return A provider for the vector.
+    [[nodiscard]] TabulatedVector<Real, Space> vector(const ConditionVector<InputParameter>& input) {
+        return {scalar(input[0]), scalar(input[1]), scalar(input[2])};
     }
 
-    [[nodiscard]] auto backflow(const Backflow<double>& data) {
+    /// @brief Loads only the parameters used when the outlet flow reverses.
+    /// @param data Backflow mode and input parameters.
+    /// @return A provider for the selected mode.
+    [[nodiscard]] auto backflow(const Backflow<InputParameter>& data) {
         if (const char* issue = incompatible_backflow<Model>(data.mode))
             mpi::fatal(issue);
         TabulatedBackflow<Real, Space> result;
         result.mode = data.mode;
         if (data.mode == BackflowMode::TotalConditions) {
-            result.pressure = scalar(P::TotalPressure, data.reservoir.total_pressure);
-            result.temperature = scalar(P::TotalTemperature, data.reservoir.total_temperature);
-            result.direction = vector(P::Direction, data.reservoir.direction);
+            result.pressure = scalar(data.reservoir.total_pressure);
+            result.temperature = scalar(data.reservoir.total_temperature);
+            result.direction = vector(data.reservoir.direction);
             result.allow_choking = data.reservoir.allow_choking;
         } else if (data.mode == BackflowMode::DirectionTemperature) {
-            result.direction = vector(P::Direction, data.direction);
-            result.temperature = scalar(P::Temperature, data.temperature);
+            result.direction = vector(data.direction);
+            result.temperature = scalar(data.temperature);
         }
         return profiled<Backflow<Real>>(result);
     }
 
-    const TabulatedConditionConfig& spec_; ///< Parsed numeric defaults and CSV overrides.
     PatchRange range_;                     ///< Local face interval used to sample profiles.
     const mesh::host::MeshPart& host_;     ///< Host mesh supplying local face centroids.
     mpi::CommView comm_;                   ///< Communicator used for collective CSV reads.
     const Exec& exec_;                     ///< Execution instance receiving uploaded arrays.
-    std::size_t used_ = 0;                 ///< Count of CSV overrides consumed by bind().
 };
 
 } // namespace krona::boundary::physical::detail

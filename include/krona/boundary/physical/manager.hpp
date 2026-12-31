@@ -89,7 +89,7 @@ public:
     /// @brief Binds numeric conditions for all labelled patches and the optional unlabelled group.
     /// @param config Conditions to match to the layout by patch ID and name.
     void configure(const Configuration& config) {
-        configure(config, [](const TabulatedConditionConfig&, PatchRange, const auto&) {
+        configure(config, [](const auto&, PatchRange, const auto&) {
             mpi::fatal("Physical boundary: CSV profile requires configure_tabulated");
         });
     }
@@ -101,10 +101,13 @@ public:
     template<class Resolver> void configure(const Configuration& config, Resolver&& resolver) {
         this->configure_patches(config, [&](const ConfigCondition& spec, PatchRange range, const auto& assign) {
             std::visit([&](const auto& c) {
-                if constexpr (std::is_same_v<std::remove_cvref_t<decltype(c)>, TabulatedConditionConfig>)
-                    boundary::detail::resolve_once(resolver, c, range, assign, "Physical boundary: profile resolver");
+                using Type = std::remove_cvref_t<decltype(c)>;
+                if constexpr (std::is_same_v<Type, Symmetry> || std::is_same_v<Type, SupersonicOutlet>)
+                    assign(c);
+                else if (const auto numeric = detail::condition_cast<Real>(c))
+                    assign(*numeric);
                 else
-                    assign(detail::condition_cast<Real>(c));
+                    boundary::detail::resolve_once(resolver, c, range, assign, "Physical boundary: profile resolver");
             }, spec);
         });
     }

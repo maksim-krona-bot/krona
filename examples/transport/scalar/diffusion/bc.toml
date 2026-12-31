@@ -4,24 +4,24 @@
 # Each prescribed value, gradient, or flux can be a number or a CSV path.
 # A CSV path is relative to the working directory on rank zero.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "inlet"
-[boundary_condition.scalar.phi]
+[boundary.scalar.phi]
 type = "FIXED_VALUE"                                    # Prescribes the scalar at the face.
 value = "inlet.csv"
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "outlet"
-[boundary_condition.scalar.phi]
+[boundary.scalar.phi]
 type = "FIXED_VALUE"                                    # Prescribes the scalar at the face.
 value = 0.0
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 2
 name = "walls"
-[boundary_condition.scalar.phi]
+[boundary.scalar.phi]
 type = "ZERO_GRADIENT"                                  # Sets the outward normal derivative to zero.
 
 # Add this section if the mesh contains unlabelled boundary faces.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/boundary/configuration.hpp>
 #include <krona/boundary/physical/configuration.hpp>
 #include <krona/mpi/communicator.hpp>
 
@@ -7,6 +8,11 @@
 #include <string_view>
 
 namespace krona::boundary::physical {
+
+/// @brief Decodes physical conditions from an already parsed patch list.
+/// @param input Shared boundary settings.
+/// @return Typed conditions independent of the input document.
+[[nodiscard]] Configuration decode_config(const boundary::Configuration& input);
 
 /// @brief Parses the physical boundary configuration on the calling rank.
 /// @param text TOML text containing patch definitions.

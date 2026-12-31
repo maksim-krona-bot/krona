@@ -1,21 +1,21 @@
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "first"
-[boundary_condition.scalar.phi]
+[boundary.scalar.phi]
 type = "FIXED_VALUE"
 value = "data/tabulated.csv"
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "second"
-[boundary_condition.scalar.phi]
+[boundary.scalar.phi]
 type = "NORMAL_GRADIENT"
 gradient = "data/tabulated.csv"
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 2
 name = "empty"
-[boundary_condition.scalar.phi]
+[boundary.scalar.phi]
 type = "ZERO_GRADIENT"
 
 [unlabelled.scalar.phi]

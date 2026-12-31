@@ -1,5 +1,6 @@
 #pragma once
 
+#include <krona/boundary/configuration.hpp>
 #include <krona/boundary/scalar/configuration.hpp>
 #include <krona/mpi/communicator.hpp>
 
@@ -7,6 +8,12 @@
 #include <string_view>
 
 namespace krona::boundary::scalar {
+
+/// @brief Decodes scalar conditions from an already parsed patch list.
+/// @param input Shared boundary settings.
+/// @param field Literal scalar field name.
+/// @return Typed conditions independent of the input document.
+[[nodiscard]] Configuration decode_config(const boundary::Configuration& input, std::string_view field);
 
 /// @brief Parses one scalar field's conditions from TOML text on the calling rank.
 /// @param text Contents of the configuration file.

@@ -402,26 +402,36 @@ status.check();
 `read_config(path, comm)` reads TOML on rank 0, broadcasts it, and parses it on every rank. `parse_config(text)` parses locally.
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "wall"
+
+[boundary.physical]
 type = "ISOTHERMAL_WALL"
 temperature = 350.0
 velocity = [0.0, 0.0, 0.0]
 
-[unlabelled]
+[unlabelled.physical]
 type = "SYMMETRY"
 ```
 
-Rules:
-- Every labelled mesh patch must appear exactly once with matching `patch_id` and exact `name`. With no labelled patches, write `boundary_condition = []`.
-- The `[unlabelled]` table is optional unless the mesh has unlabelled boundary faces.
-- Supported types: `SYMMETRY`, `SLIP_WALL`, `ADIABATIC_WALL`, `ISOTHERMAL_WALL`, `HEAT_FLUX_WALL`, `VELOCITY_INLET`, `TOTAL_CONDITIONS_INLET`, `PRESSURE_OUTLET`, `SUPERSONIC_INLET`, `SUPERSONIC_OUTLET`, `FAR_FIELD`.
-- Canonical keys: `pressure`, `temperature`, `velocity`, `flux`, `total_pressure`, `total_temperature`, `mach`, `direction`, `allow_choking`, `allow_subsonic`.
-- For `SUPERSONIC_INLET` and `FAR_FIELD`, supply either `velocity` (use `[0.0, 0.0, 0.0]` for quiescent flow) **or** positive `mach` with `direction`.
-- For `PRESSURE_OUTLET`, the optional `[boundary_condition.backflow]` table accepts `REJECT` (default), `TOTAL_CONDITIONS_INLET`, or `DIRECTION_TEMPERATURE`.
-- Legacy aliases still accepted: `WALL_ADIABATIC`, `WALL_ISOTHERMAL`, `OUTLET_BACK_PRESSURE`, `INLET_TOTAL_TP`, `INLET_SUPERSONIC`, `OUTLET_SUPERSONIC`; parameter aliases `T_wall`, `p_back`, `p`, `T`, `p0`, `T0`, `M`. Do not specify a key and its alias together.
-- Import metadata (`family`, `source_type`, `global_face_count`) and unrelated scalar tables are ignored. `scalar.temperature` is rejected because it conflicts with the physical temperature channel. Unknown keys and types are rejected.
+Each labelled patch needs its mesh ID, exact name and a `[boundary.physical]` table.
+Use `[unlabelled.physical]` for faces without a label. Use `boundary = []` for a mesh without boundary faces.
+
+| Type | Parameters |
+| --- | --- |
+| `SYMMETRY` | None |
+| `SLIP_WALL`, `ADIABATIC_WALL` | Optional `velocity` |
+| `ISOTHERMAL_WALL` | `temperature`, optional `velocity` |
+| `HEAT_FLUX_WALL` | `flux`, optional `velocity` |
+| `VELOCITY_INLET` | `velocity`, plus `temperature` for a thermal model |
+| `TOTAL_CONDITIONS_INLET` | `total_pressure`, `total_temperature`, `direction`, optional `allow_choking` |
+| `SUPERSONIC_INLET`, `FAR_FIELD` | `pressure`, `temperature` and either `velocity` or positive `mach` with `direction` |
+| `SUPERSONIC_OUTLET` | Optional `allow_subsonic` |
+| `PRESSURE_OUTLET` | `pressure`, optional `[boundary.physical.backflow]` |
+
+Use the exact names in the table. The reader checks each key inside the physical condition.
+It ignores other sections, including `scalar.temperature`. To use multiple models, [read the file once](configuration.md#use-the-built-in-decoders).
 
 For numeric-only configs, use `Manager(layout, model, config)` or `configure(config)`, then `finalize()`.
 
@@ -430,15 +440,19 @@ For numeric-only configs, use `Manager(layout, model, config)` or `configure(con
 Any numeric scalar parameter or vector component (including nested `backflow` parameters) can be a CSV path string instead of a number. `allow_choking` and `allow_subsonic` stay booleans. Sampled Mach numbers must all be positive.
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "wall"
+
+[boundary.physical]
 type = "ISOTHERMAL_WALL"
 temperature = "profiles/wall_temperature.csv"
 velocity = [0.0, "profiles/wall_uy.csv", 0.0]
 ```
 
-Each CSV supplies one scalar: header has `value` and 1–3 of `x`, `y`, `z`, with at least two distinct coordinates per active axis forming a full Cartesian grid. Relative paths resolve from rank 0's working directory. Every local face centroid is linearly interpolated and must fall inside the table bounds.
+Each CSV supplies one scalar. Include a `value` column and one to three coordinate columns (`x`, `y`, `z`).
+Provide a complete Cartesian grid with at least two coordinates per active axis.
+Rank 0 opens relative paths from its working directory. The loader interpolates at face centroids, which must lie inside the grid.
 
 ```cpp
 #include <krona/boundary/physical/config.hpp>
@@ -450,14 +464,16 @@ ph::configure_tabulated(boundary, config, host_mesh, comm);
 boundary.finalize();
 ```
 
-Call `configure_tabulated()` on every rank (including ranks with empty local patches) with the host mesh used to build `layout`. The manager owns the sampled buffers; drain earlier kernels before rebinding.
+Call `configure_tabulated()` on every rank (including ranks with empty local patches) with the host mesh used to build `layout`. The manager owns the samples. Wait for previous kernels to finish before rebinding.
 
 ### Compressible external flow
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 4
 name = "up"
+
+[boundary.physical]
 type = "FAR_FIELD"
 pressure = 5585.0
 temperature = 107.14285714
@@ -474,13 +490,15 @@ Each example assumes the outlet's outward normal points along `+x`, so the inwar
 Compressible outlet with reservoir backflow (requires a characteristic policy):
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "outlet"
+
+[boundary.physical]
 type = "PRESSURE_OUTLET"
 pressure = 100000.0          # Static outlet pressure [Pa].
 
-[boundary_condition.backflow]
+[boundary.physical.backflow]
 type = "TOTAL_CONDITIONS_INLET"
 total_pressure = 120000.0    # Backflow total pressure [Pa].
 total_temperature = 330.0    # Backflow total temperature [K].
@@ -491,13 +509,15 @@ allow_choking = false
 Incompressible thermal outlet with directed backflow (omit `temperature` for nonthermal models):
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "outlet"
+
+[boundary.physical]
 type = "PRESSURE_OUTLET"
 pressure = 0.0               # Outlet pressure in solver reference [Pa].
 
-[boundary_condition.backflow]
+[boundary.physical.backflow]
 type = "DIRECTION_TEMPERATURE"
 direction = [-1.0, 0.0, 0.0]
 temperature = 300.0          # Incoming fluid temperature [K].
@@ -506,7 +526,7 @@ temperature = 300.0          # Incoming fluid temperature [K].
 To forbid reverse flow explicitly (also the default when `backflow` is omitted):
 
 ```toml
-[boundary_condition.backflow]
+[boundary.physical.backflow]
 type = "REJECT"
 ```
 

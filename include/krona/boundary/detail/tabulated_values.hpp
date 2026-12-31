@@ -1,5 +1,7 @@
 #pragma once
 
+#include <krona/boundary/detail/config_binding.hpp>
+#include <krona/boundary/parameter.hpp>
 #include <krona/boundary/profiles.hpp>
 #include <krona/execution/utils.hpp>
 #include <krona/io/boundary_config/profile_reader.hpp>
@@ -75,6 +77,35 @@ template<class Real, class Exec, class Convert>
         execution::complete(exec, [&] { Kokkos::deep_copy(exec, values, staging); });
     }
     return TabulatedPatchValues<Real, Space>{values, profile::patch_values(range, values), Real{}, true};
+}
+
+/// @brief Keeps a constant inline or loads one CSV component on all ranks.
+/// @tparam Real Arithmetic type used on the device.
+/// @tparam Exec Execution space that owns the samples.
+/// @tparam Check Extra checks on the converted value, such as a positive Mach number.
+/// @param input Constant or profile path.
+/// @param range Local faces in this patch.
+/// @param host Mesh supplying the face centroids.
+/// @param comm Mesh communicator.
+/// @param exec Execution instance for transfers.
+/// @param check Called for each constant or local sample before use.
+/// @return A provider that owns any sampled values.
+template<class Real, class Exec, class Check>
+[[nodiscard]] auto bind_parameter(const Parameter<std::double_t>& input, PatchRange range,
+                                  const mesh::host::MeshPart& host, mpi::CommView comm,
+                                  const Exec& exec, Check check) {
+    const auto convert = [&](std::double_t value) {
+        const Real result = checked_parameter<Real>(value, "Boundary");
+        check(result);
+        return result;
+    };
+    if (const auto* number = std::get_if<std::double_t>(&input)) {
+        TabulatedPatchValues<Real, typename Exec::memory_space> result;
+        result.constant = convert(*number);
+        return result;
+    }
+    const auto& path = std::get<std::filesystem::path>(input);
+    return load_patch_values<Real>(path, range, host, comm, exec, convert);
 }
 
 } // namespace krona::boundary::detail

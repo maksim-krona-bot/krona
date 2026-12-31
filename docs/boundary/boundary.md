@@ -16,7 +16,7 @@ of the mapping. It has no patch array or per-face storage of its own.
 | `krona::boundary_physical_ops` | Physical manager, flow models and typed conditions |
 | `krona::boundary_physical` | Physical manager with TOML and CSV configuration support |
 
-In both boundary modules, `configuration.hpp` defines the patch data and `config.hpp` declares the TOML readers. Applications that call `read_config` or `parse_config` include the latter explicitly. The operator targets work with in-memory patch data.
+In both boundary modules, `configuration.hpp` defines the patch data and `config.hpp` declares the TOML readers. Include `config.hpp` to call `read_config`, `parse_config` or [`decode_config` on a shared document](configuration.md#use-the-built-in-decoders). The operator targets work with in-memory patch data.
 
 ## Derive temperature from interface data
 

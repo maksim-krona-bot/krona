@@ -69,7 +69,7 @@ public:
     template<class Resolver>
     void configure(const Configuration& config, Resolver&& resolver) {
         this->configure_patches(config, [&](const ConditionConfig& spec, PatchRange range, const auto& assign) {
-            if (const auto* value = std::get_if<double>(&spec.parameter)) {
+            if (const auto* value = std::get_if<std::double_t>(&spec.parameter)) {
                 const Real parameter = boundary::detail::checked_parameter<Real>(*value, "Scalar boundary");
                 detail::bind_parameter<Real>(spec.kind, parameter, assign);
             } else {

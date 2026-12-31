@@ -1,0 +1,20 @@
+# =============================================================================
+# Sphere Inside a Cubic Box (6-block O-grid for external flow past a sphere)
+# =============================================================================
+
+[mesh]
+name = "SphereInBox"
+scale = 1.0
+
+[[primitives]]
+name = "sphere_ext"
+type = "spherical_shell"
+center = [0.0, 0.0, 0.0]
+inner_radius = 0.5
+outer_size = [4.0, 4.0, 4.0]
+cells_core = 8
+cells_radial = 10
+radial_grading_type = "geometric"
+radial_grading = 3.5   # fine boundary layer near sphere, coarser toward box
+inner_patch = "sphere"
+outer_patch = "farfield"

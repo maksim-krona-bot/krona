@@ -16,6 +16,8 @@ namespace krona::apps::mesh_generator {
 namespace {
 
 /// @brief Replicates rank-zero CLI settings using the common string broadcast.
+/// @param options Rank-zero parsed options updated in place on non-master ranks.
+/// @param comm Live MPI communicator spanning all participating ranks.
 void broadcast_options(Options &options, krona::mpi::CommView comm) {
     int verbosity = static_cast<int>(options.verbosity);
     krona::mpi::broadcast(comm, verbosity);
@@ -24,7 +26,9 @@ void broadcast_options(Options &options, krona::mpi::CommView comm) {
     options.verbosity = static_cast<Verbosity>(verbosity);
 }
 
-/// @brief Prints mesh sizes and configuration metadata on rank zero.
+/// @brief Prints mesh sizes, curved-entity counts, and configuration metadata on rank zero.
+/// @param config Decoded 3D generator configuration.
+/// @param topo Built macro-block topology.
 void print_summary(const krona::mesh::generation::GeneratorConfig &config,
                    const krona::mesh::generation::MacroTopology &topo) {
     std::size_t macro_faces = 0;
@@ -36,15 +40,19 @@ void print_summary(const krona::mesh::generation::GeneratorConfig &config,
                  "  Scaling Factor:    %g\n"
                  "  Macro Vertices:    %zu\n"
                  "  Macro Blocks:      %zu\n"
+                 "  Curved Edges:      %zu\n"
+                 "  Face Surfaces:     %zu\n"
                  "  Boundary Patches:  %zu\n"
                  "  Total Hex Cells:   %llu\n"
                  "  Macro Bnd Faces:   %zu\n",
                  config.name.c_str(), config.scale, config.vertices.size(), config.blocks.size(),
-                 topo.boundary_patches().size(), static_cast<unsigned long long>(topo.total_cells()),
-                 macro_faces);
+                 config.edges.size(), config.faces.size(), topo.boundary_patches().size(),
+                 static_cast<unsigned long long>(topo.total_cells()), macro_faces);
 }
 
 /// @brief Prints each block's grading and each patch's macro-face count.
+/// @param config Decoded 3D generator configuration.
+/// @param topo Built macro-block topology.
 void print_details(const krona::mesh::generation::GeneratorConfig &config,
                    const krona::mesh::generation::MacroTopology &topo) {
     std::fputs("\n === Blocks Breakdown ===\n", stdout);
@@ -65,7 +73,10 @@ void print_details(const krona::mesh::generation::GeneratorConfig &config,
         std::fprintf(stdout, "  Patch '%s': %zu macro-faces\n", patch.name.c_str(), patch.faces.size());
 }
 
-/// @brief Reads the mesh, builds shared topology and writes CGNS collectively.
+/// @brief Reads the mesh, builds shared topology, and writes CGNS collectively.
+/// @param options Broadcast CLI options identical on all ranks.
+/// @param comm Live MPI communicator spanning all participating ranks.
+/// @return `EXIT_SUCCESS` on completion.
 [[nodiscard]] int run_generator(const Options &options, krona::mpi::CommView comm) {
     if (comm.rank() == 0 && options.verbosity > Verbosity::quiet)
         std::fprintf(stderr, "KRONA mesh generator: input=%s output=%s ranks=%d verbosity=%d\n",

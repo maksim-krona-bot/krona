@@ -1,0 +1,102 @@
+# =============================================================================
+# Quarter Annular Pipe (manual 3D [[edges]] arcs + [[faces]] cylinder surfaces)
+# =============================================================================
+#
+#  XY cross-section (extruded along +z from z = 0.0 to z = 2.0):
+#
+#   (3) r = 0.5
+#    | \
+#    |   (2) r = 1.0
+#    |   |
+#    |   |   (quarter circle centered at origin)
+#    |   |
+#   (0)-(1)  y = 0.0
+#   0.5 1.0
+# =============================================================================
+
+[mesh]
+name = "QuarterPipe"
+scale = 1.0
+
+vertices = [
+  [0.5, 0.0, 0.0], # 0: inner start (z = 0)
+  [1.0, 0.0, 0.0], # 1: outer start (z = 0)
+  [0.0, 1.0, 0.0], # 2: outer end   (z = 0)
+  [0.0, 0.5, 0.0], # 3: inner end   (z = 0)
+  [0.5, 0.0, 2.0], # 4: inner start (z = 2)
+  [1.0, 0.0, 2.0], # 5: outer start (z = 2)
+  [0.0, 1.0, 2.0], # 6: outer end   (z = 2)
+  [0.0, 0.5, 2.0], # 7: inner end   (z = 2)
+]
+
+[[blocks]]
+name = "quarter_pipe"
+vertices = [0, 1, 2, 3, 4, 5, 6, 7]
+cells = [10, 16, 20]
+grading_type = ["tanh_both", "uniform", "uniform"]
+grading = [2.0, 1.0, 1.0]
+
+# Circular arcs on z = 0 cap.
+[[edges]]
+vertices = [0, 3]
+type = "arc"
+center = [0.0, 0.0, 0.0]
+normal = [0.0, 0.0, 1.0]
+
+[[edges]]
+vertices = [1, 2]
+type = "arc"
+center = [0.0, 0.0, 0.0]
+normal = [0.0, 0.0, 1.0]
+
+# Circular arcs on z = 2 cap.
+[[edges]]
+vertices = [4, 7]
+type = "arc"
+center = [0.0, 0.0, 2.0]
+normal = [0.0, 0.0, 1.0]
+
+[[edges]]
+vertices = [5, 6]
+type = "arc"
+center = [0.0, 0.0, 2.0]
+normal = [0.0, 0.0, 1.0]
+
+# Exact cylindrical surface projections for inner and outer curved walls.
+[[faces]]
+vertices = [0, 3, 7, 4]
+type = "cylinder"
+origin = [0.0, 0.0, 0.0]
+axis = [0.0, 0.0, 1.0]
+radius = 0.5
+
+[[faces]]
+vertices = [1, 2, 6, 5]
+type = "cylinder"
+origin = [0.0, 0.0, 0.0]
+axis = [0.0, 0.0, 1.0]
+radius = 1.0
+
+[[boundaries]]
+name = "inlet"
+faces = [[0, 3, 2, 1]]
+
+[[boundaries]]
+name = "outlet"
+faces = [[4, 5, 6, 7]]
+
+[[boundaries]]
+name = "inner_wall"
+faces = [[0, 3, 7, 4]]
+
+[[boundaries]]
+name = "outer_wall"
+faces = [[1, 2, 6, 5]]
+
+[[boundaries]]
+name = "sym_y0"
+faces = [[0, 1, 5, 4]]
+
+[[boundaries]]
+name = "sym_x0"
+faces = [[2, 3, 7, 6]]

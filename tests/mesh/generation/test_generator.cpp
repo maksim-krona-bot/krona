@@ -1,8 +1,11 @@
 #include <harness/host_runner.hpp>
 
 #include <krona/mesh/generation/config.hpp>
+#include <krona/mesh/generation/curve.hpp>
 #include <krona/mesh/generation/grading.hpp>
 #include <krona/mesh/generation/hex.hpp>
+#include <krona/mesh/generation/primitives.hpp>
+#include <krona/mesh/generation/sweep.hpp>
 #include <krona/mesh/generation/topology.hpp>
 #include <krona/mesh/generation/writer.hpp>
 #include <krona/mpi/collectives.hpp>
@@ -131,7 +134,403 @@ void test_topology(mpi::CommView comm) {
     check_queries(config, topo);
 }
 
-/// @brief Checks spacing formulas, reversal and a large-vector norm.
+/// @brief Verifies that every generated cell has positive corner Jacobians and matches outward winding.
+/// @param config Generator configuration matching `topo`.
+/// @param topo Built macro-block topology under test.
+void check_positive_cells(const gen::GeneratorConfig &config, const gen::MacroTopology &topo) {
+    for (std::uint64_t cell = 0; cell < topo.total_cells(); ++cell) {
+        const auto ids = topo.get_cell_nodes(cell);
+        std::array<gen::Vec3, 8> p{};
+        for (std::size_t c = 0; c < 8; ++c)
+            p[c] = topo.evaluate_node_coord(ids[c], config);
+        // Check trilinear cell Jacobian at the cell center.
+        check(gen::TFI::positive_jacobian(p, 0.5, 0.5, 0.5), "Generated HEXA_8 cell is inverted");
+        // Also check all 8 corners.
+        for (double u : {0.0, 1.0})
+            for (double v : {0.0, 1.0})
+                for (double w : {0.0, 1.0})
+                    check(gen::TFI::positive_jacobian(p, u, v, w), "Generated HEXA_8 corner is inverted");
+    }
+}
+
+/// @brief Checks curved edge evaluators (arc-length, 3-point arc, center arc, polyline, spline).
+void test_curves(mpi::CommView) {
+    const double pi = std::acos(-1.0);
+    // 3-point semicircular arc in the XY plane.
+    gen::EdgeCurve arc3;
+    arc3.vertices = {0, 1};
+    arc3.type = gen::CurveType::ARC;
+    arc3.point = gen::Vec3{0.0, 1.0, 0.0};
+    const auto c3 = gen::CompiledCurve::compile(arc3, {1.0, 0.0, 0.0}, {-1.0, 0.0, 0.0});
+    for (int i = 0; i <= 10; ++i) {
+        const double t = static_cast<double>(i) / 10.0;
+        const auto p = c3.evaluate(t);
+        near(p.norm(), 1.0, 1e-12, "3-point arc deviates from unit circle");
+        near(p.x, std::cos(pi * t), 1e-12, "3-point arc angle parameterization mismatch");
+        near(p.y, std::sin(pi * t), 1e-12, "3-point arc angle parameterization mismatch");
+        const auto pr = c3.evaluate(1.0 - t, true);
+        near(pr.x, p.x, 1e-14, "Reversed curve evaluation mismatch");
+        near(pr.y, p.y, 1e-14, "Reversed curve evaluation mismatch");
+    }
+
+    // Center-defined 180-degree arc with explicit normal.
+    gen::EdgeCurve arcc;
+    arcc.vertices = {0, 1};
+    arcc.type = gen::CurveType::ARC;
+    arcc.center = gen::Vec3{0.0, 0.0, 0.0};
+    arcc.normal = gen::Vec3{0.0, 0.0, 1.0};
+    const auto cc = gen::CompiledCurve::compile(arcc, {2.0, 0.0, 0.0}, {-2.0, 0.0, 0.0});
+    near(cc.evaluate(0.5).y, 2.0, 1e-12, "Center 180-deg arc midpoint mismatch");
+
+    // Arc-length parameterized polyline (L-shape: total length 3, t=1/3 hits corner).
+    gen::EdgeCurve poly;
+    poly.vertices = {0, 1};
+    poly.type = gen::CurveType::POLYLINE;
+    poly.points = {{1.0, 0.0, 0.0}};
+    const auto cp = gen::CompiledCurve::compile(poly, {0.0, 0.0, 0.0}, {1.0, 2.0, 0.0});
+    near(cp.evaluate(1.0 / 3.0).x, 1.0, 1e-12, "Polyline arc-length corner x mismatch");
+    near(cp.evaluate(1.0 / 3.0).y, 0.0, 1e-12, "Polyline arc-length corner y mismatch");
+    near(cp.evaluate(2.0 / 3.0).y, 1.0, 1e-12, "Polyline arc-length midpoint mismatch");
+
+    // Natural cubic spline passing through all knots smoothly.
+    gen::EdgeCurve spl;
+    spl.vertices = {0, 1};
+    spl.type = gen::CurveType::SPLINE;
+    spl.points = {{1.0, 0.5, 0.0}, {2.0, 0.2, 0.0}, {3.0, 0.8, 0.0}};
+    const auto cs = gen::CompiledCurve::compile(spl, {0.0, 0.0, 0.0}, {4.0, 0.0, 0.0});
+    near(cs.evaluate(0.0).x, 0.0, 1e-14, "Spline start mismatch");
+    near(cs.evaluate(1.0).x, 4.0, 1e-14, "Spline end mismatch");
+    // Sample arc-length uniformity across segments.
+    double min_ds = 1e9, max_ds = 0.0;
+    auto prev = cs.evaluate(0.0);
+    for (int i = 1; i <= 20; ++i) {
+        const auto cur = cs.evaluate(static_cast<double>(i) / 20.0);
+        const double ds = (cur - prev).norm();
+        min_ds = std::min(min_ds, ds);
+        max_ds = std::max(max_ds, ds);
+        prev = cur;
+    }
+    check(max_ds / min_ds < 1.02, "Spline is not arc-length parameterized");
+}
+
+/// @brief Checks built-in O-grid primitives (cylinder, frustum, annulus, box-cylinder, sphere, shells).
+/// @param comm Communicator shared across all ranks.
+void test_primitives(mpi::CommView comm) {
+    gen::MacroTopology topo;
+
+    // 1. Solid cylinder (5-block O-grid) with radial wall clustering.
+    {
+        gen::PrimitiveSpec spec;
+        spec.name = "cyl";
+        spec.type = gen::PrimitiveType::CYLINDER;
+        spec.origin = {0.0, 0.0, 0.0};
+        spec.axis = {1.0, 0.0, 0.0};
+        spec.length = 2.0;
+        spec.radius = 0.5;
+        spec.cells_core = 3;
+        spec.cells_radial = 3;
+        spec.cells_axial = 2;
+        spec.radial_grading_type = gen::GradingType::GEOMETRIC;
+        spec.radial_grading = 0.5;
+        const auto cfg = gen::build_primitives("Cylinder", 1.0, {spec});
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{(3 * 3 + 4 * 3 * 3) * 2}, "Cylinder cell count");
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+    }
+
+    // 2. Tapered cone frustum.
+    {
+        gen::PrimitiveSpec spec;
+        spec.name = "cone";
+        spec.type = gen::PrimitiveType::CYLINDER;
+        spec.axis = {0.0, 1.0, 0.0};
+        spec.length = 3.0;
+        spec.radius_start = 1.0;
+        spec.radius_end = 0.5;
+        spec.cells_core = 2;
+        spec.cells_radial = 2;
+        spec.cells_axial = 3;
+        const auto cfg = gen::build_primitives("Cone", 1.0, {spec});
+        topo.build(cfg, comm);
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+    }
+
+    // 3. Hollow annulus pipe.
+    {
+        gen::PrimitiveSpec spec;
+        spec.name = "pipe";
+        spec.type = gen::PrimitiveType::ANNULUS;
+        spec.length = 1.5;
+        spec.inner_radius = 0.4;
+        spec.outer_radius = 1.0;
+        spec.cells_core = 3;
+        spec.cells_radial = 2;
+        spec.cells_axial = 2;
+        const auto cfg = gen::build_primitives("Annulus", 1.0, {spec});
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{4 * 3 * 2 * 2}, "Annulus cell count");
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+    }
+
+    // 4. Cylinder inside a rectangular box (flow past a cylinder).
+    {
+        gen::PrimitiveSpec spec;
+        spec.name = "cyl_box";
+        spec.type = gen::PrimitiveType::ANNULUS;
+        spec.length = 0.5;
+        spec.inner_radius = 0.5;
+        spec.outer_rect = std::array<double, 2>{6.0, 4.0};
+        spec.cells_core = 4;
+        spec.cells_radial = 3;
+        spec.cells_axial = 1;
+        const auto cfg = gen::build_primitives("CylinderInBox", 1.0, {spec});
+        topo.build(cfg, comm);
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+    }
+
+    // 5. Solid sphere (7-block O-grid): verify exact radius on outer wall nodes.
+    {
+        gen::PrimitiveSpec spec;
+        spec.name = "sph";
+        spec.type = gen::PrimitiveType::SPHERE;
+        spec.origin = {1.0, -2.0, 3.0};
+        spec.radius = 2.0;
+        spec.cells_core = 3;
+        spec.cells_radial = 2;
+        const auto cfg = gen::build_primitives("Sphere", 1.0, {spec});
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{3 * 3 * 3 + 6 * 3 * 3 * 2}, "Sphere cell count");
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+        for (std::size_t b = 1; b < cfg.blocks.size(); ++b) {
+            for (std::size_t i = 0; i <= 3; ++i) {
+                for (std::size_t j = 0; j <= 3; ++j) {
+                    const auto id = topo.get_node_id(b, i, j, 2);
+                    const auto p = topo.evaluate_node_coord(id, cfg);
+                    near((p - spec.origin).norm(), 2.0, 1e-12, "Sphere outer node deviates from radius");
+                }
+            }
+        }
+    }
+
+    // 6. Spherical shell and sphere-in-box.
+    {
+        gen::PrimitiveSpec shell;
+        shell.name = "shell";
+        shell.type = gen::PrimitiveType::SPHERICAL_SHELL;
+        shell.inner_radius = 0.5;
+        shell.outer_radius = 1.5;
+        shell.cells_core = 2;
+        shell.cells_radial = 2;
+        const auto cfg_s = gen::build_primitives("Shell", 1.0, {shell});
+        topo.build(cfg_s, comm);
+        equal(topo.total_cells(), std::uint64_t{6 * 2 * 2 * 2}, "Spherical shell cell count");
+        check_queries(cfg_s, topo);
+        check_positive_cells(cfg_s, topo);
+
+        gen::PrimitiveSpec box;
+        box.name = "sbox";
+        box.type = gen::PrimitiveType::SPHERICAL_SHELL;
+        box.inner_radius = 0.5;
+        box.outer_box = std::array<double, 3>{4.0, 3.0, 5.0};
+        box.cells_core = 3;
+        box.cells_radial = 2;
+        const auto cfg_b = gen::build_primitives("SphereInBox", 1.0, {box});
+        topo.build(cfg_b, comm);
+        check_queries(cfg_b, topo);
+        check_positive_cells(cfg_b, topo);
+    }
+}
+
+/// @brief Checks 2D extrusion and 360-degree revolution with a curved spline nozzle wall.
+/// @param comm Communicator shared across all ranks.
+void test_sweep(mpi::CommView comm) {
+    gen::MacroTopology topo;
+
+    // 1. Extrude a 2D quad with a spline upper edge; merge start/end caps into "symmetry".
+    {
+        gen::Profile2D profile;
+        profile.name = "ExtrudedBump";
+        profile.vertices = {{0.0, 0.0, 0.0}, {2.0, 0.0, 0.0}, {2.0, 1.0, 0.0}, {0.0, 1.0, 0.0}};
+        gen::QuadBlock2D qb;
+        qb.name = "duct";
+        qb.vertices = {0, 1, 2, 3};
+        qb.cells = {4, 3};
+        profile.blocks.push_back(qb);
+        gen::EdgeCurve top;
+        top.vertices = {3, 2};
+        top.type = gen::CurveType::SPLINE;
+        top.points = {{0.5, 1.05, 0.0}, {1.0, 1.2, 0.0}, {1.5, 1.05, 0.0}};
+        profile.edges.push_back(top);
+        profile.boundaries = {{"inlet", {{3, 0}}}, {"outlet", {{1, 2}}}};
+
+        gen::ExtrudeOptions opts;
+        opts.vector = {0.0, 0.0, 0.25};
+        opts.cells = 2;
+        opts.start_patch = "symmetry";
+        opts.end_patch = "symmetry";
+        const auto cfg = gen::extrude_2d(profile, opts);
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{4 * 3 * 2}, "Extruded cell count");
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+        // Merged symmetry cap + inlet + outlet + automatic top/bottom walls.
+        check(topo.boundary_patches().size() == 4, "Expected merged symmetry + 2 explicit + automatic patch");
+    }
+
+    // 2. Full 360-degree revolved converging-diverging nozzle (exact curved meridian + 4 sectors).
+    {
+        gen::Profile2D nozzle;
+        nozzle.name = "BellNozzle";
+        // Meridian in XY plane revolved around X axis; all radii strictly positive.
+        nozzle.vertices = {{0.0, 0.5, 0.0}, {3.0, 0.5, 0.0}, {3.0, 1.0, 0.0}, {0.0, 1.0, 0.0}};
+        gen::QuadBlock2D qb;
+        qb.name = "nozzle";
+        qb.vertices = {0, 1, 2, 3};
+        qb.cells = {6, 2};
+        nozzle.blocks.push_back(qb);
+        gen::EdgeCurve wall;
+        wall.vertices = {3, 2};
+        wall.type = gen::CurveType::SPLINE;
+        wall.points = {{1.0, 0.85, 0.0}, {1.5, 0.75, 0.0}, {2.0, 0.9, 0.0}};
+        nozzle.edges.push_back(wall);
+        nozzle.boundaries = {
+            {"inlet", {{3, 0}}}, {"outlet", {{1, 2}}}, {"inner", {{0, 1}}}, {"outer", {{3, 2}}}};
+
+        gen::RevolveOptions opts;
+        opts.origin = {0.0, 0.0, 0.0};
+        opts.axis = {1.0, 0.0, 0.0};
+        opts.angle_deg = 360.0;
+        opts.cells = 16;
+        const auto cfg = gen::revolve_2d(nozzle, opts);
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{6 * 2 * 16}, "Revolved 360 nozzle cell count");
+        equal(topo.boundary_patches().size(), std::size_t{4}, "Closed 360 nozzle has no caps or auto patch");
+        check_queries(cfg, topo);
+        check_positive_cells(cfg, topo);
+        // Verify exact radius of every inner-wall node (r == 0.5).
+        for (std::size_t sec = 0; sec < 4; ++sec) {
+            for (std::size_t i = 0; i <= 6; ++i) {
+                for (std::size_t k = 0; k <= 4; ++k) {
+                    const auto p = topo.evaluate_node_coord(topo.get_node_id(sec, i, 0, k), cfg);
+                    near(std::hypot(p.y, p.z), 0.5, 1e-12, "Revolved inner wall radius mismatch");
+                }
+            }
+        }
+
+        // Also test a partial 180-degree negative sweep around -X (same right-handed +Z direction).
+        gen::RevolveOptions neg_opts;
+        neg_opts.origin = {0.0, 0.0, 0.0};
+        neg_opts.axis = {-1.0, 0.0, 0.0};
+        neg_opts.angle_deg = -180.0;
+        neg_opts.cells = 8;
+        const auto neg_cfg = gen::revolve_2d(nozzle, neg_opts);
+        topo.build(neg_cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{6 * 2 * 8}, "Partial negative revolve cell count");
+        equal(topo.boundary_patches().size(), std::size_t{6}, "Partial revolve has 4 side + 2 cap patches");
+        check_positive_cells(neg_cfg, topo);
+
+        // Single-sector 45-degree wedge with nonuniform circumferential grading.
+        gen::RevolveOptions wedge_opts;
+        wedge_opts.origin = {0.0, 0.0, 0.0};
+        wedge_opts.axis = {1.0, 0.0, 0.0};
+        wedge_opts.angle_deg = 45.0;
+        wedge_opts.cells = 4;
+        wedge_opts.grading_type = gen::GradingType::GEOMETRIC;
+        wedge_opts.grading = 2.0;
+        const auto wedge_cfg = gen::revolve_2d(nozzle, wedge_opts);
+        topo.build(wedge_cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{6 * 2 * 4}, "Graded wedge revolve cell count");
+        check_positive_cells(wedge_cfg, topo);
+    }
+}
+
+/// @brief Checks TOML decoding for `[[primitives]]`, `[extrude]`, and `[revolve]` with curved edges.
+/// @param comm Communicator shared across all ranks.
+void test_curved_toml(mpi::CommView comm) {
+    // 1. [[primitives]] sphere with scale = 0.5.
+    {
+        const std::string path = "sphere-toml.toml";
+        if (comm.rank() == 0) {
+            std::ofstream out(path);
+            out << "[mesh]\nname = \"TomlSphere\"\nscale = 0.5\n"
+                << "[[primitives]]\ntype = \"sphere\"\ncenter = [0.0, 0.0, 0.0]\n"
+                << "radius = 2.0\ncells_core = 2\ncells_radial = 2\nwall_patch = \"surface\"\n";
+            check(static_cast<bool>(out), "Cannot write sphere TOML");
+        }
+        mpi::barrier(comm);
+        const auto cfg = gen::parse_generator_config(path, comm);
+        gen::MacroTopology topo;
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{2 * 2 * 2 + 6 * 2 * 2 * 2}, "TOML sphere cell count");
+        check(topo.boundary_patches().size() == 1 && topo.boundary_patches()[0].name == "surface",
+              "TOML sphere patch name mismatch");
+        const auto p = topo.evaluate_node_coord(topo.get_node_id(1, 0, 0, 2), cfg);
+        near(p.norm(), 1.0, 1e-12, "TOML sphere scaling mismatch");
+        mpi::barrier(comm);
+        if (comm.rank() == 0)
+            std::remove(path.c_str());
+    }
+
+    // 2. [extrude] 2D vertices with a curved arc edge.
+    {
+        const std::string path = "extrude-toml.toml";
+        if (comm.rank() == 0) {
+            std::ofstream out(path);
+            out << "[mesh]\nname = \"TomlExtrude\"\nscale = 1.0\n"
+                << "vertices = [[0, 0], [2, 0], [2, 1], [0, 1]]\n"
+                << "[[blocks]]\nvertices = [0, 1, 2, 3]\ncells = [4, 2]\n"
+                << "[[edges]]\nvertices = [3, 2]\ntype = \"arc\"\npoint = [1.0, 1.3]\n"
+                << "[[boundaries]]\nname = \"inlet\"\nedges = [[3, 0]]\n"
+                << "[extrude]\nvector = [0, 0, 0.2]\ncells = 1\n"
+                << "start_patch = \"sym\"\nend_patch = \"sym\"\n";
+            check(static_cast<bool>(out), "Cannot write extrude TOML");
+        }
+        mpi::barrier(comm);
+        const auto cfg = gen::parse_generator_config(path, comm);
+        gen::MacroTopology topo;
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{8}, "TOML extrude cell count");
+        check_positive_cells(cfg, topo);
+        mpi::barrier(comm);
+        if (comm.rank() == 0)
+            std::remove(path.c_str());
+    }
+
+    // 3. [revolve] 360-degree curved spline nozzle.
+    {
+        const std::string path = "revolve-toml.toml";
+        if (comm.rank() == 0) {
+            std::ofstream out(path);
+            out << "[mesh]\nname = \"TomlRevolve\"\nscale = 1.0\n"
+                << "vertices = [[0, 0.5], [2, 0.5], [2, 1.0], [0, 1.0]]\n"
+                << "[[blocks]]\nvertices = [0, 1, 2, 3]\ncells = [4, 2]\n"
+                << "[[edges]]\nvertices = [2, 3]\ntype = \"spline\"\npoints = [[1.0, 0.75]]\n"
+                << "[[boundaries]]\nname = \"inlet\"\nedges = [[3, 0]]\n"
+                << "[[boundaries]]\nname = \"outlet\"\nedges = [[1, 2]]\n"
+                << "[[boundaries]]\nname = \"inner\"\nedges = [[0, 1]]\n"
+                << "[[boundaries]]\nname = \"outer\"\nedges = [[3, 2]]\n"
+                << "[revolve]\norigin = [0, 0, 0]\naxis = [1, 0, 0]\nangle_deg = 360.0\ncells = 12\n";
+            check(static_cast<bool>(out), "Cannot write revolve TOML");
+        }
+        mpi::barrier(comm);
+        const auto cfg = gen::parse_generator_config(path, comm);
+        gen::MacroTopology topo;
+        topo.build(cfg, comm);
+        equal(topo.total_cells(), std::uint64_t{4 * 2 * 12}, "TOML revolve cell count");
+        equal(topo.boundary_patches().size(), std::size_t{4}, "TOML revolve closed patches");
+        check_positive_cells(cfg, topo);
+        mpi::barrier(comm);
+        if (comm.rank() == 0)
+            std::remove(path.c_str());
+    }
+}
+
+/// @brief Checks spacing formulas, PR #124 grading additions, reversal, and a large-vector norm.
 void test_grading(mpi::CommView) {
     const auto geometric = gen::Grading::compute_distribution(4, gen::GradingType::GEOMETRIC, 8);
     near(geometric[1], 1.0 / 15.0, 2e-13, "Generator coordinate or distribution mismatch");
@@ -150,6 +549,21 @@ void test_grading(mpi::CommView) {
     const auto end = gen::Grading::compute_distribution(9, gen::GradingType::TANH_END, 2);
     for (std::size_t i = 0; i < start.size(); ++i)
         near(start[i], 1 - end[start.size() - 1 - i], 2e-13, "Generator coordinate or distribution mismatch");
+    // PR #124 grading types: shifted tanh, sinh, cosine.
+    const auto shifted_s = gen::Grading::compute_distribution(9, gen::GradingType::TANH_SHIFTED_START, 2, 1);
+    const auto shifted_e = gen::Grading::compute_distribution(9, gen::GradingType::TANH_SHIFTED_END, 2, 1);
+    for (std::size_t i = 0; i < start.size(); ++i) {
+        near(shifted_s[i], start[i], 2e-13, "Shifted tanh with shift=1 must match tanh_start");
+        near(shifted_e[i], end[i], 2e-13, "Shifted tanh end with shift=1 must match tanh_end");
+    }
+    const auto sinh_s = gen::Grading::compute_distribution(9, gen::GradingType::SINH_START, 2);
+    const auto sinh_e = gen::Grading::compute_distribution(9, gen::GradingType::SINH_END, 2);
+    const auto cos_d = gen::Grading::compute_distribution(9, gen::GradingType::COSINE, 0.75);
+    for (std::size_t i = 0; i < sinh_s.size(); ++i)
+        near(sinh_s[i], 1 - sinh_e[sinh_e.size() - 1 - i], 2e-13, "Sinh start/end symmetry mismatch");
+    check(cos_d.front() == 0 && cos_d.back() == 1, "Cosine grading endpoints are not exact");
+    check(std::adjacent_find(cos_d.begin(), cos_d.end(), std::greater_equal<double>{}) == cos_d.end(),
+          "Cosine grading is not strictly increasing");
     check(std::isfinite(gen::Vec3{1e300, 1e300, 1e300}.norm()), "Vector norm overflowed unnecessarily");
 }
 
@@ -311,6 +725,27 @@ void write_and_verify(gen::GeneratorConfig config, mpi::CommView comm) {
 /// @param comm Communicator shared across all ranks.
 void test_write(mpi::CommView comm) {
     write_and_verify(rotated_channel(), comm);
+}
+
+/// @brief Writes and reads back a curved sphere CGNS mesh across multiple ranks.
+/// @param comm Communicator shared across all ranks.
+void test_write_curved(mpi::CommView comm) {
+    gen::PrimitiveSpec spec;
+    spec.name = "sph";
+    spec.type = gen::PrimitiveType::SPHERE;
+    spec.radius = 1.0;
+    spec.cells_core = 2;
+    spec.cells_radial = 2;
+    const auto cfg = gen::build_primitives("SphereWrite", 1.0, {spec});
+    gen::MacroTopology topo;
+    topo.build(cfg, comm);
+    const std::string path = "sphere-test.cgns";
+    gen::write(path, cfg, topo, comm);
+    mpi::barrier(comm);
+    verify_file(path, cfg, topo);
+    mpi::barrier(comm);
+    if (comm.rank() == 0)
+        std::remove(path.c_str());
 }
 
 /// @brief Writes one volume cell and one-quad patches across several ranks.
@@ -523,6 +958,32 @@ void reject_parse_coordinates(mpi::CommView comm) {
     expect_parse_rejected(text, comm);
 }
 
+/// @brief Rejects a sphere face surface whose straight edge leaves the sphere.
+/// @param comm Communicator shared across all ranks.
+void reject_surface_edge_mismatch(mpi::CommView comm) {
+    auto config = cube();
+    gen::FaceSurface bad;
+    bad.vertices = {0, 1, 2, 3};
+    bad.type = gen::SurfaceType::SPHERE;
+    bad.origin = {0.5, 0.5, 0.5};
+    bad.radius = std::sqrt(0.75);
+    config.faces.push_back(bad);
+    expect_rejected(config, comm);
+}
+
+/// @brief Rejects revolving a 2D vertex that sits on the axis of revolution.
+void reject_revolve_on_axis(mpi::CommView) {
+    gen::Profile2D profile;
+    profile.vertices = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {1.0, 1.0, 0.0}, {0.0, 1.0, 0.0}};
+    profile.blocks.push_back({"b", {0, 1, 2, 3}, {2, 2}, {}, {1.0, 1.0}, {1.0, 1.0}});
+    gen::RevolveOptions opts;
+    opts.axis = {1.0, 0.0, 0.0};
+    opts.angle_deg = 90.0;
+    opts.cells = 4;
+    (void)gen::revolve_2d(profile, opts);
+    check(false, "Revolve vertex on axis was unexpectedly accepted");
+}
+
 } // namespace
 
 /// @brief Registers generator cases with the shared host-only MPI runner.
@@ -533,8 +994,13 @@ int main(int argc, char **argv) {
     constexpr std::array cases{
         Case{"topology", test_topology},
         Case{"grading", test_grading},
+        Case{"curves", test_curves},
+        Case{"primitives", test_primitives},
+        Case{"sweep", test_sweep},
+        Case{"curved_toml", test_curved_toml},
         Case{"config", test_config},
         Case{"write", test_write},
+        Case{"write_curved", test_write_curved},
         Case{"write_empty", test_write_empty},
         Case{"zero_cells", reject_zero_cells},
         Case{"bad_vertex", reject_bad_vertex},
@@ -556,6 +1022,8 @@ int main(int argc, char **argv) {
         Case{"parse_nonfinite", reject_parse_nonfinite},
         Case{"parse_array", reject_parse_array},
         Case{"parse_coordinates", reject_parse_coordinates},
+        Case{"surface_edge_mismatch", reject_surface_edge_mismatch},
+        Case{"revolve_on_axis", reject_revolve_on_axis},
     };
     return krona::test::host::run(argc, argv, "mesh.generator", cases);
 }

@@ -1,0 +1,25 @@
+# =============================================================================
+# Tapered Cone Frustum (5-block O-grid with linear radius variation)
+# =============================================================================
+
+[mesh]
+name = "ConeFrustum"
+scale = 1.0
+
+[[primitives]]
+name = "frustum"
+type = "cylinder"
+origin = [0.0, 0.0, 0.0]
+axis = [1.0, 0.0, 0.0]
+length = 2.5
+radius_start = 1.0
+radius_end = 0.4
+core_fraction = 0.5
+cells_core = 8
+cells_radial = 8
+cells_axial = 24
+radial_grading_type = "geometric"
+radial_grading = 0.5
+start_patch = "inlet"
+end_patch = "outlet"
+wall_patch = "wall"

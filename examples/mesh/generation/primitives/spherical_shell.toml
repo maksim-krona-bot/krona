@@ -1,0 +1,20 @@
+# =============================================================================
+# Concentric Spherical Shell (6-block cubed-sphere shell)
+# =============================================================================
+
+[mesh]
+name = "SphericalShell"
+scale = 1.0
+
+[[primitives]]
+name = "shell"
+type = "spherical_shell"
+center = [0.0, 0.0, 0.0]
+inner_radius = 0.5
+outer_radius = 1.5
+cells_core = 8
+cells_radial = 10
+radial_grading_type = "tanh_both"
+radial_grading = 2.0
+inner_patch = "inner_sphere"
+outer_patch = "outer_sphere"

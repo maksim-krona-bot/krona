@@ -8,29 +8,29 @@
 
 namespace krona::mesh::generation {
 
-/// @brief Computes monotone node positions on the unit interval.
+/// @brief Computes strictly monotone normalized node distributions on `[0, 1]`.
 class Grading {
 public:
-    /// @brief Returns num_cells + 1 normalized node positions, including both endpoints.
-    // Node indices: 0 .. num_cells; endpoints: 0.0 and 1.0. 
-    // Geometric parameter: last-cell width / first-cell width.
-    // Tanh parameter: positive clustering strength.
-    // Sinh parameter: positive clustering strength.
-    // Cosine parameter: blend in (0, 1]; 0 would be uniform, 1 is pure cosine (both ends).
-    // Shifted tanh: parameter = strength, shift = position of the tanh inflection point
-    // in normalized coordinates. shift = 1 reproduces TANH_START exactly.
-    // TANH_SHIFTED_END is the mirror image of TANH_SHIFTED_START.
-    [[nodiscard]] static std::vector<double> compute_distribution(std::size_t num_cells, GradingType type, double parameter,
+    /// @brief Evaluates `num_cells + 1` node coordinates along one block axis.
+    /// @param num_cells Positive number of cells along the axis.
+    /// @param type Distribution formula to apply.
+    /// @param parameter Distribution parameter: ignored for `UNIFORM`; `last / first` ratio for `GEOMETRIC`;
+    ///                  positive clustering strength for tanh/sinh types; blend factor in `(0, 1]` for `COSINE`.
+    /// @param shift Normalized inflection-point coordinate used by `TANH_SHIFTED_START` (`s = shift`) and
+    ///              `TANH_SHIFTED_END` (`s = 1 - shift`). `shift = 1.0` matches unshifted `TANH_START`/`TANH_END`.
+    /// @return Vector of length `num_cells + 1` with exact endpoints `0.0` and `1.0` and strictly increasing entries.
+    /// @details Terminates via `mpi::fatal()` if inputs are invalid or floating-point rounding collapses adjacent nodes.
+    [[nodiscard]] static std::vector<double> compute_distribution(std::size_t num_cells, GradingType type,
+                                                                  double parameter,
                                                                   double shift = 1.0) noexcept {
-
         return mpi::guarded([&] {
             mpi::require(num_cells > 0 && num_cells < std::vector<double>{}.max_size(),
                          "Grading requires a positive, representable cell count");
             mpi::require(std::isfinite(parameter), "Grading parameter must be finite");
-            mpi::require(type == GradingType::UNIFORM || parameter > 0,
+            mpi::require(type == GradingType::UNIFORM || parameter > 0.0,
                          "Nonuniform grading parameter must be positive");
             mpi::require(std::isfinite(shift), "Grading shift must be finite");
-            mpi::require(type != GradingType::COSINE || parameter <= 1,
+            mpi::require(type != GradingType::COSINE || parameter <= 1.0,
                          "Cosine grading parameter must not exceed 1");
             switch (type) {
             case GradingType::UNIFORM:
@@ -51,18 +51,24 @@ public:
             // Endpoints are exact; only interior node positions need evaluation.
             std::vector<double> dist(num_cells + 1, 0.0);
             dist[num_cells] = 1.0;
-            if (num_cells == 1) return dist;
+            if (num_cells == 1)
+                return dist;
 
             const double n = static_cast<double>(num_cells);
-            const double a = type == GradingType::GEOMETRIC ? std::log(parameter) / (n - 1) : 0;
+            const double a = (type == GradingType::GEOMETRIC) ? std::log(parameter) / (n - 1.0) : 0.0;
             const double t = std::tanh(parameter);
             const double pi = std::acos(-1.0);
+            const double shift_begin = std::tanh(-parameter * shift);
+            const double shift_end = std::tanh(parameter * (1.0 - shift));
+            const double shift_span = shift_end - shift_begin;
+            if ((type == GradingType::TANH_SHIFTED_START || type == GradingType::TANH_SHIFTED_END) &&
+                parameter > 1e-8) {
+                mpi::require(std::isfinite(shift_span) && std::abs(shift_span) > 0.0,
+                             "Shifted tanh grading collapses on [0, 1]; adjust strength or shift");
+            }
 
-            // Shifted tanh on [0, 1], clustered at the start for shift >= 1.
-            const auto shifted = [parameter, shift](double x) {
-                const double begin = std::tanh(-parameter * shift);
-                const double end = std::tanh(parameter * (1 - shift));
-                return (std::tanh(parameter * (x - shift)) - begin) / (end - begin);
+            const auto shifted = [parameter, shift, shift_begin, shift_span](double x) {
+                return (std::tanh(parameter * (x - shift)) - shift_begin) / shift_span;
             };
 
             for (std::size_t i = 1; i < num_cells; ++i) {
@@ -73,16 +79,16 @@ public:
                 case GradingType::UNIFORM:
                     break;
                 case GradingType::GEOMETRIC:
-                    if (a > 0) {
-                        // Rescale by exp(-N*a); no overflowing powers of the ratio.
+                    if (a > 0.0) {
+                        // Rescale by exp(-N*a) so large ratios do not overflow pow().
                         value = std::exp((index - n) * a) * std::expm1(-index * a) / std::expm1(-n * a);
-                    } else if (a < 0) {
+                    } else if (a < 0.0) {
                         value = std::expm1(index * a) / std::expm1(n * a);
                     }
                     break;
                 case GradingType::TANH_START:
                     if (parameter > 1e-8)
-                        value = 1 - std::tanh(parameter * (1 - s)) / t;
+                        value = 1.0 - std::tanh(parameter * (1.0 - s)) / t;
                     break;
                 case GradingType::TANH_END:
                     if (parameter > 1e-8)
@@ -90,7 +96,7 @@ public:
                     break;
                 case GradingType::TANH_BOTH:
                     if (parameter > 1e-8)
-                        value = 0.5 * (1 + std::tanh(parameter * (2 * s - 1)) / t);
+                        value = 0.5 * (1.0 + std::tanh(parameter * (2.0 * s - 1.0)) / t);
                     break;
                 case GradingType::TANH_SHIFTED_START:
                     if (parameter > 1e-8)
@@ -98,7 +104,7 @@ public:
                     break;
                 case GradingType::TANH_SHIFTED_END:
                     if (parameter > 1e-8)
-                        value = 1 - shifted(1 - s);
+                        value = 1.0 - shifted(1.0 - s);
                     break;
                 case GradingType::SINH_START:
                     if (parameter > 1e-8)
@@ -106,17 +112,18 @@ public:
                     break;
                 case GradingType::SINH_END:
                     if (parameter > 1e-8)
-                        value = 1 - std::sinh(parameter * (1 - s)) / std::sinh(parameter);
+                        value = 1.0 - std::sinh(parameter * (1.0 - s)) / std::sinh(parameter);
                     break;
                 case GradingType::COSINE:
-                    value = (1 - parameter) * s + parameter * 0.5 * (1 - std::cos(pi * s));
+                    value = (1.0 - parameter) * s + parameter * 0.5 * (1.0 - std::cos(pi * s));
                     break;
                 }
                 dist[i] = value;
             }
+
             // Reject distributions whose cells collapse after floating-point rounding.
             for (std::size_t i = 1; i < dist.size(); ++i)
-                mpi::require(std::isfinite(dist[i]) && dist[i] > dist[i - 1] && dist[i] <= 1,
+                mpi::require(std::isfinite(dist[i]) && dist[i] > dist[i - 1] && dist[i] <= 1.0,
                              "Grading collapses adjacent nodes in double precision; reduce its strength or "
                              "cell count");
             return dist;

@@ -1,0 +1,25 @@
+# =============================================================================
+# Annular Pipe (4-block ring O-grid between inner_radius and outer_radius)
+# =============================================================================
+
+[mesh]
+name = "AnnulusPipe"
+scale = 1.0
+
+[[primitives]]
+name = "pipe"
+type = "annulus"
+origin = [0.0, 0.0, 0.0]
+axis = [0.0, 0.0, 1.0]
+length = 3.0
+inner_radius = 0.4
+outer_radius = 1.0
+cells_core = 10
+cells_radial = 10
+cells_axial = 24
+radial_grading_type = "tanh_both"
+radial_grading = 2.2   # cluster toward both inner and outer walls
+start_patch = "inlet"
+end_patch = "outlet"
+inner_patch = "inner_wall"
+outer_patch = "outer_wall"

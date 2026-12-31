@@ -36,10 +36,10 @@ function(krona_generator_test target case ranks)
     set_tests_properties("${name}" PROPERTIES WORKING_DIRECTORY "${workdir}")
 endfunction()
 
-foreach(case IN ITEMS topology grading config write)
+foreach(case IN ITEMS topology grading curves primitives sweep curved_toml config write write_curved)
     krona_generator_test(krona_test_mesh_generator "${case}" 1)
 endforeach()
-foreach(case IN ITEMS topology config write)
+foreach(case IN ITEMS topology curved_toml config write write_curved)
     krona_generator_test(krona_test_mesh_generator "${case}" 3)
 endforeach()
 krona_generator_test(krona_test_mesh_generator write_empty 4)
@@ -66,10 +66,13 @@ set(expected_parse_scale "finite number")
 set(expected_parse_nonfinite "finite number")
 set(expected_parse_array "must be an array")
 set(expected_parse_coordinates "three numbers")
+set(expected_surface_edge_mismatch "deviates from the specified sphere surface")
+set(expected_revolve_on_axis "lies on the axis of revolution")
 foreach(case IN ITEMS zero_cells bad_vertex unused_vertex duplicate_block inverted nonfinite
                       grading_type collapsed shared_counts shared_grading internal_boundary
                       duplicate_boundary crossed_boundary parse_syntax parse_unknown parse_integer
-                      parse_scale parse_nonfinite parse_array parse_coordinates)
+                      parse_scale parse_nonfinite parse_array parse_coordinates
+                      surface_edge_mismatch revolve_on_axis)
     set(workdir "${CMAKE_CURRENT_BINARY_DIR}/reject_${case}")
     file(MAKE_DIRECTORY "${workdir}")
     krona_add_expect_failure_test(

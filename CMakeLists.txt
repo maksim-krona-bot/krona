@@ -571,6 +571,10 @@ target_link_libraries(krona_configuration_mpi PUBLIC krona::configuration krona:
 if(KRONA_ENABLE_CGNS)
     add_library(krona_mesh_generation STATIC
         src/mesh/generation/config.cpp
+        src/mesh/generation/curve.cpp
+        src/mesh/generation/primitives.cpp
+        src/mesh/generation/surface.cpp
+        src/mesh/generation/sweep.cpp
         src/mesh/generation/topology.cpp
         src/mesh/generation/writer.cpp
         src/mesh/generation/validation.cpp)

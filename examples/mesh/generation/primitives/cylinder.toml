@@ -1,0 +1,24 @@
+# =============================================================================
+# Solid Cylinder (5-block O-grid, singularity-free axis, exact circular wall)
+# =============================================================================
+
+[mesh]
+name = "SolidCylinder"
+scale = 1.0
+
+[[primitives]]
+name = "cyl"
+type = "cylinder"
+origin = [0.0, 0.0, 0.0]
+axis = [0.0, 0.0, 1.0]
+length = 2.0
+radius = 0.5
+core_fraction = 0.5
+cells_core = 8
+cells_radial = 8
+cells_axial = 20
+radial_grading_type = "geometric"
+radial_grading = 0.4   # cluster toward outer wall
+start_patch = "inlet"
+end_patch = "outlet"
+wall_patch = "wall"

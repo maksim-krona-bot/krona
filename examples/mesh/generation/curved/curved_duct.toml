@@ -1,0 +1,71 @@
+# =============================================================================
+# 3D Curved Duct (Gordon-Hall TFI with natural cubic spline edges)
+# =============================================================================
+#
+#  Side profile in XY plane (extruded across z in [0, 0.5]):
+#
+#    (3)~~~~~~~~~~~*~~~~~~~~~~~(2)   y = 1.0 + bump(x)
+#     |      smooth S-bump      |
+#     |      (40 x 16 x 8)      |
+#    (0)~~~~~~~~~~~*~~~~~~~~~~~(1)   y = 0.0 + bump(x)
+#    x = 0.0                  x = 4.0
+# =============================================================================
+
+[mesh]
+name = "CurvedDuct"
+scale = 1.0
+
+vertices = [
+  [0.0, 0.0, 0.0], # 0
+  [4.0, 0.0, 0.0], # 1
+  [4.0, 1.0, 0.0], # 2
+  [0.0, 1.0, 0.0], # 3
+  [0.0, 0.0, 0.5], # 4
+  [4.0, 0.0, 0.5], # 5
+  [4.0, 1.0, 0.5], # 6
+  [0.0, 1.0, 0.5], # 7
+]
+
+[[blocks]]
+name = "duct"
+vertices = [0, 1, 2, 3, 4, 5, 6, 7]
+cells = [40, 16, 8]
+grading_type = ["uniform", "tanh_both", "uniform"]
+grading = [1.0, 2.0, 1.0]
+
+[[edges]]
+vertices = [0, 1]
+type = "spline"
+points = [[1.0, 0.15, 0.0], [2.0, 0.35, 0.0], [3.0, 0.15, 0.0]]
+
+[[edges]]
+vertices = [3, 2]
+type = "spline"
+points = [[1.0, 1.15, 0.0], [2.0, 1.35, 0.0], [3.0, 1.15, 0.0]]
+
+[[edges]]
+vertices = [4, 5]
+type = "spline"
+points = [[1.0, 0.15, 0.5], [2.0, 0.35, 0.5], [3.0, 0.15, 0.5]]
+
+[[edges]]
+vertices = [7, 6]
+type = "spline"
+points = [[1.0, 1.15, 0.5], [2.0, 1.35, 0.5], [3.0, 1.15, 0.5]]
+
+[[boundaries]]
+name = "inlet"
+faces = [[3, 0, 4, 7]]
+
+[[boundaries]]
+name = "outlet"
+faces = [[1, 2, 6, 5]]
+
+[[boundaries]]
+name = "walls"
+faces = [
+  [0, 1, 5, 4], # bottom curved wall
+  [2, 3, 7, 6], # top curved wall
+  [0, 3, 2, 1], # front flat wall (z = 0.0)
+  [4, 5, 6, 7], # back flat wall (z = 0.5)
+]

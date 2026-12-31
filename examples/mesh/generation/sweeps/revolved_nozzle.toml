@@ -1,0 +1,60 @@
+# =============================================================================
+# Full 360-degree Revolved Converging-Diverging Annular Nozzle ([revolve] mode)
+# =============================================================================
+#
+#  Meridian profile in XY plane (revolved 360 deg around +x axis):
+#
+#    (3)~~~~\            /~~~~~~~~~~~~(2)  r = 1.0 -> 0.55 (throat) -> 1.1
+#     |      \__________/              |
+#     |                                |
+#    (0)------------------------------(1)  r = 0.3 (centerbody wall)
+#    x = 0.0         x = 1.5          x = 4.0
+#
+#  Automatically splits into 4 seamless 90-degree sectors with exact ARC edges
+#  and exact REVOLVED lateral surfaces (no duplicate seam nodes, no end caps).
+# =============================================================================
+
+[mesh]
+name = "RevolvedNozzle"
+scale = 1.0
+
+vertices = [
+  [0.0, 0.3], # 0
+  [4.0, 0.3], # 1
+  [4.0, 1.1], # 2
+  [0.0, 1.0], # 3
+]
+
+[[blocks]]
+name = "nozzle"
+vertices = [0, 1, 2, 3]
+cells = [48, 16]
+grading_type = ["uniform", "tanh_both"]
+grading = [1.0, 2.0]
+
+[[edges]]
+vertices = [3, 2]
+type = "spline"
+points = [[0.8, 0.90], [1.5, 0.55], [2.3, 0.72], [3.2, 0.98]]
+
+[[boundaries]]
+name = "inlet"
+edges = [[3, 0]]
+
+[[boundaries]]
+name = "outlet"
+edges = [[1, 2]]
+
+[[boundaries]]
+name = "inner_wall"
+edges = [[0, 1]]
+
+[[boundaries]]
+name = "outer_wall"
+edges = [[3, 2]]
+
+[revolve]
+origin = [0.0, 0.0, 0.0]
+axis = [1.0, 0.0, 0.0]
+angle_deg = 360.0
+cells = 32

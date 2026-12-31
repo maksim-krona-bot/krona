@@ -1,0 +1,57 @@
+# =============================================================================
+# 2.5D Extruded Channel with Spline Bump ([extrude] mode)
+# =============================================================================
+#
+#  2D profile in XY plane (no manual z-plane vertex duplication needed):
+#
+#    (3)----------------------------------------(2)  y = 1.0
+#     |                                          |
+#     |             ____bump____                 |
+#    (0)-----------/            \---------------(1)  y = 0.0
+#    x = 0.0                  x = 2.0           x = 4.0
+# =============================================================================
+
+[mesh]
+name = "ExtrudedBump"
+scale = 1.0
+
+vertices = [
+  [0.0, 0.0], # 0
+  [4.0, 0.0], # 1
+  [4.0, 1.0], # 2
+  [0.0, 1.0], # 3
+]
+
+[[blocks]]
+name = "channel"
+vertices = [0, 1, 2, 3]
+cells = [60, 20]
+grading_type = ["uniform", "tanh_both"]
+grading = [1.0, 2.2]
+
+[[edges]]
+vertices = [0, 1]
+type = "spline"
+points = [[1.0, 0.04], [2.0, 0.25], [3.0, 0.04]]
+
+[[boundaries]]
+name = "inlet"
+edges = [[3, 0]]
+
+[[boundaries]]
+name = "outlet"
+edges = [[1, 2]]
+
+[[boundaries]]
+name = "bottom_wall"
+edges = [[0, 1]]
+
+[[boundaries]]
+name = "top_wall"
+edges = [[2, 3]]
+
+[extrude]
+vector = [0.0, 0.0, 0.2]
+cells = 1
+start_patch = "symmetry"
+end_patch = "symmetry"

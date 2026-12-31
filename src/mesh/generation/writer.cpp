@@ -1,35 +1,39 @@
 #include <krona/mesh/generation/writer.hpp>
+
 #include <krona/mesh/generation/hex.hpp>
+#include <krona/mpi/error.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <map>
 #include <string>
 #include <vector>
-
-#include <krona/mpi/error.hpp>
 
 #include <cgnslib.h>
 #include <pcgnslib.h>
 
 namespace krona::mesh::generation {
-
 namespace {
 
 /// @brief Converts a CGNS status code into the MPI fatal-error policy.
+/// @param status Return code from a CGNS/PCGNS call.
+/// @param msg Operation label included in the fatal diagnostic.
 void check_cgns(int status, const char *msg) {
-    if (status != CG_OK) {
+    if (status != CG_OK)
         mpi::fatal(std::string{"CGNS Error ["} + msg + "]: " + cg_get_error());
-    }
 }
 
-/// @brief Splits a global interval into balanced zero-based rank intervals.
+/// @brief Splits `[0, total_count)` into balanced zero-based rank intervals.
+/// @param total_count Global element or node count.
+/// @param rank Calling rank index.
+/// @param nprocs Total communicator size.
+/// @return Half-open local interval `{start, end}`.
 std::pair<std::uint64_t, std::uint64_t> decompose_1d(std::uint64_t total_count, int rank,
                                                      int nprocs) noexcept {
-    if (total_count == 0) return {0, 0};
+    if (total_count == 0)
+        return {0, 0};
     const std::uint64_t base = total_count / static_cast<std::uint64_t>(nprocs);
     const std::uint64_t rem = total_count % static_cast<std::uint64_t>(nprocs);
 
@@ -48,15 +52,19 @@ std::pair<std::uint64_t, std::uint64_t> decompose_1d(std::uint64_t total_count, 
 #define KRONA_MESH_WRITE_BUFFER_BYTES (64ULL * 1024ULL * 1024ULL)
 #endif
 #endif
+
 /// @brief Maximum application-side coordinate or connectivity buffer bytes per rank.
 constexpr std::uint64_t kWriteBufferBytes = KRONA_MESH_WRITE_BUFFER_BYTES;
 static_assert(kWriteBufferBytes >= 8 * sizeof(cgsize_t) && kWriteBufferBytes >= 3 * sizeof(double),
               "Mesh write buffer is too small");
 
-// Every rank executes the same number of collective calls, including ranks
-// with no local data or an exhausted final chunk. A null data pointer denotes
-// an empty contribution to CGNS; never skip a collective on just one rank.
-/// @brief Issues matching chunk calls, including empty rank contributions.
+/// @brief Issues an identical number of collective chunk calls across every MPI rank.
+/// @tparam WriteChunk Callable invoked as `write_chunk(local_offset, count)` for each round.
+/// @param total Global item count across all ranks.
+/// @param local_count Local item count on this rank (may be zero).
+/// @param nprocs Communicator size.
+/// @param capacity Maximum items processed per collective round.
+/// @param write_chunk Collective write callback; receives `count == 0` on exhausted/empty ranks.
 template <class WriteChunk>
 void for_each_chunk(std::uint64_t total, std::uint64_t local_count, int nprocs, std::uint64_t capacity,
                     WriteChunk &&write_chunk) {
@@ -70,88 +78,85 @@ void for_each_chunk(std::uint64_t total, std::uint64_t local_count, int nprocs, 
     }
 }
 
-/// @brief Identifies the file, base and unstructured zone used by all writes.
+/// @brief Identifies the active CGNS file, base, and unstructured zone handles.
 struct CgnsZone {
-    int file{0};
-    int base{0};
-    int zone{0};
+    int file{0}; ///< Open PCGNS file handle.
+    int base{0}; ///< CGNS base index (`Base_3D`).
+    int zone{0}; ///< CGNS unstructured zone index (`Zone1`).
 };
 
-/// @brief Maps a patch interval to one block face and its subdivision.
+/// @brief Maps one patch macro-face entry to its owning block face and subdivision.
 struct ResolvedPatchFace {
-    std::size_t block_idx{0};
-    std::size_t local_face_idx{0};
-    std::size_t Nu{0};
-    std::size_t Nv{0};
-    std::uint64_t face_cell_offset{0};
+    std::size_t block_idx{0};          ///< Owning macro block index.
+    std::size_t local_face_idx{0};     ///< Local face index in `[0, 6)`.
+    std::size_t nu{0};                 ///< Boundary quad count along local face `u`.
+    std::size_t nv{0};                 ///< Boundary quad count along local face `v`.
+    std::uint64_t face_cell_offset{0}; ///< Starting quad ordinal within the parent patch.
 };
 
-/// @brief Stores a patch's resolved faces and total boundary-quad count.
+/// @brief Stores all resolved macro faces and total quad count for one boundary patch.
 struct ResolvedPatch {
-    std::vector<ResolvedPatchFace> faces;
-    std::uint64_t quads{0};
+    std::vector<ResolvedPatchFace> faces; ///< Resolved outer faces in patch order.
+    std::uint64_t quads{0};               ///< Total `QUAD_4` boundary elements in this patch.
 };
 
-/// @brief Resolves patch faces once and checks all CGNS element-count limits.
+/// @brief Resolves boundary patch faces via `topo` and checks all CGNS element-count limits.
+/// @param config Generator configuration providing block cell counts.
+/// @param topo Built topology owning canonical face lookups and patch lists.
+/// @param limit Maximum supported signed 64-bit CGNS element/connectivity count.
+/// @return Resolved patch metadata ordered identically to `topo.boundary_patches()`.
 [[nodiscard]] std::vector<ResolvedPatch> resolve_patches(const GeneratorConfig &config,
                                                          const MacroTopology &topo, std::uint64_t limit) {
-    // Shared topology has already validated exterior membership and uniqueness.
-    std::map<hex::FaceKey, std::pair<std::size_t, std::size_t>> block_faces;
-    for (std::size_t block = 0; block < config.blocks.size(); ++block)
-        for (std::size_t face = 0; face < hex::faces.size(); ++face)
-            block_faces.emplace(hex::face_key(hex::face_vertices(config.blocks[block].vertices, face)),
-                                std::pair{block, face});
-
     std::vector<ResolvedPatch> result;
     result.reserve(topo.boundary_patches().size());
     auto total_elements = topo.total_cells();
 
-    // loop over all boundary patches includig automatic
     for (const auto &patch : topo.boundary_patches()) {
         ResolvedPatch resolved;
         resolved.faces.reserve(patch.faces.size());
 
-        // loop over all macro faces in that patch
         for (const auto &macro_face : patch.faces) {
-            const auto it = block_faces.find(hex::face_key(macro_face.vertices));
-            mpi::require(it != block_faces.end(), "Boundary face does not match any block face");
+            std::size_t block = 0;
+            std::size_t face = 0;
+            mpi::require(topo.find_face_owner(hex::face_key(macro_face.vertices), block, face),
+                         "Boundary face does not match any block face");
 
-            const auto [block, face] = it->second;
             const auto &source = config.blocks[block];
             mpi::require(hex::same_perimeter(macro_face.vertices, hex::face_vertices(source.vertices, face)),
                          "Boundary vertices must follow the face perimeter");
 
             const auto &layout = hex::layouts[face];
-            const auto Nu = source.cells[layout.u];
-            const auto Nv = source.cells[layout.v];
-            const auto quads = mpi::checked_product(Nu, Nv, "Boundary size overflows size_t");
+            const auto nu = source.cells[layout.u];
+            const auto nv = source.cells[layout.v];
+            const auto quads = mpi::checked_product(nu, nv, "Boundary size overflows size_t");
             mpi::require(quads <= limit - total_elements, "CGNS element numbering overflows");
-            resolved.faces.push_back({block, face, Nu, Nv, resolved.quads});
+            resolved.faces.push_back({block, face, nu, nv, resolved.quads});
             resolved.quads += quads;
             total_elements += quads;
-        } // end loop over all macro faces
+        }
 
         mpi::require(resolved.quads <= limit / 4, "QUAD_4 connectivity exceeds CGNS index range");
         result.push_back(std::move(resolved));
-    } // end loop over all boundary patches includig automatic
+    }
     return result;
 }
 
-/// @brief Writes balanced coordinate intervals within the per-rank buffer budget.
-void write_coordinates(CgnsZone zone, const GeneratorConfig &config, const MacroTopology &topo, mpi::CommView comm) {
+/// @brief Writes balanced `CoordinateX/Y/Z` intervals using bounded per-rank buffers.
+void write_coordinates(CgnsZone zone, const GeneratorConfig &config, const MacroTopology &topo,
+                       mpi::CommView comm) {
     const auto total_nodes = topo.total_nodes();
     const auto rank = comm.rank();
     const auto nprocs = comm.size();
     int cx_id = 0, cy_id = 0, cz_id = 0;
-    check_cgns(
-        cgp_coord_write(zone.file, zone.base, zone.zone, CGNS_ENUMV(RealDouble), "CoordinateX", &cx_id),
-        "cgp_coord_write(X)");
-    check_cgns(
-        cgp_coord_write(zone.file, zone.base, zone.zone, CGNS_ENUMV(RealDouble), "CoordinateY", &cy_id),
-        "cgp_coord_write(Y)");
-    check_cgns(
-        cgp_coord_write(zone.file, zone.base, zone.zone, CGNS_ENUMV(RealDouble), "CoordinateZ", &cz_id),
-        "cgp_coord_write(Z)");
+    check_cgns(cgp_coord_write(zone.file, zone.base, zone.zone, CGNS_ENUMV(RealDouble), "CoordinateX",
+                               &cx_id),
+               "cgp_coord_write(X)");
+    check_cgns(cgp_coord_write(zone.file, zone.base, zone.zone, CGNS_ENUMV(RealDouble), "CoordinateY",
+                               &cy_id),
+               "cgp_coord_write(Y)");
+    check_cgns(cgp_coord_write(zone.file, zone.base, zone.zone, CGNS_ENUMV(RealDouble), "CoordinateZ",
+                               &cz_id),
+               "cgp_coord_write(Z)");
 
     const auto [node_start, node_end] = decompose_1d(total_nodes, rank, nprocs);
     const std::uint64_t local_nodes_cnt = node_end - node_start;
@@ -178,10 +183,10 @@ void write_coordinates(CgnsZone zone, const GeneratorConfig &config, const Macro
                                                 has_data ? pz.data() : nullptr),
                            "cgp_coord_write_data(Z)");
             });
-    } // Release all coordinate buffers before allocating connectivity.
+    } // Release coordinate buffers before allocating connectivity.
 }
 
-/// @brief Writes HEXA_8 connectivity in block/i/j/k order using bounded chunks.
+/// @brief Writes `HEXA_8` volume connectivity in block/i/j/k order using bounded chunks.
 void write_volume(CgnsZone zone, const GeneratorConfig &config, const MacroTopology &topo,
                   mpi::CommView comm) {
     const auto total_cells = topo.total_cells();
@@ -202,7 +207,6 @@ void write_volume(CgnsZone zone, const GeneratorConfig &config, const MacroTopol
         std::vector<cgsize_t> hex_conn(static_cast<std::size_t>(std::min(capacity, local_cells_cnt)) * 8);
         for_each_chunk(
             total_cells, local_cells_cnt, nprocs, capacity, [&](std::uint64_t offset, std::uint64_t count) {
-                // Decode once per chunk, then walk cells in block/i/j/k order.
                 std::size_t b = 0, i = 0, j = 0, k = 0;
                 if (count != 0)
                     topo.get_cell_block_and_ijk(cell_start + offset, b, i, j, k);
@@ -232,7 +236,7 @@ void write_volume(CgnsZone zone, const GeneratorConfig &config, const MacroTopol
     } // Release volume connectivity before writing boundary patches.
 }
 
-/// @brief Writes outward QUAD_4 sections and matching FaceCenter BC ranges.
+/// @brief Writes outward `QUAD_4` boundary sections and matching `FaceCenter` `BC_t` entries.
 void write_boundaries(CgnsZone zone, const GeneratorConfig &config, const MacroTopology &topo,
                       const std::vector<ResolvedPatch> &resolved, mpi::CommView comm) {
     const auto &boundaries = topo.boundary_patches();
@@ -243,7 +247,6 @@ void write_boundaries(CgnsZone zone, const GeneratorConfig &config, const MacroT
         const auto &patch = boundaries[p];
         const auto &resolved_faces = resolved[p].faces;
         const auto patch_total_quads = resolved[p].quads;
-
         if (patch_total_quads == 0)
             continue;
 
@@ -261,8 +264,8 @@ void write_boundaries(CgnsZone zone, const GeneratorConfig &config, const MacroT
         const std::uint64_t local_quads_cnt = quad_end - quad_start;
         {
             constexpr auto capacity = kWriteBufferBytes / (4 * sizeof(cgsize_t));
-            std::vector<cgsize_t> quad_conn(static_cast<std::size_t>(std::min(capacity, local_quads_cnt)) *
-                                            4);
+            std::vector<cgsize_t> quad_conn(
+                static_cast<std::size_t>(std::min(capacity, local_quads_cnt)) * 4);
             for_each_chunk(
                 patch_total_quads, local_quads_cnt, nprocs, capacity,
                 [&](std::uint64_t offset, std::uint64_t count) {
@@ -277,8 +280,8 @@ void write_boundaries(CgnsZone zone, const GeneratorConfig &config, const MacroT
 
                         const auto &rf = *it;
                         const std::uint64_t local_sub_q = glob_q - rf.face_cell_offset;
-                        const std::size_t u = static_cast<std::size_t>(local_sub_q % rf.Nu);
-                        const std::size_t v = static_cast<std::size_t>(local_sub_q / rf.Nu);
+                        const std::size_t u = static_cast<std::size_t>(local_sub_q % rf.nu);
+                        const std::size_t v = static_cast<std::size_t>(local_sub_q / rf.nu);
 
                         const auto &blk = config.blocks[rf.block_idx];
                         const auto index = hex::boundary_cell(blk.cells, rf.local_face_idx, u, v);
@@ -306,11 +309,9 @@ void write_boundaries(CgnsZone zone, const GeneratorConfig &config, const MacroT
 
         int boco_id = 0;
         const cgsize_t range[2] = {patch_start, patch_end};
-
         check_cgns(cg_boco_write(zone.file, zone.base, zone.zone, patch.name.c_str(),
                                  CGNS_ENUMV(BCTypeUserDefined), CGNS_ENUMV(PointRange), 2, range, &boco_id),
                    "cg_boco_write");
-
         check_cgns(
             cg_boco_gridlocation_write(zone.file, zone.base, zone.zone, boco_id, CGNS_ENUMV(FaceCenter)),
             "cg_boco_gridlocation_write");
@@ -319,8 +320,7 @@ void write_boundaries(CgnsZone zone, const GeneratorConfig &config, const MacroT
 
 } // namespace
 
-/// @brief Writes the full mesh collectively using bounded host buffers.
-void write(const std::string &filepath, const GeneratorConfig &config, 
+void write(const std::string &filepath, const GeneratorConfig &config,
            const MacroTopology &topo, mpi::CommView comm) noexcept {
     mpi::guarded([&] {
         mpi::require(!comm.is_null(), "CGNS writing requires a live communicator");
@@ -330,11 +330,10 @@ void write(const std::string &filepath, const GeneratorConfig &config,
                       "Generator requires signed 64-bit CGNS indices");
         const auto limit = static_cast<std::uint64_t>(std::numeric_limits<cgsize_t>::max()) - 1;
         mpi::require(topo.total_nodes() > 0 && topo.total_cells() > 0 && topo.total_nodes() <= limit &&
-                     topo.total_cells() <= limit / 8,
+                         topo.total_cells() <= limit / 8,
                      "CGNS node IDs and HEXA_8 connectivity must fit signed 64-bit indices");
         const auto patches = resolve_patches(config, topo, limit);
 
-        // Create shared metadata before entering the collective data writes.
         check_cgns(cgp_mpi_comm(comm.native()), "cgp_mpi_comm");
         check_cgns(cgp_pio_mode(CGP_COLLECTIVE), "cgp_pio_mode(CGP_COLLECTIVE)");
         CgnsZone zone;
@@ -345,7 +344,6 @@ void write(const std::string &filepath, const GeneratorConfig &config,
         check_cgns(cg_zone_write(zone.file, zone.base, "Zone1", sizes, CGNS_ENUMV(Unstructured), &zone.zone),
                    "cg_zone_write");
 
-        // Stage lifetimes release each buffer before allocating the next one.
         write_coordinates(zone, config, topo, comm);
         write_volume(zone, config, topo, comm);
         write_boundaries(zone, config, topo, patches, comm);

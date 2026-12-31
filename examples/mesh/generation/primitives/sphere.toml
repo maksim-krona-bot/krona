@@ -1,0 +1,19 @@
+# =============================================================================
+# Solid Sphere (7-block O-grid: inner cube + 6 frustum shells)
+# =============================================================================
+
+[mesh]
+name = "SolidSphere"
+scale = 1.0
+
+[[primitives]]
+name = "sphere"
+type = "sphere"
+center = [0.0, 0.0, 0.0]
+radius = 1.0
+core_fraction = 0.5
+cells_core = 8
+cells_radial = 8
+radial_grading_type = "geometric"
+radial_grading = 0.4   # cluster toward outer sphere surface
+wall_patch = "wall"

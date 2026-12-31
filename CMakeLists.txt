@@ -776,6 +776,14 @@ krona_interface(transport_turbulence krona::viscous krona::fields krona::diagnos
     #=== BOUNDARY CONDITIONS ==========
     #==================================
 krona_interface(boundary_core krona::mesh_device krona::fields krona::mpi krona::math)
+
+add_library(krona_boundary_configuration STATIC src/boundary/configuration.cpp)
+add_library(krona::boundary_configuration ALIAS krona_boundary_configuration)
+krona_public_headers(krona_boundary_configuration PUBLIC)
+target_link_libraries(krona_boundary_configuration
+    PUBLIC krona::configuration krona::mesh_types krona::mpi
+    PRIVATE krona::warnings)
+
 krona_interface(boundary_scalar_ops krona::boundary_core krona::gradient krona::diagnostics)
 krona_interface(boundary_physical_ops krona::boundary_scalar_ops krona::flow)
 

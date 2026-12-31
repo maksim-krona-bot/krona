@@ -1,0 +1,33 @@
+[[boundary]]
+patch_id = 1
+name = "right"
+
+[boundary.scalar."dye.red"]
+type = "FIXED_VALUE"
+value = "right.csv"
+
+[boundary.physical]
+type = "VELOCITY_INLET"
+velocity = ["ux.csv", 0, -0.5]
+
+[boundary.turbulence]
+nu_tilde = "sa.csv"
+
+[boundary.chemistry.species]
+oxygen = 0.2
+
+# A dye calculation leaves this table untouched.
+[boundary.scalar.unused]
+type = 42
+value = false
+
+[[boundary]]
+patch_id = 0
+name = "left"
+
+[boundary.scalar."dye.red"]
+type = "FIXED_VALUE"
+value = 2.5
+
+[unlabelled.scalar."dye.red"]
+type = "ZERO_GRADIENT"

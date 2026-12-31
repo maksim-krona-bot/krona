@@ -9,6 +9,7 @@ of the mapping. It has no patch array or per-face storage of its own.
 
 | Target | Use |
 | --- | --- |
+| [`krona::boundary_configuration`](configuration.md) | Read patch settings and match them to the host mesh |
 | `krona::boundary_core` | Layout, patch assignment, providers, projections and face dispatch |
 | `krona::boundary_scalar_ops` | Scalar manager, relations, diagnostics and extended component filling |
 | `krona::boundary_scalar` | Scalar manager with TOML and CSV configuration support |

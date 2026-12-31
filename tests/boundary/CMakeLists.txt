@@ -1,3 +1,4 @@
+add_subdirectory(configuration)
 add_subdirectory(scalar)
 add_subdirectory(physical)
 

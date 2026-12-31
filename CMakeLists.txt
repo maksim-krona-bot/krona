@@ -543,10 +543,26 @@ endif()
 #==================================================================
 #==================================================================
 #==================================================================
-    #================================
-    #=== CONFIGURATION FILE UTILS ===
-    #================================
-    krona_interface(toml_config krona::tomlplusplus krona::mpi)
+
+#================================
+#=== CONFIGURATION FILE UTILS ===
+#================================
+krona_interface(toml_config krona::tomlplusplus krona::mpi)
+
+add_library(krona_configuration STATIC
+    src/configuration/document.cpp
+    src/configuration/section.cpp
+    src/configuration/value.cpp
+    src/configuration/error.cpp)
+add_library(krona::configuration ALIAS krona_configuration)
+krona_public_headers(krona_configuration PUBLIC)
+target_compile_features(krona_configuration PUBLIC cxx_std_20)
+target_link_libraries(krona_configuration PRIVATE krona::tomlplusplus krona::warnings)
+
+add_library(krona_configuration_mpi STATIC src/configuration/file.cpp)
+add_library(krona::configuration_mpi ALIAS krona_configuration_mpi)
+krona_public_headers(krona_configuration_mpi PUBLIC)
+target_link_libraries(krona_configuration_mpi PUBLIC krona::configuration krona::mpi PRIVATE krona::warnings)
 
 
     #=======================

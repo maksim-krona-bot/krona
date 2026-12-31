@@ -12,6 +12,7 @@ target_link_libraries(krona_test_harness_host INTERFACE krona::mpi krona::warnin
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/harness/cmake/KronaTests.cmake")
 
+add_subdirectory(configuration)
 add_subdirectory(math)
 add_subdirectory(flow)
 add_subdirectory(thermodynamics)

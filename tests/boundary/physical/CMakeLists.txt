@@ -1,7 +1,7 @@
 # Physical boundary suites cover models, characteristic closures, thermal laws, and profiles.
 add_executable(krona_test_physical_boundary test_boundary.cpp)
 target_link_libraries(krona_test_physical_boundary PRIVATE
-    krona_test_harness krona::boundary_physical)
+    krona_test_harness krona::boundary_physical krona::boundary_scalar)
 target_compile_definitions(krona_test_physical_boundary PRIVATE
     "KRONA_PHYSICAL_TEST_DATA=\"${CMAKE_CURRENT_SOURCE_DIR}/data/bc.toml\"")
 

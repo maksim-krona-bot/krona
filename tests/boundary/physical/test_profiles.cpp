@@ -407,29 +407,32 @@ void tabulated_case(const Exec& exec) {
 /// @brief Loads ambient data through both numeric and CSV-backed far-field bindings.
 void far_field_config_case(const Exec& exec) {
     const auto config = ph::parse_config(R"toml(
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "first"
+[boundary.physical]
 type = "FAR_FIELD"
 pressure = 96000.0
 temperature = "data/tabulated_temperature.csv"
 mach = 2.0
 direction = [-2.0, 0.0, 0.0]
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "second"
+[boundary.physical]
 type = "FAR_FIELD"
 pressure = 99000.0
 temperature = 310.0
 velocity = [-800.0, 2.0, 0.0]
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 2
 name = "empty"
+[boundary.physical]
 type = "SYMMETRY"
 
-[unlabelled]
+[unlabelled.physical]
 type = "SYMMETRY"
 )toml");
     const auto host = fixture();
@@ -523,9 +526,9 @@ void lambda_case(const Exec& exec) {
 
     ph::Configuration config;
     for (std::size_t p = 0; p < layout.catalog().patches().size(); ++p)
-        config.patches.push_back({static_cast<std::int64_t>(p), layout.catalog().patches()[p].name,
-                                  ph::IsothermalWall<double>{370, {}}});
-    config.unlabelled = ph::AdiabaticWall<double>{};
+        config.patches.push_back({static_cast<krona::mesh::PatchId>(p), layout.catalog().patches()[p].name,
+                                  ph::IsothermalWall<ph::InputParameter>{370.0, {}}});
+    config.unlabelled = ph::AdiabaticWall<ph::InputParameter>{};
     boundary.configure(config);
     boundary.finalize();
     status.begin_async();

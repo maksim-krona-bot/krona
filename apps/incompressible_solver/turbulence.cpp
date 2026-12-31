@@ -13,13 +13,11 @@ void WallPatches::prepare(const mesh::host::MeshPart& host, mesh::host::MeshAuxC
     // Use the replicated catalog even on ranks with no local wall faces.
     const auto classify = [&](const auto& condition) {
         using Type = std::remove_cvref_t<decltype(condition)>;
-        if constexpr (std::is_same_v<Type, ph::VelocityInlet<double>>)
+        if constexpr (std::is_same_v<Type, ph::VelocityInlet<ph::InputParameter>>)
             mpi::require(options.inlet.has_value(), "SA-neg: provide flow.turbulence.inlet for a velocity inlet");
-        return ph::is_no_slip_wall<Type, double>;
+        return ph::is_no_slip_wall<Type, ph::InputParameter>;
     };
     const auto is_wall = [&](const ph::ConfigCondition& condition) {
-        if (const auto* profile = std::get_if<ph::TabulatedConditionConfig>(&condition))
-            return std::visit(classify, profile->numeric);
         return std::visit(classify, condition);
     };
     labelled.assign(host.patches.size(), 0);

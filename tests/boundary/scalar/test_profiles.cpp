@@ -487,9 +487,9 @@ void lambda_case(const Exec& exec) {
     manager.finalize();
     sc::Configuration config;
     for (std::size_t p = 0; p < layout.catalog().patches().size(); ++p)
-        config.patches.push_back({static_cast<std::int64_t>(p), layout.catalog().patches()[p].name,
-                                  {sc::Kind::FixedValue, 11}});
-    config.unlabelled = sc::ConditionConfig{sc::Kind::NormalGradient, 0};
+        config.patches.push_back({static_cast<krona::mesh::PatchId>(p), layout.catalog().patches()[p].name,
+                                  {sc::Kind::FixedValue, 11.0}});
+    config.unlabelled = sc::ConditionConfig{sc::Kind::NormalGradient, 0.0};
     manager.configure(config);
     manager.finalize();
 

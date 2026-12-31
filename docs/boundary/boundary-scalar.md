@@ -254,13 +254,13 @@ For a custom condition:
 
 ## 9. TOML and CSV configuration
 
-`read_config(path, "temperature", comm)` reads TOML on rank 0, broadcasts it, and parses the selected scalar on every rank. `parse_config(text, "temperature")` parses locally. To load multiple scalars from one file, call `toml_config::read_broadcast(path, comm)` once and reuse the text with `parse_config`.
+`read_config(path, "temperature", comm)` reads TOML on rank 0, broadcasts it, and parses the selected scalar on every rank. `parse_config(text, "temperature")` parses locally. To load multiple scalars, [read the file once](configuration.md#use-the-built-in-decoders) and call `decode_config(input, field)` for each one.
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "wall"
-[boundary_condition.scalar.temperature]
+[boundary.scalar.temperature]
 type = "FIXED_VALUE"
 value = 300.0
 
@@ -268,9 +268,12 @@ value = 300.0
 type = "ZERO_GRADIENT"
 ```
 
-- Supported types: `FIXED_VALUE` (`value`), `NORMAL_GRADIENT` (`gradient`), `ZERO_GRADIENT` (no extra key), `FIXED_FLUX` (`flux`).
-- Every labelled mesh patch must appear once with matching `patch_id` and exact `name`. If there are no labelled patches, write `boundary_condition = []`.
-- `[unlabelled]`, `[unlabelled.scalar]`, and `[unlabelled.scalar.<field>]` are optional unless the mesh has unlabelled boundary faces.
+Use `FIXED_VALUE` with `value`, `NORMAL_GRADIENT` with `gradient`, or `FIXED_FLUX` with `flux`.
+`ZERO_GRADIENT` takes no other keys. The decoder checks only the requested scalar.
+Quote names containing dots, for example `[boundary.scalar."dye.red"]`, and pass `"dye.red"` as the field name.
+
+- Every labelled mesh patch must appear once with matching `patch_id` and exact `name`. If there are no labelled patches, write `boundary = []`.
+- Use `[unlabelled.scalar.<field>]` when the mesh has boundary faces without a label.
 - For numeric-only configs, use `Manager(layout, config)` or `configure(config)`, then `finalize()`.
 
 ### CSV profiles
@@ -278,10 +281,10 @@ type = "ZERO_GRADIENT"
 Pass a CSV path string instead of a number:
 
 ```toml
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "inlet"
-[boundary_condition.scalar.temperature]
+[boundary.scalar.temperature]
 type = "FIXED_VALUE"
 value = "profiles/inlet.csv"
 ```

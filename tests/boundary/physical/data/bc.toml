@@ -1,45 +1,51 @@
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "iso"
 family = "wall"
 source_type = "BCWall"
 global_face_count = 1
+[boundary.physical]
 type = "ISOTHERMAL_WALL"
 temperature = 350
 
-[boundary_condition.scalar.tracer]
+[boundary.scalar.tracer]
 type = "FIXED_VALUE"
 value = 0.2
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "adiabatic"
+[boundary.physical]
 type = "ADIABATIC_WALL"
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 2
 name = "symmetry"
+[boundary.physical]
 type = "SYMMETRY"
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 3
 name = "outlet"
+[boundary.physical]
 type = "PRESSURE_OUTLET"
 pressure = 90000
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 4
 name = "inlet"
+[boundary.physical]
 type = "SUPERSONIC_INLET"
 pressure = 120000
 temperature = 280
 velocity = [-700, 0, 0]
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 5
 name = "empty"
+[boundary.physical]
 type = "SYMMETRY"
 
-[unlabelled]
+[unlabelled.physical]
 type = "HEAT_FLUX_WALL"
 flux = 10

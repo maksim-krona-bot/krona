@@ -2,6 +2,8 @@
 #include <harness/snapshot.hpp>
 
 #include <krona/boundary/physical/config.hpp>
+#include <krona/boundary/scalar/config.hpp>
+#include <krona/boundary/validate_combination.hpp>
 #include <krona/boundary/physical/manager.hpp>
 #include <krona/fields/field_storage.hpp>
 #include <krona/mesh/device/mesh_storage.hpp>
@@ -651,14 +653,16 @@ void characteristic_case(const Exec& exec) {
 /// @brief Checks outlet policy flags from TOML on physical and inviscid face evaluations.
 void supersonic_outlet_case(const Exec& exec) {
     const auto config = ph::parse_config(R"(
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "strict"
+[boundary.physical]
 type = "SUPERSONIC_OUTLET"
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "relaxed"
+[boundary.physical]
 type = "SUPERSONIC_OUTLET"
 allow_subsonic = true
 )");
@@ -804,11 +808,12 @@ void configuration_case(const Exec& exec) {
     const auto parsed = ph::parse_config(text);
 
     equal(parsed.patches.size(), std::size_t{6}, "Parse physical patch count");
-    check(std::holds_alternative<ph::IsothermalWall<double>>(parsed.patches[0].condition),
-          "Top-level type selects physical condition");
-    close(std::get<ph::IsothermalWall<double>>(parsed.patches[0].condition).temperature, 350,
+    check(std::holds_alternative<ph::IsothermalWall<ph::InputParameter>>(parsed.patches[0].condition),
+          "Physical type selects physical condition");
+    const auto& wall = std::get<ph::IsothermalWall<ph::InputParameter>>(parsed.patches[0].condition);
+    close(std::get<double>(wall.temperature), 350,
           "Physical temperature parameter");
-    check(std::holds_alternative<ph::HeatFluxWall<double>>(*loaded.unlabelled),
+    check(std::holds_alternative<ph::HeatFluxWall<ph::InputParameter>>(*loaded.unlabelled),
           "Unlabelled physical type");
 
     const auto m = fixture();
@@ -834,11 +839,11 @@ void configuration_case(const Exec& exec) {
     close(hp(6), Real{90000}, "Real file drives outlet fill");
     close(ht(8), Real{295}, "Real file drives unlabelled flux fill");
 
-    const auto alias = ph::parse_config(
-        "[[boundary_condition]]\npatch_id=0\nname='a'\ntype='INLET_TOTAL_TP'\n"
-        "p0=120000\nT0=350\ndirection=[-1,0,0]\n");
-    check(std::holds_alternative<ph::TotalConditionsInlet<double>>(alias.patches[0].condition),
-          "Generator's legacy type and parameter spellings");
+    const auto total = ph::parse_config(
+        "[[boundary]]\npatch_id=0\nname='a'\n[boundary.physical]\ntype='TOTAL_CONDITIONS_INLET'\n"
+        "total_pressure=120000\ntotal_temperature=350\ndirection=[-1,0,0]\n");
+    check(std::holds_alternative<ph::TotalConditionsInlet<ph::InputParameter>>(total.patches[0].condition),
+          "Read total conditions using their full names");
     status.check();
 }
 
@@ -1024,26 +1029,29 @@ void reject_missing_binding(const Exec& exec) {
 
 /// @brief Rejects conflicting physical and scalar temperature specifications.
 void reject_conflict(const Exec&) {
-    (void)ph::parse_config(
-        "[[boundary_condition]]\npatch_id=0\nname='a'\ntype='ADIABATIC_WALL'\n"
-        "[boundary_condition.scalar.temperature]\ntype='ZERO_GRADIENT'\n");
+    const krona::boundary::Configuration input{krona::configuration::Document::parse(
+        "[[boundary]]\npatch_id=0\nname='a'\n[boundary.physical]\ntype='ADIABATIC_WALL'\n"
+        "[boundary.scalar.temperature]\ntype='ZERO_GRADIENT'\n")};
+    const auto flow = ph::decode_config(input);
+    const auto temperature = scalar::decode_config(input, "temperature");
+    krona::boundary::validate_combination<GasModel>(flow, temperature);
 }
 
 /// @brief Rejects an unknown physical condition type.
 void reject_unknown(const Exec&) {
-    (void)ph::parse_config("[[boundary_condition]]\npatch_id=0\nname='a'\ntype='UNKNOWN'\n");
+    (void)ph::parse_config("[[boundary]]\npatch_id=0\nname='a'\n[boundary.physical]\ntype='UNKNOWN'\n");
 }
 
 /// @brief Rejects misspelled or extra physical-condition TOML keys.
 void reject_typo(const Exec&) {
     (void)ph::parse_config(
-        "[[boundary_condition]]\npatch_id=0\nname='a'\ntype='ISOTHERMAL_WALL'\n"
+        "[[boundary]]\npatch_id=0\nname='a'\n[boundary.physical]\ntype='ISOTHERMAL_WALL'\n"
         "temperature=300\ntemperatur=300\n");
 }
 
 /// @brief Rejects duplicate physical patch entries.
 void reject_duplicate(const Exec&) {
-    const std::string t = "[[boundary_condition]]\npatch_id=0\nname='a'\ntype='SYMMETRY'\n";
+    const std::string t = "[[boundary]]\npatch_id=0\nname='a'\n[boundary.physical]\ntype='SYMMETRY'\n";
     (void)ph::parse_config(t + t);
 }
 

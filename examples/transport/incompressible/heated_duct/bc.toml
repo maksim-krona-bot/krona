@@ -3,44 +3,49 @@
 # and on PRESSURE_OUTLET backflow with DIRECTION_TEMPERATURE.
 # See docs/boundary/boundary-physical.md for supported types and parameters.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "inlet"
+[boundary.physical]
 type = "VELOCITY_INLET"                                 # Prescribes inflow velocity and temperature.
 velocity = [0.5, 0.0, 0.0]                              # Cartesian velocity in m/s.
 temperature = 300.0                                     # Positive absolute temperature in K.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "outlet"
+[boundary.physical]
 type = "PRESSURE_OUTLET"                                # Fixes static gauge pressure in Pa.
 pressure = 0.0
 
-[boundary_condition.backflow]
+[boundary.physical.backflow]
 type = "DIRECTION_TEMPERATURE"                          # Incompressible reverse-flow policy.
 direction = [-1.0, 0.0, 0.0]                            # Inward direction pointing into the duct.
 temperature = 300.0                                     # Positive incoming fluid temperature in K.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 2
 name = "bottom_wall"
+[boundary.physical]
 type = "ISOTHERMAL_WALL"                                # Stationary no-slip wall at fixed temperature.
 temperature = 350.0                                     # Positive absolute temperature in K.
 velocity = [0.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 3
 name = "top_wall"
+[boundary.physical]
 type = "HEAT_FLUX_WALL"                                 # Stationary no-slip wall with prescribed outward heat flux.
 flux = -500.0                                           # Outward heat flux in W/m^2 (negative heats the fluid).
 velocity = [0.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 4
 name = "side_walls"
+[boundary.physical]
 type = "ADIABATIC_WALL"                                 # Stationary no-slip walls with zero normal heat flux.
 velocity = [0.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
 
 # Add this section if the mesh contains unlabelled boundary faces.
-# [unlabelled]
+# [unlabelled.physical]
 # type = "SYMMETRY"

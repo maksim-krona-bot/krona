@@ -2,23 +2,26 @@
 # This closed cavity has no PRESSURE_OUTLET, so pressure correction is pure Neumann.
 # See docs/boundary/boundary-physical.md for supported incompressible types and parameters.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 0
 name = "lid"
+[boundary.physical]
 type = "ADIABATIC_WALL"                                 # Moving no-slip top lid driving the recirculation.
 velocity = [1.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 1
 name = "walls"
+[boundary.physical]
 type = "ADIABATIC_WALL"                                 # Stationary no-slip bottom, left, and right walls.
 velocity = [0.0, 0.0, 0.0]                              # Cartesian wall velocity in m/s.
 
-[[boundary_condition]]
+[[boundary]]
 patch_id = 2
 name = "symmetry"
+[boundary.physical]
 type = "SYMMETRY"                                       # Front and back planes for a 2.5D simulation.
 
 # Add this section if the mesh contains unlabelled boundary faces.
-# [unlabelled]
+# [unlabelled.physical]
 # type = "SYMMETRY"
